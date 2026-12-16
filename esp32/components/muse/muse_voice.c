@@ -508,6 +508,9 @@ static muse_adpcm_t s_pre_enc;
 #endif
 static int16_t s_chunk[MUSE_AUDIO_CHUNK];
 static int s_settle;
+/* Reads left of the settle after an app's sound, counted down by every read whatever else is settling: its tail and
+ * the mic's reads buffered meanwhile go before a press's pre-roll, in its hold or toggle gate too. */
+static int s_sound_settle;
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Wake word pre-roll seeded for the next record(), whole chunks. */
@@ -593,6 +596,9 @@ static void idle_capture(bool keep)
     if (s_monitor) {
         float db = muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK);
         s_monitor_db = db > s_monitor_db ? db : s_monitor_db * 0.9f + db * 0.1f;
+    }
+    if (s_sound_settle > 0) {
+        s_sound_settle--;
     }
     if (s_settle > 0) {
         s_settle--;
@@ -856,9 +862,13 @@ static bool press_held(void)
 
 static bool hold_gate(bool buzz)
 {
-    s_settle = 0;   /* the press is the user's: nothing of Muse's own to skip */
+    s_settle = s_sound_settle;   /* the press is the user's: nothing of Muse's own to skip, but an app sound's tail */
+    s_sound_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
+    while (s_settle > 0) {
+        idle_capture(false);   /* now, even for a press whose hold is past already (the Watcher's wheel) */
+    }
     if (!press_held()) {
         s_pre_fill = 0;
         muse_mic_ring_set(false);
@@ -1498,6 +1508,8 @@ typedef enum {
  */
 static toggle_t toggle_gate(bool barge_in)
 {
+    int settle = barge_in ? SETTLE_CHUNKS : s_sound_settle;   /* an app sound's tail too */
+    s_sound_settle = 0;
     s_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
@@ -1505,7 +1517,6 @@ static toggle_t toggle_gate(bool barge_in)
     set_mode(MUSE_MODE_LISTENING);
     muse_state_set_progress(0);
     muse_state_set_caption("%s", "");   /* no "Listening" text: the ring says it */
-    int settle = barge_in ? SETTLE_CHUNKS : 0;
     toggle_t result = TOGGLE_RECORD;
     for (size_t captured = 0; captured < NOTE_MIN_RECORD_FRAMES;) {
         if (atomic_load(&s_shutdown) || s_press_input_epoch != muse_input_call_epoch()) {
@@ -2864,8 +2875,8 @@ static bool app_sound_yields(void)
     return muse_first() || muse_busy() || phone_turn_coming() || call_pending() || call_on();
 }
 
-/* What stops an app's sound at its next chunk, the rest of it playing after: a phone's turn coming, or a client
- * asking for the mic (whose stop could come before the buffer ends). */
+/* What stops an app's sound at its next chunk, the rest of it playing after: a phone's turn or call coming, or a
+ * client asking for the mic (whose stop could come before the buffer ends). */
 static bool app_sound_cut(void)
 {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -2873,7 +2884,7 @@ static bool app_sound_cut(void)
         return true;
     }
 #endif
-    return phone_turn_coming();
+    return phone_turn_coming() || call_pending() || call_on();   /* a phone's call too: its reply waits for the speaker */
 }
 
 /* A press or a call asked for waiting for the voice loop, on its queue or kept (keep_call): an app's sound stops for
@@ -2896,6 +2907,8 @@ static void app_playing(bool on)
 {
     if (on) {
         muse_input_wake("an app's sound");
+    } else {
+        s_sound_settle = SETTLE_CHUNKS;   /* a press now, or in its last chunk: its pre-roll waits for this */
     }
     s_app_playing = on;
 }

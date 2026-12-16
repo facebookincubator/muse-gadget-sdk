@@ -788,7 +788,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266 || (scenario>=270 && scenario<=272)) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266 || (scenario>=270 && scenario<=273)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -867,6 +867,18 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==273) {
+            /* A talk press as an app's sound ends: its tail and the mic's reads buffered meanwhile are settled before
+             * the press's pre-roll, through the hold gate. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            play_sound();
+            assert(app_dones==1 && app_played);
+            pre_reset();           /* the idle pass, after the sound */
+            idle_capture(false);   /* its one read before it takes the press */
+            s_press_at_us=clock_us;
+            int at=frame;
+            assert(hold_gate(false));
+            assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));   /* none of the settle is pre-roll */
         } else if(scenario==272) {
             /* A client asking for the mic during an app's buffer, then a tone: each stops at its next chunk, so the
              * capture starts before the client could stop asking; the buffer goes on from there afterwards. */

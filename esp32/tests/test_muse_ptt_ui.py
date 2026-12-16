@@ -218,6 +218,18 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_sound_stops_at_once_for_a_clients_capture(self):
         self.run_case('voice', 272, board=1, realtime=0, ble=1)
 
+    def test_an_apps_sound_tail_isnt_a_press_pre_roll(self):
+        self.run_case('voice', 273, board=1, realtime=0)
+
+    def test_an_apps_sound_stops_at_once_for_a_phones_call(self):
+        # The harness has no phone call (CONFIG_MUSE_GADGET_BLE_LIVE_CALL off): the chunk check names the call's
+        # states, as the next-buffer check does.
+        voice = (MUSE / 'muse_voice.c').read_text()
+        start = voice.index('static bool app_sound_cut(void)')
+        body = voice[start:voice.index('\n}\n', start)]
+        self.assertIn('call_pending()', body)
+        self.assertIn('call_on()', body)
+
     def test_an_apps_sound_stops_for_a_call_asked_for(self):
         self.run_case('voice', 271, board=1, realtime=1, ble=1)
 
