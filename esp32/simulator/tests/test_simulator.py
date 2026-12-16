@@ -151,11 +151,11 @@ def check_rotation_hold(binary: Path, tmp: Path) -> None:
         assert want in proc.stdout, f"rotation hold, {name}: wanted {want}\n{proc.stdout}"
 
 
-def scenario_out(binary: Path, tmp: Path, board: str | None, lines: str) -> str:
+def scenario_out(binary: Path, tmp: Path, board: str | None, lines: str, env_more: dict | None = None) -> str:
     """The scenario's @ lines, run on a board (None: the default Watcher)."""
     scenario = tmp / "held.txt"
     scenario.write_text(lines)
-    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", **(env_more or {})}
     if board:
         env["MUSE_SIM_BOARD"] = board
     proc = subprocess.run([str(binary), "--headless", "--scenario", str(scenario), "--run-ms", "50"],
@@ -183,6 +183,16 @@ def check_held_touch(binary: Path, tmp: Path) -> None:
     assert "@label Resetting...\n" in tapped, f"two taps on Reset pairing didn't reset\n{tapped}"
 
 
+def check_left_page_controls(binary: Path, tmp: Path) -> None:
+    """Back from Settings > Bluetooth frees the page: its Reset pairing is no control to press any more. A
+    sanitizer build fills freed memory, so a control still pointing into the page fails the run."""
+    fill = {"ASAN_OPTIONS": ":".join(filter(None, [os.environ.get("ASAN_OPTIONS", ""),
+                                                   "free_fill_byte=190", "max_free_fill_size=4096"]))}
+    out = scenario_out(binary, tmp, None, "paired=true\npage=settings/bluetooth\nadvance=300\npress=back\n"
+                       "advance=400\npress=link.reset\nadvance=100\ndump=1\n", fill)
+    assert "@press back\n" in out and "@press link.reset: not on the screen now\n" in out, out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
@@ -206,6 +216,7 @@ def main() -> None:
         check_wg1200_board(binary, tmp_path)
         check_rotation_hold(binary, tmp_path)
         check_held_touch(binary, tmp_path)
+        check_left_page_controls(binary, tmp_path)
 
         # Showing shutdown must not lock subsequent preview state selections.
         after_off = tmp_path / "after-off.txt"

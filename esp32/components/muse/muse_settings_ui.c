@@ -3061,6 +3061,8 @@ static void forget_controls(lv_obj_t *p)
         memset(s_face_rows, 0, sizeof(s_face_rows));
         memset(s_face_checks, 0, sizeof(s_face_checks));
         s_face_avatar_lbl = s_face_size = s_face_size_val = NULL;
+    } else if (p == s_ble) {
+        s_link_reset_lbl = NULL;
     } else if (p == s_sleep) {
         memset(s_rot_checks, 0, sizeof(s_rot_checks));
         s_rot_popup = s_rot_btn_lbl = NULL;
