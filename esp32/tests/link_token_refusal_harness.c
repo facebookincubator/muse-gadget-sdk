@@ -503,10 +503,14 @@ static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; 
 // A setup keeps its own phone's bond (keep_phone); nothing else does.
 static int s_owner_forgets;
 static bool s_in_provision;   // on_provision runs (its VM check comes before the commit on a build that checks one)
+// The connectivity history saved while offline (link_events.c, its own test test_link_events.py): every scenario
+// starts with some, and forget_owner_live() erases it, as app.c's does.
+static bool s_history_saved;
+static bool link_events_forget_owner(void) { s_history_saved = false; return true; }
 static bool forget_owner_live(bool keep_phone) {
     CHECK(!keep_phone || s_in_provision, "an unpair kept a phone");
     s_owner_forgets++;
-    return true;
+    return link_events_forget_owner();
 }
 // And the owner's settings, apps, files and clips on every build (main/owner_data.c, its own test
 // test_owner_data.py): asked for before the pairing's erase, so a power cut between them still wipes them, and again
@@ -784,6 +788,7 @@ static void reset_counters(void) {
     s_owner_forgets = s_owner_wipes = s_wifi_copy_forgets = s_passcode_forgets = 0;
     s_first_setup_forgets = 0;
     s_late_after_disconnect = false;
+    s_history_saved = true;
 }
 
 // Every saved network's entries: its name and password, the other known ones, a Wi-Fi trial's records.
@@ -892,7 +897,7 @@ static void revoked_refresh_unpairs_and_forgets_wifi(void) {
     app_tick();
     CHECK(s_disconnects == 1 && s_finished_resets == 1 && s_restarts == 1,
           "deferred unpair did not reset and restart");
-    CHECK(s_owner_forgets == 1, "deferred unpair kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "deferred unpair kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 3 && s_wipe_after_disconnect, "deferred unpair kept the owner's apps and files");
     CHECK(s_wifi_copy_forgets == 3, "deferred unpair kept the Wi-Fi driver's or Muse's copy");
     expect_pairing_gone("deferred unpair");
@@ -1934,7 +1939,7 @@ static void explicit_unpairs_forget_wifi(void) {
     paired_device();
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
-    CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "BLE unpair kept the bonds or saved history");
     CHECK(s_wifi_copy_forgets == 2, "BLE unpair kept the Wi-Fi driver's or Muse's copy");
     // Nothing the last owner's settings left in RAM for a new one: a restart before one can set the gadget up.
     CHECK(s_restarts == 1 && s_windows_opened == 0, "BLE unpair took a new owner without a restart");
@@ -1964,7 +1969,7 @@ static void explicit_unpairs_forget_wifi(void) {
     paired_device();
     ws_unpaired_task(NULL);
     CHECK(s_restarts == 1, "node.unpaired did not restart");
-    CHECK(s_owner_forgets == 1, "node.unpaired kept the bonds");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "node.unpaired kept the bonds or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "node.unpaired kept the owner's apps and files");
     CHECK(s_wifi_copy_forgets == 2, "node.unpaired kept the Wi-Fi driver's or Muse's copy");
@@ -2032,7 +2037,7 @@ static void user_factory_reset_forgets_wifi(void) {
     paired_device();
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
-    CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "5 s hold kept the bonds, Muse settings or saved history");
     CHECK(s_wifi_copy_forgets == 2, "5 s hold kept Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "5 s hold kept the owner's apps and files");
@@ -2042,7 +2047,7 @@ static void user_factory_reset_forgets_wifi(void) {
     paired_device();
     app_reset_setup_async();
     CHECK(s_restarts == 1, "Muse menu reset did not restart");
-    CHECK(s_owner_forgets == 1, "Muse menu reset kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "Muse menu reset kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_after_disconnect, "Muse menu reset kept the owner's apps and files");
     expect_pairing_gone("Muse menu reset");
     expect_wifi_gone("Muse menu reset");
@@ -2055,7 +2060,7 @@ static void user_factory_reset_forgets_wifi(void) {
     s_task_create_fails = false;
     app_tick();
     CHECK(s_restarts == 1, "deferred reset did not restart");
-    CHECK(s_owner_forgets == 1, "deferred reset kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "deferred reset kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_after_disconnect, "deferred reset kept the owner's apps and files");
     expect_pairing_gone("deferred Muse menu reset");
     expect_wifi_gone("deferred Muse menu reset");
@@ -2190,10 +2195,12 @@ static void reboot_handles_each_state(void) {
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
     s_owner_wipes = s_passcode_forgets = s_owner_forgets = s_restarts = 0;
+    s_history_saved = true;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
     CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
-    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1 && !s_history_saved,
+          "an unpair cut short kept the owner's passcode, bonds or saved history");
     CHECK(s_restarts == 1, "an unpair cut short didn't restart");
     CHECK(s_wifi_copy_forgets == 1, "an unpair cut short kept the Wi-Fi driver's or Muse's copy");
     expect_wifi_gone("interrupted unpair");

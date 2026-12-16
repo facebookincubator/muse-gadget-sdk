@@ -810,8 +810,10 @@ owner change drops beside the records goes in one place on every path
 (`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
 the bonded phones, Muse's hand-set account and session, the voice notes saved to
 send later, the latest reply, the clock's offset, the BLE gadget's HID keymap
-and settings, and a crash report waiting to be sent (retained RAM, which the
-restart keeps); the VM session and
+and settings, a crash report waiting to be sent (retained RAM, which the
+restart keeps), and the connectivity history saved while offline (NVS, and an
+earlier boot's events in RAM, `link_events_forget_owner()`, which a failed
+erase makes report false); the VM session and
 what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
 Another hand-set token, server or VM (Settings, phone setup) or no token drops
 the saved voice notes and the latest reply too, before the new one can be read

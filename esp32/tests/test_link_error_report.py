@@ -201,6 +201,7 @@ static bool clear_setup_credentials(setup_reset_scope_t s) { (void)s; return s_w
 static bool passcode_forget(const char *s) { (void)s; return true; }
 static bool forget_owner_live(bool keep_phone) { (void)keep_phone; return s_links_ok; }
 static void error_report_discard(void) { s_report = false; }
+static bool link_events_forget_owner(void) { return true; }   /* its own test: test_link_events.py */
 static void finish_setup_reset_with_gate_held(void) {}
 static bool operation_gate_take(int ms, const char *who) { (void)ms; (void)who; return true; }
 static void operation_gate_give(void) {}

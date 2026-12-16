@@ -95,6 +95,7 @@
 #include "bug_report.h"
 #include "diagnostic_log.h"
 #include "error_report.h"
+#include "link_events.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
 #endif
@@ -1173,7 +1174,7 @@ static bool resume_owner_reset_at_boot(void) {
 // in RAM: Muse's hand-set server, VM and token, its session with them, the voice notes saved to send later and the
 // latest reply (muse_account_forget()), the clock's offset, and the BLE gadget's HID keymap and settings. The VM
 // session and what's kept to resume it go with the setup they ran on (forget_vm_session()). A failed setup's own
-// clean-up leaves all this. False: the bonded phones weren't erased.
+// clean-up leaves all this. False: the bonded phones or the saved connectivity history weren't erased.
 static bool forget_owner_live(bool keep_phone) {
     bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
     if (!bonds) bonds = ble_server_forget_bonds();
@@ -1182,6 +1183,9 @@ static bool forget_owner_live(bool keep_phone) {
     // never reaches the next one's VM. The old owner's control session has ended or ends with this change.
     error_report_discard();
 #endif
+    // So is the connectivity history saved while offline (NVS, and what an earlier boot saved, in RAM): device.health
+    // would show it to the next owner. Nothing this boot recorded so far is saved after this.
+    bool history = link_events_forget_owner();
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
     muse_account_forget();
@@ -1190,7 +1194,7 @@ static bool forget_owner_live(bool keep_phone) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_glue_owner_forget();
 #endif
-    return bonds;
+    return bonds && history;
 }
 
 static bool clear_setup_credentials(setup_reset_scope_t scope) {
@@ -1382,7 +1386,10 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     bool wiped = owned ? owner_data_forget(why, false)
                        : owner_data_forget_unowned(why) && owner_data_forget_late(false);
     bool bonds = forget_owner_live(keep_phone);
-    if (!bonds) ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds weren't erased", why);
+    if (!bonds) {
+        ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds or the saved connectivity history "
+                      "weren't erased", why);
+    }
     if (!wiped) ESP_LOGE(TAG, "owner change not clean (%s): the owner data wipe wasn't recorded", why);
     return bonds && wiped;
 }
@@ -1615,6 +1622,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         // first), else writes stay held and the whole unpair is queued (the owner data's record, its own, the erase).
         // (A failed setup's own clean-up keeps its scope for the next try instead: config_clear_failed_setup().)
         if ((forgot || committed) && config_owner_reset_recorded()) {
+            (void)link_events_forget_owner();   // nor the connectivity history saved again by the restart
             restart_after_setup_reset();
         } else {
             // A committed setup never stays set up meanwhile: its marker goes, so a restart before the queued unpair
@@ -3402,7 +3410,9 @@ static void on_provision(const char *ssid, const char *password,
             setup_fail_for_session("storage", "error_storage", "", session_generation);
             goto done;
         }
-        if (!forget_owner_live(true)) ESP_LOGE(TAG, "the last owner's bonded phones weren't erased");
+        if (!forget_owner_live(true)) {
+            ESP_LOGE(TAG, "the last owner's bonded phones or saved connectivity history weren't erased");
+        }
     }
     // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
     // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
@@ -3768,6 +3778,7 @@ static bool reset_setup_with_gate_held(const char *source,
 #if CONFIG_HOMEHUB_ERROR_REPORT
             if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
 #endif
+            (void)link_events_forget_owner();   // nor saved again by the restart (forget_owner_live() at boot)
         } else {
             queue_failed_reset(scope);
         }
@@ -3812,7 +3823,9 @@ static bool forget_owner_unpaired(const char *why) {
         return false;
     }
     if (!passcode_forget(why)) ESP_LOGE(TAG, "%s: the last owner's passcode or face wasn't erased", why);
-    if (!forget_owner_live(false)) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
+    if (!forget_owner_live(false)) {
+        ESP_LOGE(TAG, "%s: the last owner's bonded phones or saved connectivity history weren't erased", why);
+    }
     return true;
 }
 
@@ -3895,6 +3908,8 @@ static void boot_finish_late(bool setup_complete) {
     // A marker that can't be read counts as set up: a still-paired owner keeps their lock.
     if (setup_complete || config_setup_complete_or_unreadable() || !owner_data_late_owed()) return;
     ESP_LOGW(TAG, "an owner change's last part was cut short: finishing it");
+    // The connectivity history this boot restored first, out of RAM as well as NVS, whatever the sweep below does.
+    (void)link_events_forget_owner();
     // What a component wrote back between its forget and the cut goes too, as its restart would have taken it; not
     // all erased, the late part stays owed for the next boot to try both again.
     if (!owner_data_sweep_early()) {
@@ -4517,6 +4532,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
 #if CONFIG_HOMEHUB_ERROR_REPORT
                 error_report_discard();
 #endif
+                (void)link_events_forget_owner();   // nor the connectivity history saved again by the restart
                 restart_after_setup_reset();
             } else {
                 queue_failed_reset(SETUP_RESET_UNPAIR);
@@ -4539,7 +4555,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
             // kept), so the device comes back unpaired and ready to be set up, and report the bonds.
             free_ws_control_args(args);
             restart_after_setup_reset();
-            return command_error("storage_error", "failed to clear the bonded phones");
+            return command_error("storage_error", "failed to clear the bonded phones or connectivity history");
         }
     }
 
@@ -6864,6 +6880,12 @@ void app_run(void) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     muse_boot_mark("nvs");
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // The connectivity history saved while offline. A BLE-only gadget's session runs over the phone and its loop
+    // has no heartbeat to save it from: its history stays in RAM, an earlier image's saved copy unread.
+    link_events_restore();
+    config_store_set_make_room(link_events_make_room);   // the history gives a setting its room
+#endif
     owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
     wifi_known_init();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -7581,6 +7603,7 @@ void app_run(void) {
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
         ble_basic_notify_status();
 #endif
+        link_events_persist_tick(noise_ctrl_is_connected());
         stack_monitor_record(&stack);
 #if CONFIG_MUSE_ENABLED
         muse_heartbeat_pause();

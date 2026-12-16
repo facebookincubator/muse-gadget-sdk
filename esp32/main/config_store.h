@@ -76,6 +76,11 @@ bool config_store_encrypted(void);
 
 bool config_get_str(const char *key, char *out, size_t buf_size);
 bool config_set_str(const char *key, const char *value);
+
+// What frees NVS for a setting that doesn't fit (ESP_ERR_NVS_NOT_ENOUGH_SPACE): diagnostics, never a
+// setting. True: it freed something, so the write goes again, once. NULL (the default): nothing does.
+typedef bool (*config_make_room_t)(void);
+void config_store_set_make_room(config_make_room_t make_room);
 bool config_erase_key(const char *key);
 config_key_lookup_t config_key_lookup(const char *key);
 
