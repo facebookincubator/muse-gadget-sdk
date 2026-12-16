@@ -879,7 +879,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
 - The admission record names no device class, on any board: Muse's wearable
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
-  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
+  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`). A platform
+  whose calls should join as another kind of Muse client sets the kind and
+  the caller's time zone once, before its first call, with
+  `muse_vc_set_admission_kind()`; unset, as on every ESP32 board, the record
+  names neither.
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
   XVF3800, adds `"screen": false` to the admission record. A build with a
@@ -897,9 +901,21 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   new call starts (which waits for one try, at most 10 s), up to 3 tries and
   for at most 10 minutes; a refused (4xx) end-call isn't retried. It names the old call's id, so it can't end a new
   call, and nothing else of the old call is sent again. A new call's admission
-  replaces the old one at Muse, which also ends the cleanup. The pending
-  cleanup is in RAM only: if the gadget loses power or restarts first, the
-  call stays until Muse's disconnect grace runs out. If Muse doesn't confirm the end-call
+  replaces the old one at Muse, which also ends the cleanup. On the
+  ESP32 the pending cleanup is in RAM only: if the gadget loses power or
+  restarts first, the call stays until Muse's disconnect grace runs out. A
+  platform with storage can keep it from the call's start until its end is
+  confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
+  start ends it the same way. The record holds one call: an earlier call
+  still to be ended keeps it until a later call is up (its admission
+  replaced the earlier one at Muse), and keeps it if the later call goes
+  before that, so a power loss before then leaves the later call to Muse's
+  disconnect grace, never the earlier one.
+  `muse_voice_call_quit()` ends an open
+  call, and a start not placed yet, on the way out, and places no other;
+  it's true only once every end-call is confirmed (one refused, given up
+  after its tries, or an earlier call's that a later call never came up to
+  replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
@@ -947,9 +963,43 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   call. Before that, an `error` event fails it too; after, only `session_dead`
   does.
 - Caller and reply text go to captions only, never the log.
+- A `MUSE_PTT_CALL` input event (`muse_input.h`, of the current
+  `muse_input_call_epoch()`) starts a hands-free call at once, whatever the
+  board's press gestures, the StopWatch's push-to-talk ones included: for a
+  device's own wake word, say. Ask for one with `muse_input_call()` (any
+  task), which also wakes the screen and a voice task resting on battery.
+  A locked gadget starts no call: the keypad opens with "Unlock to call", as
+  for a call press. The call takes the speaker from a client's playback. One that comes while
+  the voice task is busy (a voice-note reply, which stops for it as for a
+  press once the note is with Muse, a recording, a call's tail) is kept and
+  starts once that's done. During a call, asked during a phone's live call
+  or 3 s after it, or in a build without live calls, it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
-  outputs at start-up.
+  outputs at start-up. A full-UI board whose own audio path cancels the echo
+  says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
+  hands-free calls run full duplex, so the caller can talk over a reply and
+  Muse's voice detection barges in. The mic is shut only for the first second
+  of a reply that starts after 3 s of quiet (a shorter reply: until it has
+  played), while the canceller converges (a barge-in's flush opens it at
+  once; with the speaker off there's no echo, so it stays open), and the
+  call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  attenuates the uplink by 30 dB while Muse talks unless a talker stands
+  6 dB clear of the residue predicted from what played
+  (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
+- On a hands-free call the device can barge in itself, where Muse's voice
+  detection can't hear the caller over its reply (a wake word over it, say):
+  `muse_voice_call_barge_in()` (any task) flushes as Muse's own barge-in
+  does: what's queued for the speaker goes (`muse_voice_call_read` reports
+  the flush), the reply's late audio never plays and its captions clear, on
+  the screen too; then it sends `response.cancel` for the open response (its
+  `response.created` id). That reply's late packets and words can't always
+  be told from the next reply's (the older stream's audio names no response,
+  and a reply cut off before it spoke has no audio to retire), so no reply
+  audio or words come through until a new response starts or the caller's
+  own speech ends (a stop for an older item doesn't count); a reply first
+  heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
+  there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,
