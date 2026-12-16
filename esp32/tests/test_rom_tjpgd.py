@@ -16,6 +16,9 @@ apps decode through rom/tjpgd.h; a second TJpgDec linked in (LVGL's, CONFIG_LV_U
 jd_prepare/jd_decomp for all of them with another JDEC layout, and the first face picture crashes the gadget."""
 from __future__ import annotations
 
+import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +31,7 @@ import test_mg_face as face  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CMAKE = ROOT / "cmake"
+APPS = ROOT / "components/muse_apps"
 
 
 def cmake() -> str:
@@ -98,18 +102,35 @@ class LinkCheck(unittest.TestCase):
         self.assertEqual(self.check("420a3da8 t face_in\n").returncode, 0)
 
 
-APPS_JPEG_HARNESS = r"""
+def pinned_lvgl() -> Path:
+    """An LVGL tree at the firmware's pin: a Muse build's managed component, or $GADGET_LVGL (tests/test_apps_lvgl)."""
+    for d in (ROOT / "managed_components/lvgl__lvgl", os.environ.get("GADGET_LVGL")):
+        if d and (Path(d) / "src/libs/tjpgd/tjpgd.c").exists():
+            return Path(d)
+    raise unittest.SkipTest("no pinned LVGL (a configured Muse build's managed_components/lvgl__lvgl, or GADGET_LVGL)")
+
+
+def lvgl_tjpgd(d: Path) -> Path:
+    """LVGL's TJpgDec files under d/src, beside a stand-in for the rest of LVGL's headers."""
+    src = pinned_lvgl() / "src/libs/tjpgd"
+    dst = d / "src/libs/tjpgd"
+    dst.mkdir(parents=True)
+    for name in ("tjpgd.c", "tjpgd.h", "tjpgdcnf.h"):
+        shutil.copy(src / name, dst / name)
+    (d / "src/lvgl_public.h").write_text("#pragma once\n#define LV_STDINT_INCLUDE <stdint.h>\n"
+                                          "#ifndef LV_USE_TJPGD\n#define LV_USE_TJPGD 0\n#endif\n")
+    return d
+
+
+APPS_JPEG_PRELUDE = r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <jpeglib.h>
+#include "muse_apps_tjpgd.h"
 
-#include "rom/tjpgd.h"
-
-#define APPS_JPEG_ROM 1
 #define JPEG_POOL 4096
 #define MALLOC_CAP_SPIRAM 0
 #define MALLOC_CAP_8BIT 0
@@ -130,17 +151,59 @@ static image_t *image_new(uint32_t w, uint32_t h, bool alpha)
 @RGB565@
 
 @JPEG@
+"""
+
+DECODE_HARNESS = APPS_JPEG_PRELUDE + r"""
+#include <jpeglib.h>
+
+/* A 96x64 greyscale baseline JPEG (one component), made here. */
+static unsigned long grey_jpeg(uint8_t **out)
+{
+    struct jpeg_compress_struct c;
+    struct jpeg_error_mgr e;
+    c.err = jpeg_std_error(&e);
+    jpeg_create_compress(&c);
+    *out = NULL;
+    unsigned long len = 0;
+    jpeg_mem_dest(&c, out, &len);
+    c.image_width = 96;
+    c.image_height = 64;
+    c.input_components = 1;
+    c.in_color_space = JCS_GRAYSCALE;
+    jpeg_set_defaults(&c);
+    jpeg_set_quality(&c, 90, TRUE);
+    jpeg_start_compress(&c, TRUE);
+    uint8_t row[96];
+    while (c.next_scanline < c.image_height) {
+        for (unsigned x = 0; x < 96; x++) row[x] = (uint8_t)((x * 255 / 95 + c.next_scanline * 2) & 0xFF);
+        uint8_t *rows[1] = { row };
+        jpeg_write_scanlines(&c, rows, 1);
+    }
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    return len;
+}
+
+static int near(int a, int b, int slack) { return abs(a - b) <= slack; }
 
 int main(int argc, char **argv)
 {
-    (void)argc;
-    FILE *f = fopen(argv[1], "rb");
-    static uint8_t data[1 << 20];
-    size_t len = fread(data, 1, sizeof(data), f);
-    fclose(f);
+    static uint8_t file[1 << 20];
+    uint8_t *data = file;
+    size_t len;
+    uint8_t *made = NULL;
+    if (argc > 1) {
+        FILE *f = fopen(argv[1], "rb");
+        len = fread(file, 1, sizeof(file), f);
+        fclose(f);
+    } else {
+        len = grey_jpeg(&made);
+        data = made;
+    }
     image_t *img = NULL;
-    if (decode_jpeg(data, len, 1 << 20, &img) != 0 || !img) {
-        printf("FAIL decode\n");
+    int32_t rc = decode_jpeg(data, len, 1 << 20, &img);
+    if (rc != 0 || !img) {
+        printf("FAIL decode %d\n", (int)rc);
         return 1;
     }
     struct jpeg_decompress_struct c;
@@ -150,17 +213,20 @@ int main(int argc, char **argv)
     jpeg_mem_src(&c, data, (unsigned long)len);
     jpeg_read_header(&c, TRUE);
     c.out_color_space = JCS_RGB;
+    c.do_fancy_upsampling = FALSE;   /* chroma as TJpgDec spreads it: each sample over its block */
     jpeg_start_decompress(&c);
     unsigned w = c.output_width;
     uint8_t *row = malloc((size_t)w * 3);
     const uint16_t *px = (const uint16_t *)img->dsc.data;
-    unsigned bad = 0, colourful = 0;
+    unsigned off = 0, n = 0, colourful = 0;
     while (c.output_scanline < c.output_height) {
         unsigned y = c.output_scanline;
         jpeg_read_scanlines(&c, &row, 1);
-        for (unsigned x = 0; x < w; x++) {
+        for (unsigned x = 0; x < w; x++, n++) {
             const uint8_t *p = row + x * 3;
-            bad += px[(size_t)y * w + x] != rgb565(p[0], p[1], p[2]);
+            uint16_t v = px[(size_t)y * w + x];
+            /* Another IDCT than libjpeg's: a step or two of RGB565 apart, never R and B swapped. */
+            off += !(near(v >> 11, p[0] >> 3, 2) && near((v >> 5) & 0x3F, p[1] >> 2, 4) && near(v & 0x1F, p[2] >> 3, 2));
             colourful += (p[0] >> 3) != (p[2] >> 3);
         }
     }
@@ -168,41 +234,15 @@ int main(int argc, char **argv)
     jpeg_destroy_decompress(&c);
     free(row);
     free(img);
-    printf("%s %u bad, %u colourful\n", bad || !colourful ? "FAIL" : "apps jpeg ok", bad, colourful);
-    return bad || !colourful;
+    free(made);
+    printf("decoded %u px, %u off, %u colourful\n", n, off, colourful);
+    return 0;
 }
 """
 
-
-CLIP_HARNESS = r"""
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "rom/tjpgd.h"
-
-#define APPS_JPEG_ROM 1
-#define JPEG_POOL 4096
-#define MALLOC_CAP_SPIRAM 0
-#define MALLOC_CAP_8BIT 0
-enum { GADGET_ERR_ARG = -1, GADGET_ERR_NO_MEMORY = -2 };
-typedef struct {
-    struct { const uint8_t *data; } dsc;
-} image_t;
-static void *heap_caps_malloc(size_t n, int caps) { (void)caps; return malloc(n); }
-static void heap_caps_free(void *p) { free(p); }
-static image_t *image_new(uint32_t w, uint32_t h, bool alpha)
-{
-    (void)alpha;
-    image_t *img = malloc(sizeof(image_t) + (size_t)w * h * 2);
-    if (img) img->dsc.data = (const uint8_t *)(img + 1);
-    return img;
-}
-
-/* A decoder that says 8x8 and then hands over a 16x8 block. */
-JRESULT jd_prepare(JDEC *jd, UINT (*infunc)(JDEC *, BYTE *, UINT), void *pool, UINT sz_pool, void *dev)
+CLIP_HARNESS = APPS_JPEG_PRELUDE + r"""
+/* A decoder that says 8x8 and then hands over a 16x8 block (the private names, as muse_apps_tjpgd.h gives them). */
+JRESULT jd_prepare(JDEC *jd, size_t (*infunc)(JDEC *, uint8_t *, size_t), void *pool, size_t sz_pool, void *dev)
 {
     (void)infunc; (void)pool; (void)sz_pool;
     jd->device = dev;
@@ -211,7 +251,7 @@ JRESULT jd_prepare(JDEC *jd, UINT (*infunc)(JDEC *, BYTE *, UINT), void *pool, U
     return JDR_OK;
 }
 
-JRESULT jd_decomp(JDEC *jd, UINT (*outfunc)(JDEC *, void *, JRECT *), BYTE scale)
+JRESULT jd_decomp(JDEC *jd, int (*outfunc)(JDEC *, void *, JRECT *), uint8_t scale)
 {
     (void)scale;
     static uint8_t rgb[16 * 8 * 3];
@@ -220,48 +260,69 @@ JRESULT jd_decomp(JDEC *jd, UINT (*outfunc)(JDEC *, void *, JRECT *), BYTE scale
     return outfunc(jd, rgb, &r) ? JDR_OK : JDR_INTR;
 }
 
-@RGB565@
-
-@JPEG@
-
 int main(void)
 {
     static const uint8_t data[] = { 0xFF, 0xD8, 0xFF, 0xD9 };
     image_t *img = NULL;
     int32_t rc = decode_jpeg(data, sizeof(data), 1 << 20, &img);
-    printf("%s rc %d img %p\n", rc != 0 && !img ? "clip ok" : "FAIL", (int)rc, (void *)img);
+    printf("%s rc %d\n", rc != 0 && !img ? "clip ok" : "FAIL", (int)rc);
     free(img);
     return 0;
 }
 """
 
 
-class AppsJpegOnTheRom(unittest.TestCase):
-    def jpeg_source(self) -> tuple[str, str]:
+class AppsJpeg(unittest.TestCase):
+    """Apps' ui_image_load decodes JPEG with LVGL's TJpgDec under private names, as before LVGL's own copy went off."""
+
+    def harness(self, d: Path, template: str) -> Path:
         ui = (ROOT / "components/muse_apps/muse_apps_ui.c").read_text()
         start = ui.index("typedef struct {\n    const uint8_t *data;\n    size_t len, at;")
         end = ui.index("\n#endif\n\n/* A PNG or JPEG file into a new image")
-        return face.function(ui, "static inline uint16_t rgb565("), ui[start:end]
+        h = d / "h.c"
+        h.write_text(template.replace("@RGB565@", face.function(ui, "static inline uint16_t rgb565("))
+                     .replace("@JPEG@", ui[start:end]))
+        return h
+
+    def decode(self, args: list[str]) -> tuple[int, int, int]:
+        """Pixels decoded, how many are off libjpeg's by more than a couple of RGB565 steps, and how many are coloured."""
+        with tempfile.TemporaryDirectory(prefix="tjpgd-") as name:
+            d = lvgl_tjpgd(Path(name))
+            out = face.compile_and_run(self, [self.harness(d, DECODE_HARNESS), APPS / "muse_apps_tjpgd.c"], args,
+                                       extra=face.libjpeg_flags(), includes=[d, APPS])
+        m = re.search(r"decoded (\d+) px, (\d+) off, (\d+) colourful", out)
+        self.assertIsNotNone(m, out)
+        return int(m[1]), int(m[2]), int(m[3])
+
+    def test_a_greyscale_jpeg_decodes(self) -> None:
+        n, off, _ = self.decode([])
+        self.assertEqual((n, off), (96 * 64, 0))
+
+    def test_a_colour_jpeg_decodes_in_its_colours(self) -> None:
+        # Another IDCT than libjpeg's rounds a rare pixel further; R and B swapped would put most of them off.
+        n, off, colourful = self.decode([str(face.VECTORS / "synthetic_480.jpg")])
+        self.assertGreater(colourful, n // 2)
+        self.assertLessEqual(off, n // 1000)
 
     def test_a_block_outside_the_image_stops_the_decode(self) -> None:
-        rgb565, jpeg = self.jpeg_source()
-        harness = CLIP_HARNESS.replace("@RGB565@", rgb565).replace("@JPEG@", jpeg)
-        with tempfile.TemporaryDirectory(prefix="tjpgd-") as d:
-            h = Path(d) / "h.c"
-            h.write_text(harness)
-            out = face.compile_and_run(self, [h], includes=[face.FACE_FAKES])
+        with tempfile.TemporaryDirectory(prefix="tjpgd-") as name:
+            d = lvgl_tjpgd(Path(name))
+            out = face.compile_and_run(self, [self.harness(d, CLIP_HARNESS)], includes=[d, APPS])
         self.assertIn("clip ok", out)
 
-    def test_apps_decode_a_jpeg_in_its_colours_through_the_rom_decoder(self) -> None:
-        rgb565, jpeg = self.jpeg_source()
-        harness = APPS_JPEG_HARNESS.replace("@RGB565@", rgb565).replace("@JPEG@", jpeg)
-        with tempfile.TemporaryDirectory(prefix="tjpgd-") as d:
-            h = Path(d) / "h.c"
-            h.write_text(harness)
-            out = face.compile_and_run(self, [h, face.FACE_FAKES / "tjpgd_libjpeg.c"],
-                                       [str(face.VECTORS / "synthetic_480.jpg")], extra=face.libjpeg_flags(),
-                                       includes=[face.FACE_FAKES])
-        self.assertIn("apps jpeg ok", out)
+    def test_the_private_copy_defines_no_global_decoder(self) -> None:
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        with tempfile.TemporaryDirectory(prefix="tjpgd-") as name:
+            d = lvgl_tjpgd(Path(name))
+            obj = d / "tjpgd.o"
+            r = subprocess.run([*cc, "-std=c11", "-c", f"-I{d}", f"-I{APPS}", str(APPS / "muse_apps_tjpgd.c"),
+                                "-o", str(obj)], text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            nm = subprocess.run(["nm", "-g", "--defined-only", str(obj)], text=True, capture_output=True).stdout
+        names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
+        self.assertIn("muse_apps_jd_prepare", names)
+        self.assertIn("muse_apps_jd_decomp", names)
+        self.assertEqual({n for n in names if n.startswith("jd_")}, set())
 
 
 if __name__ == "__main__":

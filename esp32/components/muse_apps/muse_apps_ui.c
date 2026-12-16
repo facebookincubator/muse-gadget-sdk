@@ -44,17 +44,11 @@
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
-/* JPEG: the ROM's TJpgDec where the chip has one, which the face and display.draw_url call too. LVGL's copy only
- * where nothing is built against rom/tjpgd.h: its jd_prepare/jd_decomp take another JDEC (cmake/rom_tjpgd.cmake
- * refuses the pair). The ROM's takes colour (YCbCr) baseline JPEGs only, not greyscale or progressive. */
-#if CONFIG_ESP_ROM_HAS_JPEG_DECODE
-#include "rom/tjpgd.h"
+/* JPEG: LVGL's TJpgDec under private names (muse_apps_tjpgd.h), never the global jd_prepare/jd_decomp that the face
+ * and display.draw_url take from the ROM. Not in the simulator, whose LVGL has no JPEG decoder. */
+#ifdef ESP_PLATFORM
+#include "muse_apps_tjpgd.h"
 #define APPS_JPEG 1
-#define APPS_JPEG_ROM 1
-#elif LV_USE_TJPGD
-#include "src/libs/tjpgd/tjpgd.h"
-#define APPS_JPEG 1
-#define APPS_JPEG_ROM 0
 #else
 #define APPS_JPEG 0
 #endif
@@ -1659,21 +1653,11 @@ typedef struct {
     uint32_t w, h;
 } jpeg_io_t;
 
-#if APPS_JPEG_ROM
-typedef UINT jpeg_len_t;   /* the ROM's TJpgDec: R, G, B out */
-typedef UINT jpeg_done_t;
-#define JPEG_RGB565(p) rgb565((p)[0], (p)[1], (p)[2])
-#else
-typedef size_t jpeg_len_t;   /* LVGL's TJpgDec: B, G, R out */
-typedef int jpeg_done_t;
-#define JPEG_RGB565(p) rgb565((p)[2], (p)[1], (p)[0])
-#endif
-
-static jpeg_len_t jpeg_in(JDEC *jd, uint8_t *buf, jpeg_len_t n)
+static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
 {
     jpeg_io_t *io = jd->device;
     size_t left = io->len - io->at;
-    n = n < left ? n : (jpeg_len_t)left;
+    n = n < left ? n : left;
     if (buf) {
         memcpy(buf, io->data + io->at, n);
     }
@@ -1681,17 +1665,17 @@ static jpeg_len_t jpeg_in(JDEC *jd, uint8_t *buf, jpeg_len_t n)
     return n;
 }
 
-static jpeg_done_t jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
+static int jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
 {
     jpeg_io_t *io = jd->device;
-    const uint8_t *p = bitmap;
+    const uint8_t *p = bitmap;   /* B, G, R: LVGL's TJpgDec */
     if (r->left > r->right || r->top > r->bottom || r->right >= io->w || r->bottom >= io->h) {
         return 0;   /* a block outside the image: the decode stops (the face's and the camera's clip theirs) */
     }
     for (unsigned y = r->top; y <= r->bottom; y++) {
         uint16_t *row = io->px + (size_t)y * io->w;
         for (unsigned x = r->left; x <= r->right; x++, p += 3) {
-            row[x] = JPEG_RGB565(p);
+            row[x] = rgb565(p[2], p[1], p[0]);
         }
     }
     return 1;
@@ -1704,7 +1688,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         return GADGET_ERR_NO_MEMORY;
     }
     jpeg_io_t io = {.data = data, .len = len};
-    JDEC jd = {0};   /* the ROM's jd_prepare reads fields a stream without a frame never sets */
+    JDEC jd = {0};
     int32_t result = GADGET_ERR_ARG;
     image_t *img = NULL;
     if (jd_prepare(&jd, jpeg_in, pool, JPEG_POOL, &io) == JDR_OK && jd.width && jd.height) {

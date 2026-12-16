@@ -358,8 +358,7 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
   at 64 px. Leave space for the shadow inside the canvas: pixels outside it
   are clipped. Changing the style doesn't repaint old pixels; draw again.
 - Pictures: `ui_image_load(img, "plant.png")` loads a PNG or JPEG from the
-  app's folder; `EV_UI` with `UI_LOADED` or `UI_LOAD_FAILED` says when. A
-  JPEG must be a colour baseline one (not greyscale or progressive).
+  app's folder; `EV_UI` with `UI_LOADED` or `UI_LOAD_FAILED` says when.
 
 ### LVGL's own API
 

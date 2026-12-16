@@ -222,16 +222,16 @@ press asks to remove if secondary exists to cancel; holding on to 2 s
 closes instead. Keyboards use arrows, Enter and Esc.
 
 The apps overlay enables LVGL's PNG decoder (`CONFIG_LV_USE_LODEPNG`). JPEG
-goes through the ROM's TJpgDec, as the face's and `display.draw_url`'s do:
-colour (YCbCr) baseline JPEGs only, no greyscale or progressive. Only a chip
-with nothing built against `rom/tjpgd.h` (no ROM decoder, `display.draw_url`
-on the JPEG peripheral, no face: the P4) selects LVGL's
-(`CONFIG_LV_USE_TJPGD`). Never turn LVGL's on beside a `rom/tjpgd.h` caller:
-its `jd_prepare`/`jd_decomp` take another `JDEC` layout under the same names.
-`cmake/rom_tjpgd.cmake` refuses the pair, in `main`'s CMake too, so products
-are checked, and checks each linked image where the ROM linker script only
-`PROVIDE`s the decoder (ESP32, S3, C3). Decoded images and canvases
-share a pixel limit equal to the screen's pixel count. `ui_image_load`
+(no progressive) goes through LVGL's TJpgDec compiled into this component
+under private names (`muse_apps_tjpgd.c`: `muse_apps_jd_*`). LVGL's own
+copy (`CONFIG_LV_USE_TJPGD`) stays off: its global `jd_prepare`/`jd_decomp`
+take another `JDEC` layout than the ROM's that the face, `display.draw_url`
+and the Watcher's camera decode with (`rom/tjpgd.h`), and on the ESP32, S3
+and C3 they replace the ROM's for every caller. `cmake/rom_tjpgd.cmake`
+refuses it beside any `rom/tjpgd.h` caller, in `main`'s CMake too, so
+products are checked, and checks each linked image where the ROM linker
+script only `PROVIDE`s the decoder. Decoded images and canvases share a
+pixel limit equal to the screen's pixel count. `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 
