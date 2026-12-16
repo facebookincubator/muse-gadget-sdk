@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -107,7 +108,21 @@ class LinkEventsHarnessTest(unittest.TestCase):
         nvs = str(self.tmpdir / "make_room.txt")
         self.run_harness("boot1", nvs)
         self.run_harness("make_room", nvs)
+        self.run_harness("make_room_emptied", nvs)
         self.run_harness("make_room_blank")
+
+    def test_a_save_leaves_room_for_a_token_refresh(self) -> None:
+        # Six pages (the default partition) and twelve (Muse's): at the reserve a save goes, one entry short it doesn't.
+        for mode in ("room6_fits", "room6_short", "room12_fits", "room12_short", "room_lost"):
+            with self.subTest(mode=mode):
+                self.run_harness(mode)
+        # The reserve is sized for the longest token app.c stores.
+        app = (ROOT / "main" / "app.c").read_text()
+        events = (ROOT / "main" / "link_events.c").read_text()
+        token = re.search(r"^#define TOKEN_BUF_BYTES\s+(\d+)", app, re.MULTILINE)
+        reserve = re.search(r"^#define STORE_CREDENTIAL_BYTES\s+(\d+)", events, re.MULTILINE)
+        self.assertTrue(token and reserve)
+        self.assertEqual(token.group(1), reserve.group(1))
 
     def test_a_store_that_cant_be_read_is_left_alone(self) -> None:
         for mode in ("restore_no_memory", "restore_open_fails"):

@@ -70,9 +70,18 @@ static SemaphoreHandle_t s_lock = NULL;
 #else
 #define STORE_PARTITION NULL
 #endif
-// NVS keeps one page free for itself. Leave another for credentials, which
-// must never fail to save because of diagnostics.
-#define STORE_SPARE_ENTRIES 126
+// A save leaves room for a token refresh however NVS is fragmented. A string
+// takes its entries on one page, and garbage collection frees one page at a
+// time, so a page with E unused entries is certain only when the pages beside
+// NVS's reserved one hold more than (pages - 1) * (E - 1) unused (pigeonhole):
+// with one string's worth more, the refresh's two strings both fit. Short of
+// that, nothing is saved; credentials never fail to save because of
+// diagnostics.
+#define STORE_PAGE_ENTRIES 126
+// The longest string a credential write makes: a token, NUL included (app.c's
+// TOKEN_BUF_BYTES), as entries: a header and its 32-byte data entries.
+#define STORE_CREDENTIAL_BYTES 2048
+#define STORE_CREDENTIAL_ENTRIES (1 + (STORE_CREDENTIAL_BYTES + 31) / 32)
 // One slot is one blob: an index entry, a data header and up to 5 data entries.
 #define STORE_ENTRIES_PER_EVENT 7
 // Stack a save needs left on the task restarting the device: esp_restart()
@@ -95,7 +104,8 @@ typedef struct {
 static SemaphoreHandle_t s_store_lock = NULL;
 static bool s_restored = false;
 static bool s_store_enabled = false;  // restored: until then nothing is saved
-static bool s_store_has_data = false;  // the namespace may hold something
+static bool s_store_has_data = false;  // the namespace may hold saved events
+static bool s_room_logged = false;     // a save skipped for room, said once a boot
 static bool s_erase_owed = false;      // a forget whose erase failed: nothing is saved until it's done
 static bool s_erase_failing = false;   // reported once: each tick tries again, quietly
 static uint32_t s_saved_seq = 0;       // events before this one are in NVS
@@ -285,7 +295,9 @@ void link_events_restore(void) {
     s_saved_seq = saved_seq;
     s_store_next = next;
     s_store_seq = next_seq;
-    s_store_has_data = found || !readable;
+    // A namespace an erase emptied stays (NVS keeps it): only saved events count.
+    s_store_has_data = n_saved > 0 || !readable;
+    (void)found;
     // A store it couldn't read gets nothing written this boot: a save would
     // take the first slot and number, ahead of older events still there.
     s_store_enabled = readable;
@@ -317,6 +329,28 @@ static bool copy_event(uint32_t seq, link_event_t *out) {
     return ok;
 }
 
+// Whether NVS keeps the room a token refresh needs (STORE_PAGE_ENTRIES) with
+// `needed` more entries taken. Stats that can't be read count as no room.
+static bool room_for_credentials(size_t needed, size_t *available) {
+    nvs_stats_t stats;
+    if (available) *available = 0;
+    if (nvs_get_stats(STORE_PARTITION, &stats) != ESP_OK) return false;
+    if (available) *available = stats.available_entries;
+    size_t pages = stats.total_entries / STORE_PAGE_ENTRIES;
+    if (pages < 2) return false;
+    size_t reserve = STORE_CREDENTIAL_ENTRIES + (pages - 1) * (STORE_CREDENTIAL_ENTRIES - 1) + 1;
+    return stats.available_entries >= needed + reserve;
+}
+
+static void note_no_room(size_t available) {
+    (void)available;   // logging only
+    if (!s_room_logged) {
+        ESP_LOGI(TAG, "connectivity history not kept in NVS: it keeps room for credentials (%u entries available)",
+                 (unsigned)available);
+    }
+    s_room_logged = true;
+}
+
 // Writes the unsaved events, newest LINK_EVENTS_PERSIST_MAX only, each in
 // the slot after the last one written and numbered one more. A power cut
 // partway leaves the slots written so far, still in order. NVS writes each
@@ -335,10 +369,10 @@ static void save_pending_locked(void) {
     if (end == first) return;
     if (end - first > LINK_EVENTS_PERSIST_MAX) first = end - LINK_EVENTS_PERSIST_MAX;
 
-    nvs_stats_t stats;
     size_t needed = (size_t)(end - first) * STORE_ENTRIES_PER_EVENT;
-    if (nvs_get_stats(STORE_PARTITION, &stats) != ESP_OK
-        || stats.available_entries < STORE_SPARE_ENTRIES + needed) {
+    size_t available;
+    if (!room_for_credentials(needed, &available)) {
+        note_no_room(available);
         return;
     }
 
@@ -442,6 +476,13 @@ void link_events_persist_tick(bool online) {
         s_offline_saving = false;
     }
     if (s_erase_owed && erase_namespace_locked()) s_erase_owed = false;
+    // A copy saved while there was room goes once other writes leave NVS
+    // without the room credentials need: its entries are theirs.
+    size_t available;
+    if (s_store_enabled && s_store_has_data && !room_for_credentials(0, &available)) {
+        note_no_room(available);
+        erase_saved_locked();
+    }
     int64_t held_us = now - s_state_since_us;
     if (s_store_enabled && online) {
         if (s_store_has_data && held_us >= LINK_EVENTS_CLEAR_ONLINE_US) erase_saved_locked();
@@ -478,9 +519,14 @@ static void save_on_shutdown(void) {
 bool link_events_make_room(void) {
     if (s_store_lock) xSemaphoreTake(s_store_lock, portMAX_DELAY);
     s_store_enabled = false;   // nothing more is saved this boot
-    nvs_handle_t h;
-    bool present = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
-    if (present) nvs_close(h);
+    // Events saved (known once restored; before that, or without PSRAM, a
+    // namespace that's there at all).
+    bool present = s_store_has_data;
+    if (!s_restored) {
+        nvs_handle_t h;
+        present = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
+        if (present) nvs_close(h);
+    }
     bool freed = present && erase_namespace_locked();
     if (s_store_lock) xSemaphoreGive(s_store_lock);
     if (present) {

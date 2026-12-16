@@ -107,8 +107,10 @@ esp_err_t esp_register_shutdown_handler(shutdown_handler_t handler) {
 // runs so each run of this binary is one boot. ----
 
 #define NVS_MAX_KEYS 48
-#define NVS_TOTAL_ENTRIES 756  // six 4 KiB pages
 #define NVS_PAGE_ENTRIES 126
+static size_t g_nvs_total = 6 * NVS_PAGE_ENTRIES;   // six 4 KiB pages
+// The namespace, which NVS keeps once written, also when erase_all() empties it.
+static bool g_nvs_ns_exists;
 
 typedef struct {
     char key[16];
@@ -147,13 +149,14 @@ static esp_err_t nvs_put(const char *key, const void *value, size_t len) {
     }
     memcpy(item->data, value, len);
     item->len = len;
+    g_nvs_ns_exists = true;
     return ESP_OK;
 }
 
 esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t mode, nvs_handle_t *out) {
     CHECK(strcmp(namespace_name, "link_events") == 0, "namespace %s", namespace_name);
     if (mode == NVS_READONLY && g_nvs_open_fails) return ESP_FAIL;
-    if (mode == NVS_READONLY && g_nvs_count == 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (mode == NVS_READONLY && !g_nvs_ns_exists) return ESP_ERR_NVS_NOT_FOUND;
     if (mode == NVS_READWRITE) g_nvs_rw_opens++;
     *out = 7;
     return ESP_OK;
@@ -212,8 +215,8 @@ esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats) {
 #endif
     size_t used = g_nvs_other_used + g_nvs_count * 5;
     stats->used_entries = used;
-    stats->total_entries = NVS_TOTAL_ENTRIES;
-    stats->free_entries = used < NVS_TOTAL_ENTRIES ? NVS_TOTAL_ENTRIES - used : 0;
+    stats->total_entries = g_nvs_total;
+    stats->free_entries = used < g_nvs_total ? g_nvs_total - used : 0;
     stats->available_entries = stats->free_entries >= NVS_PAGE_ENTRIES
                                ? stats->free_entries - NVS_PAGE_ENTRIES : 0;
     stats->namespace_count = 2;
@@ -226,6 +229,10 @@ static void nvs_load(const char *path) {
     char key[16];
     size_t len;
     while (fscanf(f, "%15s %zu", key, &len) == 2) {
+        if (strcmp(key, "@ns") == 0) {   // the namespace, kept empty
+            g_nvs_ns_exists = true;
+            continue;
+        }
         unsigned char data[256];
         CHECK(len <= sizeof(data), "bad NVS file");
         for (size_t i = 0; i < len; i++) {
@@ -241,6 +248,7 @@ static void nvs_load(const char *path) {
 static void nvs_save(const char *path) {
     FILE *f = fopen(path, "w");
     CHECK(f, "cannot write %s", path);
+    if (g_nvs_ns_exists) fputs("@ns 0\n", f);
     for (size_t i = 0; i < g_nvs_count; i++) {
         fprintf(f, "%s %zu ", g_nvs[i].key, g_nvs[i].len);
         for (size_t j = 0; j < g_nvs[i].len; j++) fprintf(f, "%02x", g_nvs[i].data[j]);
@@ -584,7 +592,10 @@ static void run_limits(const char *path) {
         g_now_us = (281 + i) * SEC;
         link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
     }
-    g_nvs_other_used = NVS_TOTAL_ENTRIES - NVS_PAGE_ENTRIES - 100 - g_nvs_count * 5;
+    // Room for what's saved, not for five more events: the save waits, the copy stays.
+    const size_t token = 1 + (2048 + 31) / 32;
+    const size_t reserve = token + (g_nvs_total / NVS_PAGE_ENTRIES - 1) * (token - 1) + 1;
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - (reserve + 10) - g_nvs_count * 5;
     tick_at(400 * SEC, false);
     check_slot("e00", "n=4");
 
@@ -845,6 +856,62 @@ static void run_make_room(const char *path) {
     g_shutdown();
     CHECK(g_nvs_count == 0, "saved again after making room");
     CHECK(!link_events_make_room(), "nothing left to give, yet it said it freed some");
+    nvs_save(path);
+}
+
+// A boot after that: the namespace is there, emptied, with nothing to give.
+static void run_make_room_emptied(const char *path) {
+    nvs_load(path);
+    CHECK(g_nvs_ns_exists && g_nvs_count == 0, "the emptied namespace isn't there");
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    CHECK(!link_events_make_room(), "an emptied namespace said it freed room");
+}
+
+// A copy saved with room to spare goes once other writes take the room
+// credentials need, and nothing is saved again until it's back.
+static void run_room_lost(void) {
+    const size_t token = 1 + (2048 + 31) / 32;
+    const size_t reserve = token + 5 * (token - 1) + 1;
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 7 - reserve;
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    tick_at(405 * SEC, false);
+    CHECK(g_nvs_count == 1, "erased while there was room");
+    g_nvs_other_used += 3;   // a setting written elsewhere
+    tick_at(410 * SEC, false);
+    CHECK(g_nvs_count == 0, "kept the copy once credentials needed the room");
+    g_now_us = 420 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "esp-idf reason=201 rssi=-80");
+    tick_at(500 * SEC, false);
+    CHECK(g_nvs_count == 0, "saved again without the room");
+    g_nvs_other_used -= 100;   // it's back
+    tick_at(560 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    check_slot("e01", "esp-idf reason=201 rssi=-80");
+}
+
+// A save goes only when it leaves room for a token refresh whatever the
+// fragmentation: two strings of a token's entries, the second on a page the
+// pigeonhole guarantees. One event short of that, nothing is saved.
+static void run_room(int pages, bool fits) {
+    const size_t token = 1 + (2048 + 31) / 32;
+    const size_t reserve = token + (size_t)(pages - 1) * (token - 1) + 1;
+    g_nvs_total = (size_t)pages * NVS_PAGE_ENTRIES;
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 7 - reserve + (fits ? 0 : 1);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    CHECK((g_nvs_count == 1) == fits, "%d pages, %zu other entries used: %zu saved", pages, g_nvs_other_used,
+          g_nvs_count);
 }
 
 // A namespace never written has nothing to give, and isn't created to say so.
@@ -923,6 +990,11 @@ int main(int argc, char **argv) {
         else if (strcmp(mode, "forget_failures") == 0) run_forget_failures();
         else if (strcmp(mode, "shutdown_after_reconnect") == 0) run_shutdown_after_reconnect();
         else if (strcmp(mode, "make_room_blank") == 0) run_make_room_blank();
+        else if (strcmp(mode, "room6_fits") == 0) run_room(6, true);
+        else if (strcmp(mode, "room6_short") == 0) run_room(6, false);
+        else if (strcmp(mode, "room12_fits") == 0) run_room(12, true);
+        else if (strcmp(mode, "room12_short") == 0) run_room(12, false);
+        else if (strcmp(mode, "room_lost") == 0) run_room_lost();
         else if (!path) CHECK(false, "%s needs an NVS file", mode);
         else if (strcmp(mode, "forget_no_psram") == 0) run_forget_no_psram(path);
         else if (strcmp(mode, "cut") == 0) run_cut(path, writes);
@@ -932,6 +1004,7 @@ int main(int argc, char **argv) {
         else if (strcmp(mode, "retry_same") == 0) run_retry_same(path);
         else if (strcmp(mode, "retry_same_reload") == 0) run_retry_same_reload(path);
         else if (strcmp(mode, "make_room") == 0) run_make_room(path);
+        else if (strcmp(mode, "make_room_emptied") == 0) run_make_room_emptied(path);
         else if (strcmp(mode, "restore_no_memory") == 0) run_restore_unreadable(path, true);
         else if (strcmp(mode, "restore_open_fails") == 0) run_restore_unreadable(path, false);
         else if (strcmp(mode, "boot1") == 0) run_boot1(path);
