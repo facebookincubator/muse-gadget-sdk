@@ -1642,7 +1642,10 @@ bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item)
         ev->kind != MUSE_VC_EV_TURN_STARTED) {
         return false;
     }
-    return item[0] && take_id(ev->item_id, named, sizeof(named)) && !strcmp(named, item);
+    if (!item[0]) {
+        return ev->kind != MUSE_VC_EV_TURN_STARTED;
+    }
+    return take_id(ev->item_id, named, sizeof(named)) && !strcmp(named, item);
 }
 
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us)

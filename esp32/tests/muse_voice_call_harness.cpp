@@ -2735,6 +2735,34 @@ static void device_barge_in_hold_stale_stop(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* The same with unnamed speech (no item id): its stop after the hold still lifts the fence. */
+static void device_barge_in_hold_unnamed(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"audio_start_ms\":0}");
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\"}");
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* The platform quits between two sends of one pump: nothing more of the call's mic goes, the rest of that pump's
  * audio included, and none supplied after quit is taken; the end-call goes on the next poll. */
 static void quit_mid_pump(void)
@@ -4010,7 +4038,7 @@ int main(int argc, char **argv)
                                     quit_while_a_start_waits, device_barge_in_turn_then_stop,
                                     saved_replaced_in_one_write, device_barge_in_hold, quit_mid_pump,
                                     saved_hooks_link, quit_mid_append, device_barge_in_hold_then_stop,
-                                    device_barge_in_hold_stale_stop };
+                                    device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

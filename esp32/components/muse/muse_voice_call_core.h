@@ -526,7 +526,8 @@ void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_v
 void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us);
 uint32_t muse_vc_call_head(muse_vc_call_t *c, int status, int64_t now_us);
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us);
-/* Whether ev ends the caller's speech on `item` (non-empty): its speech stop or suppression, or a turn for it. */
+/* Whether ev ends the caller's speech on `item`: its speech stop or suppression, or a turn for it; for unnamed speech
+ * (""), any stop or suppression, as muse_vc_call_event takes them. */
 bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item);
 /* A live call where Muse still has work open: a caller turn that hasn't
  * settled. Muse waiting on the caller (a boundary settlement with delegated

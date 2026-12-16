@@ -427,7 +427,8 @@ class VoiceCallSession(unittest.TestCase):
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
              'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
-             'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop']
+             'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
+             'device_barge_in_hold_unnamed']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -608,6 +609,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_an_older_items_late_stop_after_a_server_hold_lifts_no_fence(self):
         self.run_case('device_barge_in_hold_stale_stop')
+
+    def test_unnamed_speechs_stop_after_a_server_hold_lifts_the_barge_in_fence(self):
+        self.run_case('device_barge_in_hold_unnamed')
 
     def test_a_later_call_replaces_the_earlier_calls_record_in_one_write(self):
         self.run_case('saved_replaced_in_one_write')
