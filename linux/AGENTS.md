@@ -182,7 +182,8 @@ made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. 
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
 until the service has read it. `{"op": "call"}` is `voice-call`'s channel
-(see "Realtime voice"), refused to any other account than the service's.
+and `{"op": "revoke"}` a call's report that the Muse removed the device (see
+"Realtime voice"), both refused to any other account than the service's.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -346,10 +347,20 @@ never has a command's parameters, output or error message.
   has the service register again at once, before its stream closes, and one
   whose `link.register` Muse never answered has it do so once the stream has
   closed (`{"type": "reclaim"}`); neither while a call that registered after
-  it still holds the device. `link.unpaired` on the call's stream ends the
-  call at once (nothing more goes) and forgets the pairing as the service would; the service runs
-  and answers nothing more for that pairing, even while it can't be removed
-  from disk. Without a service connected for the pairing nothing could run the
+  it still holds the device. No record on the channel is over its line limit:
+  the call answers an invoke whose id is over 256 bytes with an error itself,
+  and an answer too long for the channel goes on the service's session.
+  `link.unpaired` on the call's stream ends the call at once (nothing more
+  goes) and forgets the pairing as the service would, and the call says so
+  over a connection of its own (`{"op": "revoke"}`, answered once the service
+  has taken it), not only on its channel. The service then runs and answers
+  nothing more for that pairing, ends its own session for it, routes nothing to
+  it and doesn't connect for it again, and tells every other call for it
+  (`{"type": "revoked"}`), which stops at once too (its audio, its commands and
+  a video call still starting). All of it holds while the pairing can't be
+  removed from disk, until the service restarts; a call that can't reach the
+  service stops anyway. The service's own session hearing `link.unpaired` does
+  the same. Without a service connected for the pairing nothing could run the
   commands: the call registers nothing and has nothing to hand back. Tests
   point `MUSEGADGET_SOCKET` away from the machine's own service
   (`tests/conftest.py`).

@@ -32,7 +32,9 @@ while the service is connected for this pairing, a call (:func:`register`):
   (the stream or connection was gone) goes back to the service, which sends it on its own session; one whose send
   started goes nowhere else (Muse may have it, or part of it), even when the call ends before saying how it went. An
   invoke the service took is the service's to answer: when the call loses its connection to the service, the call
-  doesn't answer it too;
+  doesn't answer it too. Nothing on the channel can be over its line limit: an invoke id over
+  ``MAX_INVOKE_ID_BYTES`` isn't passed on (the call answers it with an error), and an answer too long for the
+  channel goes on the service's own session;
 * when the call ends (:meth:`CallRegistration.close`), asks the service to register again (``HAND_BACK_TRIES``
   times, ``HAND_BACK_RETRY_S`` apart, while unanswered), and once it has, ``LINGER_S`` later, closes the stream. A
   stream or connection that ends first has the service register again at once. A call that ends without either
@@ -42,8 +44,11 @@ while the service is connected for this pairing, a call (:func:`register`):
   again: the call asks the service at once to register yet again (and closes its stream only once it has); when
   Muse never answered it, the call asks the same once its stream has closed. The service does unless a call
   registered after this one.
-* stops at once when Muse removes the device on that stream: nothing more of the call goes, the service runs and
-  answers nothing more for that pairing, nothing is handed back, and the pairing is forgotten.
+* stops at once when Muse removes the device on that stream: nothing more of the call goes, nothing is handed back,
+  and the pairing is forgotten. It tells the service over a connection of its own (``{"op": "revoke"}``), so not
+  through the channel alone: the service runs and answers nothing more for that pairing, ends its own session for
+  it and tells every other call for it (``{"type": "revoked"}``), which stops as this one does, all even while the
+  pairing can't be removed from disk. A call that can't reach the service stops anyway.
 
 Without a service connected for this pairing nothing could run the commands, so the call registers nothing, as
 before, and there is nothing to hand back when it ends.
@@ -78,6 +83,10 @@ MAX_FORWARD_BYTES = 4 * 1024 * 1024    # the service's local line limit (service
 CLOSE_S = 2.0
 CLAIM_WAIT_S = 1.0
 NO_SERVICE_ERROR = "the device's service stopped before the command finished"
+INVALID_ID_ERROR = "the command's id is too long"
+MAX_INVOKE_ID_BYTES = 256   # an invoke id the call passes to the service: its answer always fits the channel
+REVOKE_WAIT_S = 1.0         # how long a call waits for the service to say it took a removal
+_ELSEWHERE = object()       # the service answers this command on its own session
 
 
 async def register(session: LinkSession, socket_path: Path, *, vm_id: str, owner: object,
@@ -87,9 +96,11 @@ async def register(session: LinkSession, socket_path: Path, *, vm_id: str, owner
 
     ``vm_id`` is the VM the call's session is connected to (``muse_api.vm_session_id()``) and ``owner`` its pairing's
     owner (``config.pairing_owner()``): only a service connected to the same VM, for the same pairing and node, lends
-    its commands. ``on_unpaired`` runs when Muse removes the device on the call's stream (which, while
-    the call holds the device, is where Muse says so): it should forget the pairing, as the service does."""
+    its commands. ``on_unpaired`` runs when Muse removes the device on the call's stream (which, while the call holds
+    the device, is where Muse says so) or the service says it did on another connection: it should stop the call and
+    forget the pairing, as the service does."""
     registration = CallRegistration(session, vm_id=vm_id, owner=owner, on_unpaired=on_unpaired)
+    registration._socket_path = socket_path
     task = asyncio.ensure_future(registration._register(socket_path, wait))
     task.add_done_callback(_log_late_failure)
     registration._register_task = task
@@ -137,6 +148,9 @@ class CallRegistration:
         self._vm_id = vm_id
         self._owner = owner
         self._on_unpaired = on_unpaired
+        self._socket_path: Path | None = None
+        self._revoke_task: asyncio.Task | None = None   # telling the service the Muse removed the device
+        self._ended = False           # the call said it ended: none of its commands waiting for a slot starts
         self._register_task: asyncio.Task | None = None
         self._placed = False          # the call went ahead: nothing more of the registration starts
         self._closed = False
@@ -237,16 +251,43 @@ class CallRegistration:
                 self._spawn(self._invoke(message))
         elif message.get("event") in ("link.unpaired", "node.unpaired") and not self._unpaired:
             log.warning("the Muse removed this device")
-            # Terminal: no command after it runs or is answered, and nothing is handed back (the device is gone). The
-            # service stops this call's commands still waiting to start, whatever the disk keeps.
-            self._unpaired = True
-            self._holds = False
+            self._removed()
             self._write({"type": "unpaired"})
-            if self._on_unpaired is not None:
-                try:
-                    self._on_unpaired()
-                except Exception as exc:
-                    log.warning("could not forget the pairing: %s", type(exc).__name__)
+            # Over a connection of its own, so it doesn't depend on this call's channel: the service stops acting for
+            # the pairing and tells every other call for it.
+            self._revoke_task = asyncio.ensure_future(self._tell_service_removed())
+
+    def _removed(self) -> None:
+        # Terminal: no command after it runs or is answered, and nothing is handed back (the device is gone). The
+        # call itself stops (on_unpaired), whether or not the service hears of it, whatever the disk keeps.
+        self._unpaired = True
+        self._holds = False
+        if self._on_unpaired is not None:
+            try:
+                self._on_unpaired()
+            except Exception as exc:
+                log.warning("could not forget the pairing: %s", type(exc).__name__)
+
+    async def _tell_service_removed(self) -> None:
+        """``{"op": "revoke"}`` to the service, acknowledged once nothing more acts for the pairing there."""
+        if self._socket_path is None:
+            return
+        writer = None
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(self._socket_path)),
+                                                    REVOKE_WAIT_S)
+            if peer_uid(writer) != os.geteuid():
+                return
+            writer.write(json.dumps({"op": "revoke", "owner": self._owner}).encode() + b"\n")
+            reply = json.loads(await asyncio.wait_for(reader.readline(), REVOKE_WAIT_S) or b"null")
+            if not (isinstance(reply, dict) and reply.get("ok") is True):
+                log.warning("the device's service didn't take the removal; the call stops anyway")
+        except (OSError, ValueError, asyncio.TimeoutError) as exc:
+            log.info("couldn't tell the device's service the Muse removed it (%s); the call stops anyway",
+                     type(exc).__name__)
+        finally:
+            if writer is not None:
+                writer.close()
 
     async def _read_control(self) -> None:
         decoder = MessageDecoder()
@@ -281,6 +322,12 @@ class CallRegistration:
             return
         if invoke_id in self._results:
             return   # already running: answered once
+        if isinstance(invoke_id, str) and len(invoke_id.encode()) > MAX_INVOKE_ID_BYTES:
+            # Not passed on: the service's answer must always fit the call's channel.
+            data = encode_message({"method": "link.result", "id": invoke_id, "ok": False, "error": INVALID_ID_ERROR})
+            if len(data) > MAX_CONTROL_MESSAGE_BYTES or not await self._send(data):
+                log.warning("could not answer a command whose id is too long")
+            return
         future = asyncio.get_running_loop().create_future()
         self._results[invoke_id] = future
         try:
@@ -290,8 +337,9 @@ class CallRegistration:
             reply = await future if from_service else None
         finally:
             self._results.pop(invoke_id, None)
-        if reply is None and from_service:
-            return   # the local connection was lost: the service answers it on its own session, as it would any
+        if reply is _ELSEWHERE or (reply is None and from_service):
+            # Too long for the channel, or the local connection was lost: the service answers it on its own session.
+            return
         if reply is None:
             reply = {"method": "link.result", "id": invoke_id, "ok": False, "error": NO_SERVICE_ERROR}
         answering = asyncio.current_task()
@@ -356,6 +404,11 @@ class CallRegistration:
                     if (future is not None and isinstance(result, dict) and result.get("method") == "link.result"
                             and result.get("id") == record.get("id")):
                         self._resolve(future, result)
+                elif record.get("type") == "elsewhere":
+                    self._resolve(self._results.get(record.get("id")), _ELSEWHERE)
+                elif record.get("type") == "revoked" and not self._unpaired:
+                    log.warning("the Muse removed this device (on another call's connection)")
+                    self._removed()
                 elif record.get("type") == "send":
                     self._resolve(self._claims.get(record.get("id")), record.get("ok") is True)
                 elif record.get("type") == "handed_back" and record.get("ask") == self._hand_back_ask:
@@ -428,11 +481,18 @@ class CallRegistration:
 
     # -- Closing --------------------------------------------------------------
 
+    def ending(self) -> None:
+        """The call is hanging up: none of its commands still waiting for a slot starts from now on (the service
+        answers them with an error). ``close()`` does this too."""
+        if not self._ended:
+            self._ended = True
+            self._write({"type": "ended"})
+
     async def close(self) -> None:
         """Hand the device back if the call's connection may hold it, then close the stream and the channel."""
         if self._closed:
             return
-        self._write({"type": "ended"})   # none of the call's commands still waiting for a slot starts now
+        self.ending()
         try:
             if self._register_task is not None and not self._register_task.done():
                 self._placed = True
@@ -457,6 +517,8 @@ class CallRegistration:
             # service's once the channel closes.
             if self._answering:
                 await asyncio.wait(set(self._answering), timeout=CLOSE_S)
+            if self._revoke_task is not None:
+                await asyncio.wait({self._revoke_task}, timeout=2 * REVOKE_WAIT_S)
             self._close_channel()
             tasks = [t for t in (self._register_task, self._hand_back_task, *self._tasks) if t is not None]
             for task in tasks:

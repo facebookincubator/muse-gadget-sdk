@@ -41,6 +41,7 @@ from typing import Callable
 from musegadget import (
     __version__, config, device_guide, error_report, muse_api, reaper, server_hosts, tls,
 )
+from musegadget import call_register
 from musegadget.call_register import HAND_BACK_RETRY_S, HAND_BACK_TRIES, peer_uid
 from musegadget.executor import Executor
 from musegadget.identity import Identity
@@ -168,8 +169,11 @@ class Service:
     _call_holders: list = field(default_factory=list, init=False, repr=False)
     _holding: int = field(default=0, init=False, repr=False)   # how many times a call said it registered
     _call_seq: dict = field(default_factory=dict, init=False, repr=False)   # each holder's _holding when it said so
-    # Pairing owners the Muse removed on a voice call's connection: nothing more acts for them, even while the pairing
-    # can't be removed from disk.
+    # Every open voice call channel: its pairing owner and how to tell it the Muse removed the device.
+    _call_channels: dict = field(default_factory=dict, init=False, repr=False)
+    _session_stop: asyncio.Event | None = field(default=None, init=False, repr=False)   # the current session's stop
+    # Pairing owners the Muse removed (on this service's session or a voice call's connection): nothing more acts for
+    # them, even while the pairing can't be removed from disk, until the service restarts.
     _removed_owners: list = field(default_factory=list, init=False, repr=False)
     _invoke_slots: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_INVOKES), init=False, repr=False,
@@ -201,10 +205,19 @@ class Service:
     async def _keep_connected(self) -> None:
         backoff = Backoff()
         token_rejected = False
+        told_removed: list = []
         while not self._stop.is_set():
             pairing = config.load_json(config.PAIRING_FILE)
             if not pairing:
                 log.info("not paired; run `musegadget pair` to set up")
+                await self._sleep(UNPAIRED_POLL_S)
+                continue
+            if self._removed(config.pairing_owner(pairing)):
+                # The Muse removed the device and its pairing couldn't be removed from disk: nothing more goes for
+                # it (no token refresh, no VM lookup, no session) until it's paired again or the service restarts.
+                if config.pairing_owner(pairing) not in told_removed:
+                    told_removed.append(config.pairing_owner(pairing))
+                    log.warning("the Muse removed this device; run `musegadget pair` to set up again")
                 await self._sleep(UNPAIRED_POLL_S)
                 continue
             problem = config.pairing_problem(pairing)
@@ -253,7 +266,11 @@ class Service:
             if outcome is Outcome.STOPPED:
                 return
             if outcome is Outcome.UNPAIRED:
-                forget_owner_of(pairing)
+                self._revoke(config.pairing_owner(pairing))   # every voice call for it stops too
+                try:
+                    forget_owner_of(pairing)
+                except OSError as exc:
+                    log.warning("could not remove the pairing (%s); nothing more goes for it", type(exc).__name__)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -319,6 +336,7 @@ class Service:
         self._vm_id = muse_api.vm_session_id(vm)
         self._current = session
         stop = asyncio.Event()
+        self._session_stop = stop
         watcher = asyncio.ensure_future(self._watch_owner(session, stop))
         crash = error_report.pending_message()
         reporter = asyncio.ensure_future(self._report_crash(session, crash)) if crash else None
@@ -329,6 +347,7 @@ class Service:
             outcome = Outcome.CLOSED
         finally:
             self._current = None
+            self._session_stop = None
             for task in (watcher, reporter):
                 if task is not None:
                     task.cancel()
@@ -347,8 +366,27 @@ class Service:
         return any(owner == removed for removed in self._removed_owners)
 
     def _owner_unchanged(self) -> bool:
-        """Whether the pairing saved is still the one the session runs with (a token rotation keeps its owner)."""
-        return config.pairing_is(self._owner)
+        """Whether the pairing saved is still the one the session runs with (a token rotation keeps its owner), and
+        the Muse hasn't removed the device."""
+        return not self._removed(self._owner) and config.pairing_is(self._owner)
+
+    def _revoke(self, owner: object, heard_on: object = None) -> None:
+        """The Muse removed the device for that pairing owner: nothing more acts for it in this service, even while
+        its pairing can't be removed from disk; every voice call for it is told at once, and this service's own
+        session for it ends."""
+        if owner is None:
+            return
+        if not self._removed(owner):
+            self._removed_owners.append(owner)
+            log.warning("the Muse removed this device; nothing more goes for its pairing")
+        for channel, (channel_owner, tell) in list(self._call_channels.items()):
+            if channel_owner == owner and channel is not heard_on:   # (the call that heard it knows)
+                tell()
+        if self._owner == owner:
+            self._owner_gone = True
+            self._current = None   # local messages and chat subscriptions stop going to it at once
+            if self._session_stop is not None:
+                self._session_stop.set()
 
     async def _watch_owner(self, session: LinkSession, stop: asyncio.Event) -> None:
         """Ends the session the moment the service stops or its pairing is removed or replaced: routing to it stops
@@ -552,7 +590,9 @@ class Service:
         only for a client running as the service's own account: the call
         registers this session's device on its own connection and passes the
         commands that come there to this service. ``Service._local_call``
-        has its records.
+        has its records. ``{"op": "revoke", "owner": ...}``, from the same account,
+        says the Muse removed the device on a call's connection
+        (``Service._local_revoke``).
         """
         path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         if path.exists():
@@ -582,7 +622,9 @@ class Service:
                 if isinstance(request, dict) and request.get("op") == "call":
                     await self._local_call(request, reader, writer)
                     return
-                if isinstance(request, dict) and request.get("op") == "muse_name":
+                if isinstance(request, dict) and request.get("op") == "revoke":
+                    reply = self._local_revoke(request, writer)
+                elif isinstance(request, dict) and request.get("op") == "muse_name":
                     reply = self._local_muse_name()
                 else:
                     reply = await self._local_request(line)
@@ -680,7 +722,9 @@ class Service:
         The call opens it with ``{"op": "call", "vm_id", "node_id", "owner"}``: the VM its own session is connected to,
         and the node and pairing owner it calls for, which must be this session's. To the call:
         ``{"type": "register", "params": ...}`` (this session's registration) or ``{"type": "error"}``, then
-        ``{"type": "result", "id", "result"}`` for each command, ``{"type": "send", "id", "ok"}`` (a result handed over,
+        ``{"type": "result", "id", "result"}`` for each command (``{"type": "elsewhere", "id"}`` for one too long for
+        the channel, answered on this session instead), ``{"type": "revoked"}`` (the Muse removed the device: the
+        call stops at once), ``{"type": "send", "id", "ok"}`` (a result handed over,
         or not) and ``{"type": "handed_back", "ask", "ok"}``. From the call:
         ``{"type": "holding"}`` (its link.register went), ``{"type": "released"}`` (it doesn't hold the device after
         all), ``{"type": "unpaired"}`` (Muse removed the device on its stream), ``{"type": "invoke", "message"}`` (a
@@ -699,8 +743,13 @@ class Service:
         it ends or its channel closes never start, as a session's don't once it has gone (this service answers them
         with an error).
         """
-        def record(value):
-            writer.write(json.dumps(value).encode() + b"\n")
+        def record(value) -> bool:
+            # Never a line the call can't read (call_register.MAX_LOCAL_LINE): it would lose the channel.
+            data = json.dumps(value).encode() + b"\n"
+            if len(data) > call_register.MAX_LOCAL_LINE - 1024:
+                return False
+            writer.write(data)
+            return True
 
         session = self._routable()
         if _peer_uid(writer) != os.geteuid():
@@ -747,8 +796,12 @@ class Service:
             if closed or writer.is_closing():
                 await self._send_late(reply, owner, vm_id)
                 return
+            if not record({"type": "result", "id": reply["id"], "result": reply}):
+                # Too long for the call's channel: it goes on this session, and the call doesn't answer it.
+                record({"type": "elsewhere", "id": reply["id"]})
+                await self._send_late(reply, owner, vm_id)
+                return
             unanswered[reply["id"]] = reply
-            record({"type": "result", "id": reply["id"], "result": reply})
 
         def holds() -> bool:
             return bool(self._call_holders) and self._call_holders[-1] is call
@@ -790,6 +843,7 @@ class Service:
 
         record({"type": "register", "params": session.device.register_params()})
         log.info("a voice call takes this device's commands on its own connection")
+        self._call_channels[call] = (owner, lambda: (writer.is_closing() or record({"type": "revoked"})))
         try:
             while True:
                 line = await reader.readline()
@@ -831,11 +885,10 @@ class Service:
                         task.add_done_callback(hand_backs.discard)
                 elif kind == "unpaired":
                     # Muse removed the device on the call's connection: nothing more acts for this owner (no command
-                    # of any call or of this session starts, nothing is answered), even while the pairing can't be
-                    # removed from disk.
-                    if not self._removed(owner):
-                        self._removed_owners.append(owner)
+                    # of any call or of this session starts, nothing is answered, every other call for it stops),
+                    # even while the pairing can't be removed from disk.
                     release()
+                    self._revoke(owner, heard_on=call)
                 elif kind == "hand_back":
                     task = asyncio.ensure_future(hand_back(message.get("ask")))
                     hand_backs.add(task)
@@ -850,6 +903,7 @@ class Service:
             log.warning("a voice call's channel failed: %s", type(exc).__name__)
         finally:
             closed = True
+            self._call_channels.pop(call, None)
             writer.close()
             for invoke_id, reply in unanswered.items():
                 if invoke_id not in sending:
@@ -894,6 +948,18 @@ class Service:
             await session.send(reply)
         except Exception as exc:
             log.warning("could not answer a command from a voice call: %s", type(exc).__name__)
+
+    def _local_revoke(self, request: dict, writer) -> dict:
+        """``{"op": "revoke", "owner"}``: a voice call heard the Muse remove the device (``call_register``). Only for
+        the service's own account, as a call's channel is; answered ``{"ok": true}`` once nothing more acts for that
+        pairing owner here and every call for it has been told."""
+        if _peer_uid(writer) != os.geteuid():
+            return {"ok": False, "error": "only the service's own account can say the Muse removed this device"}
+        owner = request.get("owner")
+        if owner is None:
+            return {"ok": False, "error": "expected the pairing owner"}
+        self._revoke(owner)
+        return {"ok": True}
 
     def _local_muse_name(self) -> dict:
         session = self._routable()

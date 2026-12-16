@@ -503,6 +503,169 @@ def test_a_command_whose_answer_the_call_cannot_take_from_the_service_is_answere
         service.stop()
 
 
+def test_a_command_id_too_long_for_the_channel_never_breaks_it(paired, monkeypatch):
+    # An id long enough that the service's answer would be over the call's line limit: the call doesn't pass it on
+    # (it answers it with an error), and its channel to the service still works.
+    from musegadget import call_register
+
+    monkeypatch.setattr(call_register, "MAX_LOCAL_LINE", 64 * 1024)
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        await call.send_message(control, {"method": "link.invoke", "id": "A" * 40_000, "command": "lamp.on"})
+        seen["long"] = await call.message(control)
+        await call.send_message(control, {"method": "link.invoke", "id": "after", "command": "lamp.on"})
+        seen["after"] = await call.message(control)
+        await call.hang_up(media)
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert seen["long"]["id"] == "A" * 40_000 and seen["long"]["ok"] is False
+        assert seen["after"] == {"method": "link.result", "id": "after", "ok": True,
+                                 "payload": {"command": "lamp.on", "params": {}}}
+        assert service.commands == ["lamp.on"]
+    finally:
+        service.stop()
+
+
+def test_an_answer_too_long_for_the_channel_goes_on_the_service_s_session_and_the_channel_stays(paired, monkeypatch):
+    # The service's answer is over the call's line limit: it goes once, on the service's own session, and the call's
+    # channel still carries the next command's answer.
+    from musegadget import call_register
+
+    monkeypatch.setattr(call_register, "MAX_LOCAL_LINE", 64 * 1024)
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        await call.send_message(control, {"method": "link.invoke", "id": "long", "command": "long.answer"})
+        _, answer = await asyncio.to_thread(service.next_main, 5, ident="long")
+        assert answer["ok"] is True
+        await call.send_message(control, {"method": "link.invoke", "id": "after", "command": "lamp.on"})
+        seen["after"] = await call.message(control)
+        await call.hang_up(media)
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert seen["after"]["id"] == "after" and seen["after"]["ok"] is True
+        with pytest.raises(queue.Empty):
+            service.next_main(1, ident="long")
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize("channel_record_lost", [False, True])
+def test_a_removal_one_call_hears_reaches_every_other_live_call(paired, monkeypatch, channel_record_lost):
+    # Another call is live for the same pairing: when this one hears Muse remove the device, the service tells the
+    # other to stop too, even when the record on this call's own channel never gets there (the removal also goes
+    # over a connection of its own).
+    from musegadget import call_register
+
+    service = ServiceThread(paired.socket)
+    if channel_record_lost:
+        write = call_register.CallRegistration._write
+        monkeypatch.setattr(call_register.CallRegistration, "_write",
+                            lambda self, value: value.get("type") != "unpaired" and write(self, value))
+    other = []
+
+    async def script(call):
+        other.append(await asyncio.to_thread(Channel, paired.socket))   # another call, already live
+        assert other[0].reply["type"] == "register"
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        await call.admit()
+        await call.send_message(control, {"event": "link.unpaired"})
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert other[0].read() == {"type": "revoked"}
+        other[0].close()
+    finally:
+        service.stop()
+
+
+def revoke(path: Path) -> dict:
+    """What a call that heard Muse remove the device sends the service on a connection of its own."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(str(path))
+        sock.sendall(json.dumps({"op": "revoke",
+                                 "owner": config.pairing_owner(config.load_json(config.PAIRING_FILE))}).encode()
+                     + b"\n")
+        return json.loads(sock.makefile("rb").readline())
+
+
+def test_a_call_stops_at_once_when_another_call_hears_muse_remove_the_device(paired, monkeypatch):
+    # Held input (the call sends nothing it could fail on): told by the service, it ends at once, with nothing more
+    # sent on its connection.
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        await chunk(call.vm, media, line({"type": "hatch.voice.switch_input_hold", "held": True}))
+        await asyncio.sleep(0.2)
+        seen["media"], seen["call"] = media, call
+        seen["reply"] = await asyncio.to_thread(revoke, paired.socket)
+        seen["before"] = call.frames[media].qsize()
+
+    try:
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert seen["reply"] == {"ok": True}
+        assert time.monotonic() - started < 10   # not left running to its idle timeout
+        assert seen["call"].frames[seen["media"]].qsize() - seen["before"] <= 1
+    finally:
+        service.stop()
+
+
+def test_a_removal_the_device_cannot_record_stops_the_service_acting_for_the_pairing(paired, monkeypatch):
+    # The state directory can't be changed: after a call hears Muse remove the device, the service's own session
+    # for the pairing ends, nothing is routed to it, and it doesn't connect again for it.
+    service = ServiceThread(paired.socket)
+    connections = []
+    connect = service.connect
+
+    async def counted():
+        connections.append(time.monotonic())
+        return await connect()
+
+    service.connect = counted
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        await call.admit()
+        await call.send_message(control, {"event": "link.unpaired"})
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) != 0
+        time.sleep(1.5)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(5)
+            sock.connect(str(paired.socket))
+            sock.sendall(b'{"op": "muse_name"}\n')
+            assert json.loads(sock.makefile("rb").readline()) == {"ok": False, "error": "not connected to the Muse"}
+        assert len(connections) == 1   # no new session for the removed pairing
+        assert config.load_json(config.PAIRING_FILE)   # still on disk
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []
@@ -876,9 +1039,10 @@ def test_nothing_more_runs_or_is_answered_after_muse_removed_the_device(paired, 
         service.release.set()
         time.sleep(0.5)
         assert "lamp.on" not in service.commands
+        assert earlier.read() == {"type": "revoked"}   # the earlier call is told to stop too
         earlier.sock.settimeout(0.5)
         with pytest.raises(socket.timeout):
-            earlier.read()   # no result reaches the earlier call
+            earlier.read()   # and no result reaches it
         assert Channel(paired.socket).reply["type"] == "error"   # and no new call takes the commands
         earlier.close()
         later.close()
