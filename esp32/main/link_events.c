@@ -57,11 +57,15 @@ static uint32_t s_seq = 0;
 static int64_t s_session_change_us = 0;
 static SemaphoreHandle_t s_lock = NULL;
 
-// The NVS copy: slots e00..e15, written in turn. Each event carries its own
+// The NVS copy: slots le00..le15, written in turn. Each event carries its own
 // sequence number, so the slots read back in order whatever a power cut
 // stopped: nothing outside a slot says which is the oldest. The state below
 // is guarded by s_store_lock, taken before s_lock when both are held.
-#define STORE_NAMESPACE "link_events"
+// The slots sit in config_store.c's namespace, which every set-up gadget has:
+// NVS never deletes a namespace, so one of the history's own would keep an
+// entry for good, also once the history is erased. Erased slot by slot, never
+// the namespace (owner_data.c's sweep erases them at owner changes too).
+#define STORE_NAMESPACE "homehub"
 #define STORE_VERSION 1
 // The partition nvs_open() reaches, whose room the saves check: on the WG1200
 // its own beside WeatherXM's (wxm_boot_mgr.c sends every nvs_open there).
@@ -177,11 +181,12 @@ void link_events_record(link_event_kind_t kind, const char *fmt, ...) {
     xSemaphoreGive(s_lock);
 }
 
-static void slot_key(char key[4], unsigned slot) {
-    key[0] = 'e';
-    key[1] = (char)('0' + slot / 10);
-    key[2] = (char)('0' + slot % 10);
-    key[3] = '\0';
+static void slot_key(char key[5], unsigned slot) {
+    key[0] = 'l';
+    key[1] = 'e';
+    key[2] = (char)('0' + slot / 10);
+    key[3] = (char)('0' + slot % 10);
+    key[4] = '\0';
 }
 
 static bool stored_event_load(const stored_event_t *rec, size_t len, link_event_t *out) {
@@ -223,7 +228,7 @@ static bool load_saved(link_event_t *saved, uint8_t *next, uint32_t *next_seq, b
     size_t n = 0;
     bool readable = true;
     for (unsigned slot = 0; slot < LINK_EVENTS_PERSIST_MAX; slot++) {
-        char key[4];
+        char key[5];
         slot_key(key, slot);
         stored_event_t rec;
         size_t len = sizeof(rec);
@@ -295,7 +300,7 @@ void link_events_restore(void) {
     s_saved_seq = saved_seq;
     s_store_next = next;
     s_store_seq = next_seq;
-    // A namespace an erase emptied stays (NVS keeps it): only saved events count.
+    // A namespace holds more than the history's slots: only saved events count.
     s_store_has_data = n_saved > 0 || !readable;
     (void)found;
     // A store it couldn't read gets nothing written this boot: a save would
@@ -369,7 +374,7 @@ static void save_pending_locked(void) {
     if (end == first) return;
     if (end - first > LINK_EVENTS_PERSIST_MAX) first = end - LINK_EVENTS_PERSIST_MAX;
 
-    // A namespace not written yet takes an entry of its own.
+    // A namespace not written yet (a gadget never set up) takes an entry of its own.
     size_t needed = (size_t)(end - first) * STORE_ENTRIES_PER_EVENT + (s_store_has_data ? 0 : 1);
     size_t available;
     if (!room_for_credentials(needed, &available)) {
@@ -406,7 +411,7 @@ static void save_pending_locked(void) {
         rec.dma_largest = ev.dma_largest;
         size_t detail_len = strcspn(ev.detail, LINK_EVENTS_RAM_ONLY);
         memcpy(rec.detail, ev.detail, detail_len);
-        char key[4];
+        char key[5];
         slot_key(key, next);
         err = nvs_set_blob(h, key, &rec, offsetof(stored_event_t, detail) + detail_len + 1);
         if (err == ESP_OK) {
@@ -422,10 +427,12 @@ static void save_pending_locked(void) {
     s_saved_seq = err == ESP_OK ? end : saved_through;
 }
 
-// Erases the namespace, verified by its commit, and says so when it can't. One
-// never written stays that way: opening it to write would take an entry.
-// Caller holds s_store_lock, if there is one.
-static bool erase_namespace_locked(void) {
+// Erases the saved slots, verified by the commit, and says so when it can't.
+// A namespace never written stays that way: opening it to write would take an
+// entry. *any: whether a slot was there. Caller holds s_store_lock, if there
+// is one.
+static bool erase_slots_locked(bool *any) {
+    if (any) *any = false;
     nvs_handle_t h;
     esp_err_t err = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -434,9 +441,17 @@ static bool erase_namespace_locked(void) {
         nvs_close(h);
         err = nvs_open(STORE_NAMESPACE, NVS_READWRITE, &h);
         if (err == ESP_OK) {
-            err = nvs_erase_all(h);
+            bool erased = false;
+            for (unsigned slot = 0; err == ESP_OK && slot < LINK_EVENTS_PERSIST_MAX; slot++) {
+                char key[5];
+                slot_key(key, slot);
+                err = nvs_erase_key(h, key);
+                if (err == ESP_OK) erased = true;
+                else if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            }
             if (err == ESP_OK) err = nvs_commit(h);
             nvs_close(h);
+            if (err == ESP_OK && any) *any = erased;
         }
     }
     if (err != ESP_OK) {
@@ -456,7 +471,7 @@ static bool erase_namespace_locked(void) {
 // Erases the NVS copy; the ring keeps its events, all unsaved again. Caller
 // holds s_store_lock.
 static void erase_saved_locked(void) {
-    if (!erase_namespace_locked()) return;
+    if (!erase_slots_locked(NULL)) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_saved_seq = s_seq - (uint32_t)s_len;
     xSemaphoreGive(s_lock);
@@ -476,7 +491,7 @@ void link_events_persist_tick(bool online) {
         s_state_since_us = session_change_us > s_state_since_us ? session_change_us : now;
         s_offline_saving = false;
     }
-    if (s_erase_owed && erase_namespace_locked()) s_erase_owed = false;
+    if (s_erase_owed && erase_slots_locked(NULL)) s_erase_owed = false;
     // A copy saved while there was room goes once other writes leave NVS
     // without the room credentials need: its entries are theirs.
     size_t available;
@@ -532,9 +547,11 @@ bool link_events_make_room(void) {
         present = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
         if (present) nvs_close(h);
     }
-    bool freed = present && erase_namespace_locked();
+    bool any = false;
+    bool erased = present && erase_slots_locked(&any);
+    bool freed = erased && any;
     if (s_store_lock) xSemaphoreGive(s_store_lock);
-    if (present) {
+    if (freed || (present && !erased)) {
         ESP_LOGW(TAG, "a setting needed the room: the saved connectivity history %s, and nothing more is saved "
                       "this boot", freed ? "is erased" : "couldn't be erased");
     }
@@ -559,7 +576,7 @@ bool link_events_forget_owner(void) {
     // offline, so the restart that follows a reset saves nothing.
     s_state_since_us = esp_timer_get_time();
     s_offline_saving = false;
-    bool erased = erase_namespace_locked();
+    bool erased = erase_slots_locked(NULL);
     s_erase_owed = !erased;
     if (s_store_lock) xSemaphoreGive(s_store_lock);
     return erased;

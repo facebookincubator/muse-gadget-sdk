@@ -103,8 +103,9 @@ esp_err_t esp_register_shutdown_handler(shutdown_handler_t handler) {
     return ESP_OK;
 }
 
-// ---- Fake NVS: the "link_events" namespace only, saved to a file between
-// runs so each run of this binary is one boot. ----
+// ---- Fake NVS: the "homehub" namespace (config_store's, which the history
+// shares), saved to a file between runs so each run of this binary is one
+// boot. Tests name slots e00..e15; the history writes them as le00..le15. ----
 
 #define NVS_MAX_KEYS 48
 #define NVS_PAGE_ENTRIES 126
@@ -154,7 +155,7 @@ static esp_err_t nvs_put(const char *key, const void *value, size_t len) {
 }
 
 esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t mode, nvs_handle_t *out) {
-    CHECK(strcmp(namespace_name, "link_events") == 0, "namespace %s", namespace_name);
+    CHECK(strcmp(namespace_name, "homehub") == 0, "namespace %s", namespace_name);
     if (mode == NVS_READONLY && g_nvs_open_fails) return ESP_FAIL;
     if (mode == NVS_READONLY && !g_nvs_ns_exists) return ESP_ERR_NVS_NOT_FOUND;
     if (mode == NVS_READWRITE) g_nvs_rw_opens++;
@@ -196,10 +197,18 @@ esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) {
     (void)h;
     return nvs_put(key, &value, 4);
 }
+// The namespace is shared: erasing it all would take config_store's keys.
 esp_err_t nvs_erase_all(nvs_handle_t h) {
     (void)h;
+    CHECK(false, "the history erased config_store's whole namespace");
+    return ESP_FAIL;
+}
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    (void)h;
     if (g_nvs_erase_fails) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
-    g_nvs_count = 0;
+    nvs_item_t *item = nvs_find(key);
+    if (!item) return ESP_ERR_NVS_NOT_FOUND;
+    *item = g_nvs[--g_nvs_count];
     return ESP_OK;
 }
 #ifndef ESP_ERR_NVS_NOT_INITIALIZED
@@ -257,15 +266,22 @@ static void nvs_save(const char *path) {
     fclose(f);
 }
 
+// A slot as the history names it: e07 is le07.
+static const char *slot_name(const char *key) {
+    static char name[8];
+    snprintf(name, sizeof(name), "l%s", key);
+    return name;
+}
+
 // The detail text a saved slot holds (after the 24-byte header).
 static const char *slot_detail(const char *key) {
-    nvs_item_t *item = nvs_find(key);
+    nvs_item_t *item = nvs_find(slot_name(key));
     return item && item->len > 24 ? (const char *)item->data + 24 : NULL;
 }
 
 // A saved slot's sequence number.
 static uint32_t slot_seq(const char *key) {
-    nvs_item_t *item = nvs_find(key);
+    nvs_item_t *item = nvs_find(slot_name(key));
     CHECK(item && item->len > 24, "no %s", key);
     uint32_t seq;
     memcpy(&seq, item->data + 4, sizeof(seq));
@@ -453,13 +469,13 @@ static void run_boot1(const char *path) {
 // the events in RAM, which the next outage saves again.
 static void run_boot2(const char *path) {
     nvs_load(path);
-    nvs_put("e10", "junk", 4);
-    nvs_item_t *first = nvs_find("e00");
+    nvs_put(slot_name("e10"), "junk", 4);
+    nvs_item_t *first = nvs_find(slot_name("e00"));
     CHECK(first, "no e00");
     unsigned char future[256];
     memcpy(future, first->data, first->len);
     future[0] = 9;  // a version this firmware doesn't know
-    nvs_put("e11", future, first->len);
+    nvs_put(slot_name("e11"), future, first->len);
     size_t keys = g_nvs_count;
 
     CHECK(link_events_init(), "init failed");
@@ -859,6 +875,41 @@ static void run_make_room(const char *path) {
     nvs_save(path);
 }
 
+// The namespace is config_store's too: a set-up gadget's keys stay through
+// every erase, and once the history is erased nothing of it is left, not even
+// a namespace entry (NVS never deletes one).
+static void run_shared_ns(void) {
+    nvs_put("node_id", "gadget-1", 9);   // config_store's
+    const size_t used_before = g_nvs_other_used + g_nvs_count * 5 + 1;
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    CHECK(link_events_make_room(), "a saved slot gave no room");
+    CHECK(nvs_find("node_id") && !nvs_find(slot_name("e00")), "the make-room erase took the wrong keys");
+    nvs_stats_t stats;
+    CHECK(nvs_get_stats(NULL, &stats) == ESP_OK && stats.used_entries == used_before, "%zu entries used, %zu before",
+          stats.used_entries, used_before);
+    CHECK(!link_events_make_room(), "config_store's keys counted as the history's");
+}
+
+// The same with an owner change's erase.
+static void run_shared_ns_forget(void) {
+    nvs_put("node_id", "gadget-1", 9);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    CHECK(link_events_forget_owner(), "forget failed");
+    CHECK(g_nvs_count == 1 && nvs_find("node_id"), "%zu keys left", g_nvs_count);
+}
+
 // A boot after that: the namespace is there, emptied, with nothing to give.
 static void run_make_room_emptied(const char *path) {
     nvs_load(path);
@@ -1028,6 +1079,8 @@ int main(int argc, char **argv) {
         else if (strcmp(mode, "room12_fits") == 0) run_room(12, true);
         else if (strcmp(mode, "room12_short") == 0) run_room(12, false);
         else if (strcmp(mode, "room_lost") == 0) run_room_lost();
+        else if (strcmp(mode, "shared_ns") == 0) run_shared_ns();
+        else if (strcmp(mode, "shared_ns_forget") == 0) run_shared_ns_forget();
         else if (strcmp(mode, "shutdown_crossed") == 0) run_shutdown_crossed();
         else if (strcmp(mode, "shutdown_after_forget") == 0) run_shutdown_after_forget();
         else if (!path) CHECK(false, "%s needs an NVS file", mode);

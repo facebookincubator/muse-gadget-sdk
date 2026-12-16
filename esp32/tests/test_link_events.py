@@ -135,6 +135,16 @@ class LinkEventsHarnessTest(unittest.TestCase):
         self.run_harness("shutdown_after_reconnect")
         self.run_harness("shutdown_after_forget")
 
+    def test_the_history_shares_config_stores_namespace(self) -> None:
+        # NVS never deletes a namespace: one of the history's own would keep an entry once the history is erased.
+        self.run_harness("shared_ns")
+        self.run_harness("shared_ns_forget")
+        events = (ROOT / "main" / "link_events.c").read_text()
+        config = (ROOT / "main" / "config_store.c").read_text()
+        self.assertIn('static const char *NS = "homehub";', config)
+        self.assertIn('#define STORE_NAMESPACE "homehub"', events)
+        self.assertNotIn("nvs_erase_all", events)
+
     def test_a_restart_after_five_minutes_offline_saves_the_outage(self) -> None:
         # Past the five minutes since the last tick (a heartbeat can sleep a minute).
         self.run_harness("shutdown_crossed")

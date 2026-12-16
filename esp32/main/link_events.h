@@ -105,7 +105,8 @@ void link_events_record(link_event_kind_t kind, const char *fmt, ...)
 // "<N>s ago <kind>: <detail> (dma_free=<B> dma_largest=<B>)". Events saved
 // by an earlier boot read "<N>s ago (earlier boot) <kind>: ..." when the wall
 // clock was known both then and now, and "earlier boot +<S>s <kind>: ..."
-// (S seconds into that boot) otherwise.
+// (S seconds into that boot) otherwise. Known means trusted SNTP time, which
+// only device-key builds (CONFIG_HOMEHUB_DEVICE_KEY_AUTH) start.
 struct cJSON;
 bool link_events_add_json(struct cJSON *parent, const char *name, size_t max);
 
