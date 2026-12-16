@@ -5596,6 +5596,21 @@ bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
     return gesture_out(p, gesture);
 }
 
+void mg_proto_press_unbegun(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    if (q->nctl) {
+        /* Queued (nothing of the press goes ahead of what waits before it): its button_down is the last control,
+         * since its capture queued nothing; unsent, it owes nothing. */
+        const mg_capq_ctl_t *c = &q->ctl[q->nctl - 1];
+        if (c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == mg_gesture_button_down) {
+            q->nctl--;
+        }
+        return;
+    }
+    owe_heard_ends(p);   /* it went at once: closed, as the device closes a press itself */
+}
+
 bool mg_proto_live_begin(mg_proto_t *p, uint8_t codec)
 {
     mg_audio_format_t f;

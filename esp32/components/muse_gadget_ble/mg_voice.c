@@ -439,6 +439,11 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
         return true;
     }
     mg_lock();
+    if (!from_client && (route == MG_ROUTE_BLE || route == MG_ROUTE_HELD)) {
+        /* The press's capture never began: its button_down goes unsent if it still waits, else what the client
+         * heard of it is closed (its release then sends nothing). */
+        mg_proto_press_unbegun(mg_proto_get());
+    }
     mg_proto_turn_drop(mg_proto_get(), false);   /* a held turn that couldn't start: none of it goes */
     if (atomic_exchange(&s_held_began, false)) {
         mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor the held live turn this press began */

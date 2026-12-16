@@ -76,6 +76,14 @@ class PressTransport(unittest.TestCase):
         self.run_case("refused_own_held_turn", "refused press drops its own held turn: one it began goes, nothing "
                       "else")
 
+    def test_a_queued_press_whose_capture_never_began_sends_nothing(self) -> None:
+        self.run_case("unbegun_queued", "unbegun press, queued: its button_down goes unsent and its release sends "
+                      "nothing")
+
+    def test_a_heard_press_whose_capture_never_began_is_closed(self) -> None:
+        self.run_case("unbegun_heard", "unbegun press, heard: closed with its button_up and stop_mic; its release "
+                      "sends nothing more")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

@@ -255,6 +255,44 @@ static void refused_own_held_turn(void)
     puts("PASS refused press drops its own held turn: one it began goes, nothing else");
 }
 
+static void unbegun_queued(void)
+{
+    static mg_proto_t p;
+    /* Eleven controls of an earlier turn wait (the stack refusing everything); a press's button_down takes the last
+     * opening slot, and its capture can't start (no slot for its label): its button_down goes unsent, and its release
+     * sends nothing, so the client never hears an utterance left open. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    mg_proto_gesture(&p, mg_gesture_button_up);   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, queued: its button_down goes unsent and its release sends nothing");
+}
+
+static void unbegun_heard(void)
+{
+    static mg_proto_t p;
+    /* A press's button_down goes at once (push-to-talk on: an utterance), and its capture can't start: what the
+     * client heard is closed with its button_up and stop_mic, and its release sends nothing more. */
+    init(&p);
+    g_p = &p;
+    begin_fails = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    mg_proto_gesture(&p, mg_gesture_button_up);   /* its release */
+    drain(&p);
+    begin_fails = false;
+    assert(!strcmp(heard_from(0), "DUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, heard: closed with its button_up and stop_mic; its release sends nothing more");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -402,6 +440,8 @@ int main(int argc, char **argv)
         { "owed_ends_first", owed_ends_first },
         { "refused_keeps_held_turn", refused_keeps_held_turn },
         { "refused_own_held_turn", refused_own_held_turn },
+        { "unbegun_queued", unbegun_queued },
+        { "unbegun_heard", unbegun_heard },
     };
     assert(argc == 2);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
