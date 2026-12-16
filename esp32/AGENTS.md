@@ -963,7 +963,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   board's press gestures, the StopWatch's push-to-talk ones included: for a
   device's own wake word, say. Ask for one with `muse_input_call()` (any
   task), which also wakes the screen and a voice task resting on battery.
-  The call takes the speaker from a client's playback. One that comes while
+  A locked gadget starts no call: the keypad opens with "Unlock to call", as
+  for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
   press once the note is with Muse, a recording, a call's tail) is kept and
   starts once that's done. During a call, during a phone's live call or 3 s
@@ -986,10 +987,12 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   does: what's queued for the speaker goes (`muse_voice_call_read` reports
   the flush), the reply's late audio never plays and its captions clear, on
   the screen too; then it sends `response.cancel` for the open response (its
-  `response.created` id). Untagged audio (the older stream's, which names no
-  response) can't be told from that reply's late packets, so none plays until
-  a new response starts or the caller's speech ends. On push-to-talk calls a
-  press does this; the call ignores it there.
+  `response.created` id). That reply's late packets and words can't always
+  be told from the next reply's (the older stream's audio names no response,
+  and a reply cut off before it spoke has no audio to retire), so no reply
+  audio or words come through until a new response starts or the caller's
+  speech ends. On push-to-talk calls a press does this; the call ignores it
+  there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,

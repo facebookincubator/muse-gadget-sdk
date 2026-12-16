@@ -221,6 +221,10 @@ void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
 static bool on_battery;   /* 93: asleep on battery, the voice task rests */
 bool muse_state_on_battery(void) { return on_battery; }
+static bool pass_locked;   /* 95: the passcode lock on */
+static int call_keypads;
+bool muse_passcode_locked(void) { return pass_locked; }
+void muse_passcode_request_keypad(muse_pass_why_t why) { assert(why==MUSE_PASS_WHY_CALL); ++call_keypads; }
 static int rest_waits;   /* 93: the voice task resting (a few, then the run stops) */
 void muse_state_wait_awake(uint32_t ms) { vTaskDelay(ms); if(scenario==93 && ++rest_waits>3) longjmp(finish,1); }
 bool muse_settings_voice_notes(void) { return notes_mode; }
@@ -1488,6 +1492,16 @@ int main(int argc,char **argv) {
         terminate_task=true; terminate_after=40;
         if(!setjmp(finish)) voice_task(NULL);
         assert(starts==1 && !ptt_starts);
+        return 0;
+    }
+    if (scenario==95) {
+        /* A call asked for on a locked gadget: no call, the keypad's "Unlock to call" instead, as for a call press. */
+        pass_locked=true;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=40;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(!starts && !ptt_starts && call_keypads==1);
         return 0;
     }
     if (scenario==90) {

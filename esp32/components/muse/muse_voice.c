@@ -37,6 +37,7 @@
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_input.h"
+#include "muse_passcode.h"
 #include "muse_mem.h"
 #if CONFIG_MUSE_PHOTO_NOTES
 #include "muse_photo_note.h"
@@ -599,10 +600,20 @@ static bool call_waiting(void)
     return s_call_kept || (xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_CALL);
 }
 
+/* A call asked for that finds the gadget locked: dropped, with the keypad's "Unlock to call", as a call press is. */
+static bool call_locked(void)
+{
+    if (!muse_passcode_locked()) {
+        return false;
+    }
+    muse_passcode_request_keypad(MUSE_PASS_WHY_CALL);
+    return true;
+}
+
 static bool keep_call(const muse_input_event_t *ev)
 {
-    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on()) {
-        return false;   /* (a stale one, or one during a phone's call, is dropped as the idle loop drops it) */
+    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on() || call_locked()) {
+        return false;   /* (a stale one, one during a phone's call, or a locked gadget's: dropped as the idle loop does) */
     }
     s_call_req = *ev;
     s_call_kept = true;
@@ -2919,7 +2930,7 @@ static void voice_task(void *arg)
                 /* A hands-free call asked for outright (muse_input.h): the mic open for the whole call, whatever
                  * the board's gestures (push-to-talk calls included). */
                 /* Not during a phone's call (or just after it): that call owns the mic. */
-                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown) && !call_on()) {
+                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown) && !call_on() && !call_locked()) {
                     s_press_input_epoch = ev.epoch;
                     s_press_mark = 0;
                     note_press(&ev);

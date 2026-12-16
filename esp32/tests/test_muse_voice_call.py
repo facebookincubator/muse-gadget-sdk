@@ -410,7 +410,8 @@ class VoiceCallSession(unittest.TestCase):
              'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
              'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
              'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore', 'hang_up_while_saving',
-             'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start']
+             'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
+             'device_barge_in_before_audio']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -555,6 +556,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_hang_up_while_the_record_is_saved_places_no_call(self):
         self.run_case('hang_up_while_saving')
+
+    def test_device_barge_in_before_the_reply_speaks_keeps_all_of_it_quiet(self):
+        self.run_case('device_barge_in_before_audio')
 
     def test_device_barge_in_resyncs_the_downlink(self):
         self.run_case('device_barge_in_resync')

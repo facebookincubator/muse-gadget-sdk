@@ -244,9 +244,10 @@ static char s_cancel[MUSE_VC_TURN_ID_MAX];
  * own barge-in. */
 static std::atomic<uint32_t> s_barge_req{0};
 static uint32_t s_barge_done;
-/* After a device barge-in, untagged audio (the older stream's, which names no response) can't be told from the
- * cancelled reply's late packets: none plays until a new response starts or the caller's speech ends. */
-static bool s_untagged_fenced;
+/* After a device barge-in the cancelled reply's late packets and words can't always be told from the next reply's (the
+ * older stream's audio names no response, and a reply cut off before it spoke has no audio to retire): no reply audio
+ * or words until a new response starts or the caller's speech ends. */
+static bool s_barge_fenced;
 static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
@@ -1065,7 +1066,7 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     if (!s_ptt && s_flush_req.load() != s_flush_ack.load()) {
         return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
     }
-    if (!s_ptt && s_untagged_fenced && !ev.response_id.n) {
+    if (!s_ptt && s_barge_fenced) {
         ++s_retired_audio;   /* after a device barge-in: maybe the cancelled reply's */
         return;
     }
@@ -1154,10 +1155,10 @@ static void on_line(void *ctx, const char *line, size_t len)
     }
     bool before = s_call.state == MUSE_VC_LIVE;
     if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED || ev.kind == MUSE_VC_EV_SPEECH_STOPPED) {
-        s_untagged_fenced = false;   /* a new reply, or the caller's turn over: what comes next is the next reply */
+        s_barge_fenced = false;   /* a new reply, or the caller's turn over: what comes next is the next reply */
     }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
-    bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
+    bool captions = (!s_ptt || muse_vc_reply_gate_captions(s_gate)) && !s_barge_fenced;
     switch (ev.kind) {
     case MUSE_VC_EV_RESPONSE_CREATED:
         drop_caption_prefix(s_caption_read);
@@ -1334,7 +1335,7 @@ static bool pump_mic(int64_t now)
             const char *open = s_call.open_response;   /* created and not done, by id */
             ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
             take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
-            s_untagged_fenced = true;
+            s_barge_fenced = true;
             if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
@@ -1425,7 +1426,7 @@ static bool begin_call(uint32_t gen)
     s_duplicate_audio = s_retired_audio = s_pcm_written = 0;
     muse_vc_reply_gate_init(s_gate);
     s_barge_done = s_barge_req.load();   /* asked before this call: not for it */
-    s_untagged_fenced = false;
+    s_barge_fenced = false;
     if (s_ptt) {
         defer_clear();
         s_cancel[0] = '\0';

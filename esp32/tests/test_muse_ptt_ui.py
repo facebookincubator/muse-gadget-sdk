@@ -365,6 +365,9 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 93)
         self.run_case('voice', 93, board=0)
 
+    def test_a_call_asked_for_on_a_locked_gadget_asks_for_the_passcode(self):
+        self.run_case('voice', 95)
+
     def test_a_hands_free_barge_in_takes_the_reply_off_the_screen(self):
         self.run_case('voice', 94)
 

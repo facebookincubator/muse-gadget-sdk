@@ -2598,6 +2598,35 @@ static void device_barge_in(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* A device barge-in on a reply that hasn't spoken yet: none of it (its first tagged audio, its words) plays or shows
+ * after the flush; the next response plays. */
+static void device_barge_in_before_audio(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, cavd_id(9000, "pa"));   /* the cancelled reply's first audio, after the flush */
+    line(id, "{\"type\":\"response.output_audio_transcript.delta\",\"event_id\":\"e\",\"delta\":\"cut off\"}");
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0);
+    poll();
+    char text[96];
+    for (muse_voice_call_ev_t ev; (ev = next_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE;) {
+        assert(ev != MUSE_VOICE_CALL_EV_REPLY);
+    }
+    line(id, ev_created("resp_b"));
+    line(id, cavd_id(9000, "pb"));
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* A device barge-in whose cancel can't be sent still flushes what's queued before the connection goes. */
 static void device_barge_in_send_fails(void)
 {
@@ -3619,7 +3648,8 @@ int main(int argc, char **argv)
                                     device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
                                     quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
                                     quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
-                                    saved_earlier_outlives_a_later_start };
+                                    saved_earlier_outlives_a_later_start,
+                                    device_barge_in_before_audio };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
