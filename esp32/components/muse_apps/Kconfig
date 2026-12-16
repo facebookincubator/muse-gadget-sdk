@@ -27,9 +27,11 @@ menu "Muse apps"
         select MUSE_APP_VIEW
         select CAPABILITIES_REGISTRY
         # JPEG images: the ROM's TJpgDec where the chip has one (the face and
-        # display.draw_url use it too); LVGL's copy only where it hasn't, since
-        # LVGL's jd_prepare/jd_decomp replace the ROM's (cmake/rom_tjpgd.cmake).
-        select LV_USE_TJPGD if !ESP_ROM_HAS_JPEG_DECODE
+        # display.draw_url use it too). LVGL's copy only where nothing is built
+        # against rom/tjpgd.h (no ROM decoder, display.draw_url on the JPEG
+        # peripheral, no face): its jd_prepare/jd_decomp take another JDEC
+        # (cmake/rom_tjpgd.cmake).
+        select LV_USE_TJPGD if !ESP_ROM_HAS_JPEG_DECODE && SOC_JPEG_DECODE_SUPPORTED && !MUSE_AVATAR_FACE
         default n
         help
             Muse can run a small WebAssembly app on the screen: app.run reads

@@ -222,12 +222,15 @@ press asks to remove if secondary exists to cancel; holding on to 2 s
 closes instead. Keyboards use arrows, Enter and Esc.
 
 The apps overlay enables LVGL's PNG decoder (`CONFIG_LV_USE_LODEPNG`). JPEG
-goes through the ROM's TJpgDec (no progressive JPEG), as the face's and
-`display.draw_url`'s do; only a chip without it selects LVGL's
-(`CONFIG_LV_USE_TJPGD`). Never turn LVGL's on beside the ROM's: its
-`jd_prepare`/`jd_decomp` replace the ROM's for every caller, with another
-`JDEC` layout. `cmake/rom_tjpgd.cmake` refuses the pair and checks each
-linked image. Decoded images and canvases
+goes through the ROM's TJpgDec, as the face's and `display.draw_url`'s do:
+colour (YCbCr) baseline JPEGs only, no greyscale or progressive. Only a chip
+with nothing built against `rom/tjpgd.h` (no ROM decoder, `display.draw_url`
+on the JPEG peripheral, no face: the P4) selects LVGL's
+(`CONFIG_LV_USE_TJPGD`). Never turn LVGL's on beside a `rom/tjpgd.h` caller:
+its `jd_prepare`/`jd_decomp` take another `JDEC` layout under the same names.
+`cmake/rom_tjpgd.cmake` refuses the pair, in `main`'s CMake too, so products
+are checked, and checks each linked image where the ROM linker script only
+`PROVIDE`s the decoder (ESP32, S3, C3). Decoded images and canvases
 share a pixel limit equal to the screen's pixel count. `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.

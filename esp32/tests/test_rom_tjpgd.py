@@ -57,8 +57,24 @@ class ConfigureGuard(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("CONFIG_LV_USE_TJPGD", r.stderr)
 
-    def test_lvgl_tjpgd_without_a_rom_decoder_is_allowed(self) -> None:
-        self.assertEqual(self.run_guard({"CONFIG_LV_USE_TJPGD": "y"}).returncode, 0)
+    def test_lvgl_tjpgd_where_nothing_uses_the_rom_header_is_allowed(self) -> None:
+        # The P4: no ROM decoder, display.draw_url on the JPEG peripheral, no face.
+        self.assertEqual(self.run_guard({"CONFIG_LV_USE_TJPGD": "y", "CONFIG_SOC_JPEG_DECODE_SUPPORTED": "y"})
+                         .returncode, 0)
+
+    def test_lvgl_tjpgd_beside_a_rom_header_image_fetch_is_refused(self) -> None:
+        # No ROM decoder and no JPEG peripheral: display.draw_url decodes through rom/tjpgd.h.
+        self.assertNotEqual(self.run_guard({"CONFIG_LV_USE_TJPGD": "y"}).returncode, 0)
+
+    def test_lvgl_tjpgd_beside_the_face_is_refused(self) -> None:
+        r = self.run_guard({"CONFIG_LV_USE_TJPGD": "y", "CONFIG_SOC_JPEG_DECODE_SUPPORTED": "y",
+                            "CONFIG_MUSE_AVATAR_FACE": "y"})
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_every_build_of_main_runs_the_check(self) -> None:
+        # main/CMakeLists.txt, not only the app's project file: a product builds main through cmake/project.cmake.
+        self.assertIn('include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")',
+                      (ROOT / "main/CMakeLists.txt").read_text())
 
 
 class LinkCheck(unittest.TestCase):
@@ -158,13 +174,87 @@ int main(int argc, char **argv)
 """
 
 
+CLIP_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "rom/tjpgd.h"
+
+#define APPS_JPEG_ROM 1
+#define JPEG_POOL 4096
+#define MALLOC_CAP_SPIRAM 0
+#define MALLOC_CAP_8BIT 0
+enum { GADGET_ERR_ARG = -1, GADGET_ERR_NO_MEMORY = -2 };
+typedef struct {
+    struct { const uint8_t *data; } dsc;
+} image_t;
+static void *heap_caps_malloc(size_t n, int caps) { (void)caps; return malloc(n); }
+static void heap_caps_free(void *p) { free(p); }
+static image_t *image_new(uint32_t w, uint32_t h, bool alpha)
+{
+    (void)alpha;
+    image_t *img = malloc(sizeof(image_t) + (size_t)w * h * 2);
+    if (img) img->dsc.data = (const uint8_t *)(img + 1);
+    return img;
+}
+
+/* A decoder that says 8x8 and then hands over a 16x8 block. */
+JRESULT jd_prepare(JDEC *jd, UINT (*infunc)(JDEC *, BYTE *, UINT), void *pool, UINT sz_pool, void *dev)
+{
+    (void)infunc; (void)pool; (void)sz_pool;
+    jd->device = dev;
+    jd->width = 8;
+    jd->height = 8;
+    return JDR_OK;
+}
+
+JRESULT jd_decomp(JDEC *jd, UINT (*outfunc)(JDEC *, void *, JRECT *), BYTE scale)
+{
+    (void)scale;
+    static uint8_t rgb[16 * 8 * 3];
+    memset(rgb, 0xFF, sizeof(rgb));
+    JRECT r = { .left = 0, .right = 15, .top = 0, .bottom = 7 };
+    return outfunc(jd, rgb, &r) ? JDR_OK : JDR_INTR;
+}
+
+@RGB565@
+
+@JPEG@
+
+int main(void)
+{
+    static const uint8_t data[] = { 0xFF, 0xD8, 0xFF, 0xD9 };
+    image_t *img = NULL;
+    int32_t rc = decode_jpeg(data, sizeof(data), 1 << 20, &img);
+    printf("%s rc %d img %p\n", rc != 0 && !img ? "clip ok" : "FAIL", (int)rc, (void *)img);
+    free(img);
+    return 0;
+}
+"""
+
+
 class AppsJpegOnTheRom(unittest.TestCase):
-    def test_apps_decode_a_jpeg_in_its_colours_through_the_rom_decoder(self) -> None:
+    def jpeg_source(self) -> tuple[str, str]:
         ui = (ROOT / "components/muse_apps/muse_apps_ui.c").read_text()
         start = ui.index("typedef struct {\n    const uint8_t *data;\n    size_t len, at;")
         end = ui.index("\n#endif\n\n/* A PNG or JPEG file into a new image")
-        harness = APPS_JPEG_HARNESS.replace("@RGB565@", face.function(ui, "static inline uint16_t rgb565("))
-        harness = harness.replace("@JPEG@", ui[start:end])
+        return face.function(ui, "static inline uint16_t rgb565("), ui[start:end]
+
+    def test_a_block_outside_the_image_stops_the_decode(self) -> None:
+        rgb565, jpeg = self.jpeg_source()
+        harness = CLIP_HARNESS.replace("@RGB565@", rgb565).replace("@JPEG@", jpeg)
+        with tempfile.TemporaryDirectory(prefix="tjpgd-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = face.compile_and_run(self, [h], includes=[face.FACE_FAKES])
+        self.assertIn("clip ok", out)
+
+    def test_apps_decode_a_jpeg_in_its_colours_through_the_rom_decoder(self) -> None:
+        rgb565, jpeg = self.jpeg_source()
+        harness = APPS_JPEG_HARNESS.replace("@RGB565@", rgb565).replace("@JPEG@", jpeg)
         with tempfile.TemporaryDirectory(prefix="tjpgd-") as d:
             h = Path(d) / "h.c"
             h.write_text(harness)

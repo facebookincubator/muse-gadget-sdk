@@ -44,9 +44,9 @@
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
-/* JPEG: the ROM's TJpgDec where the chip has one, which the face and display.draw_url call too. LVGL's copy only on
- * a chip without it: its jd_prepare/jd_decomp would replace the ROM's for every caller, with another JDEC layout
- * (cmake/rom_tjpgd.cmake refuses the pair). */
+/* JPEG: the ROM's TJpgDec where the chip has one, which the face and display.draw_url call too. LVGL's copy only
+ * where nothing is built against rom/tjpgd.h: its jd_prepare/jd_decomp take another JDEC (cmake/rom_tjpgd.cmake
+ * refuses the pair). The ROM's takes colour (YCbCr) baseline JPEGs only, not greyscale or progressive. */
 #if CONFIG_ESP_ROM_HAS_JPEG_DECODE
 #include "rom/tjpgd.h"
 #define APPS_JPEG 1
@@ -1656,7 +1656,7 @@ typedef struct {
     const uint8_t *data;
     size_t len, at;
     uint16_t *px;
-    uint32_t w;
+    uint32_t w, h;
 } jpeg_io_t;
 
 #if APPS_JPEG_ROM
@@ -1685,6 +1685,9 @@ static jpeg_done_t jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
 {
     jpeg_io_t *io = jd->device;
     const uint8_t *p = bitmap;
+    if (r->left > r->right || r->top > r->bottom || r->right >= io->w || r->bottom >= io->h) {
+        return 0;   /* a block outside the image: the decode stops (the face's and the camera's clip theirs) */
+    }
     for (unsigned y = r->top; y <= r->bottom; y++) {
         uint16_t *row = io->px + (size_t)y * io->w;
         for (unsigned x = r->left; x <= r->right; x++, p += 3) {
@@ -1712,6 +1715,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         } else {
             io.px = (uint16_t *)img->dsc.data;
             io.w = jd.width;
+            io.h = jd.height;
             if (jd_decomp(&jd, jpeg_out, 0) == JDR_OK) {
                 result = 0;
             } else {

@@ -12,21 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
-# One TJpgDec per image: the ROM's. The face (main/mg_face_jpeg.c), display.draw_url (main/image_fetch.c), the
-# Watcher's camera (components/muse/boards/watcher_camera.c) and apps (components/muse_apps/muse_apps_ui.c) are
-# built against rom/tjpgd.h, whose jd_prepare and jd_decomp the ROM linker script only PROVIDEs. Any other
-# definition linked in, such as LVGL's (CONFIG_LV_USE_TJPGD, a newer TJpgDec with a larger JDEC laid out another
-# way), replaces them for every caller: the decoder then writes past the caller's JDEC and hands its input
-# function the wrong device pointer. Include after project().
-if(CONFIG_ESP_ROM_HAS_JPEG_DECODE AND CONFIG_LV_USE_TJPGD)
+# One TJpgDec per image: the ROM's, wherever anything is built against rom/tjpgd.h. Those callers are the face
+# (main/mg_face_jpeg.c, CONFIG_MUSE_AVATAR_FACE), display.draw_url (main/image_fetch.c, unless the chip decodes
+# with its JPEG peripheral), the Watcher's camera (components/muse/boards/watcher_camera.c) and apps on a chip
+# with the ROM's decoder (components/muse_apps/muse_apps_ui.c). LVGL's own copy (CONFIG_LV_USE_TJPGD) is a newer
+# TJpgDec whose JDEC is larger and laid out another way, under the same jd_prepare and jd_decomp. On the ESP32, S3
+# and C3 the ROM linker script only PROVIDEs those, so LVGL's replace them for every caller: the decoder writes past
+# the caller's JDEC and hands its input function the wrong device pointer. On the C5, C6 and C61 the script assigns
+# them, so the ROM's win and LVGL's own callers get them with LVGL's layout. Either way the pair can't link.
+#
+# Included by main/CMakeLists.txt, so every build (a product's too) runs the configure check, and after project()
+# by the app's CMakeLists.txt, which also adds the link check.
+if(CONFIG_LV_USE_TJPGD AND
+   (CONFIG_ESP_ROM_HAS_JPEG_DECODE OR NOT CONFIG_SOC_JPEG_DECODE_SUPPORTED OR CONFIG_MUSE_AVATAR_FACE))
     message(FATAL_ERROR
-        "CONFIG_LV_USE_TJPGD links LVGL's TJpgDec, whose jd_prepare and jd_decomp replace the ROM's that the face, "
-        "display.draw_url and apps decode with (rom/tjpgd.h). Turn it off: apps decode JPEG with the ROM's. "
-        "${GADGET_CONFIG_REGEN_HINT}")
+        "CONFIG_LV_USE_TJPGD links LVGL's TJpgDec, whose jd_prepare and jd_decomp take another JDEC than the ROM's "
+        "that the face, display.draw_url and apps decode with (rom/tjpgd.h). Turn it off: apps decode JPEG with the "
+        "ROM's. A generated sdkconfig keeps the old value; regenerate it.")
 endif()
-if(CONFIG_ESP_ROM_HAS_JPEG_DECODE)
-    # The linked image itself: jd_prepare and jd_decomp are the ROM's (absolute symbols), or not linked at all.
+if(CONFIG_ESP_ROM_HAS_JPEG_DECODE AND TARGET "${CMAKE_PROJECT_NAME}.elf")
+    # The linked image itself: jd_prepare and jd_decomp are the ROM's (absolute symbols), or not linked at all. Where
+    # the script only PROVIDEs them (ESP32, S3, C3) this catches any other copy; where it assigns them (C5, C6, C61)
+    # nm shows the ROM's either way, and the ROM's are what rom/tjpgd.h callers need.
     if(NOT CMAKE_NM)
         message(FATAL_ERROR "rom_tjpgd.cmake: no nm (CMAKE_NM) to check which TJpgDec the image links")
     endif()
