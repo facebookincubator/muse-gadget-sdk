@@ -943,9 +943,10 @@ if MUSE_REALTIME_VOICE
             Each call asks the firmware's muse_voice_call_greeting(),
             muse_voice_call_idle_s() and muse_voice_call_max_s()
             (muse_voice_call_priv.h) at its admission: whether Muse greets
-            first, and that call's quiet and length limits. The weak
-            defaults return the three settings above. Off, every call takes
-            the settings and the hooks aren't built.
+            first, and that call's quiet and length limits (0: the setting
+            above). The firmware defines all three, in any of its files;
+            there are no defaults, so an image without them fails to link.
+            Off, every call takes the settings and nothing asks for them.
 
     config MUSE_REALTIME_VOICE_SAVED_CALL
         bool "The platform keeps a call to end across a restart"

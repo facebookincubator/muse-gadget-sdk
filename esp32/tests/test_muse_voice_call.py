@@ -708,6 +708,50 @@ class VoiceCallSession(unittest.TestCase):
             record = json.loads(media['body'].splitlines()[0])
             self.assertEqual(record['proactive_greeting_enabled'], want)
 
+    def test_the_firmwares_call_hooks_link_from_any_of_its_files(self):
+        # With MUSE_REALTIME_VOICE_CALL_HOOKS there are no defaults: the firmware's hooks, alone in an archive member
+        # nothing else needs, are linked and asked at the call's admission; without them the image doesn't link.
+        # Off, nothing asks for them.
+        out = self.out
+        hooks = {'greeting': 'bool muse_voice_call_greeting(void) { fputs("firmware greeting\\n", stderr); '
+                             'return false; }\n',
+                 'idle': 'int muse_voice_call_idle_s(void) { fputs("firmware idle\\n", stderr); return 0; }\n',
+                 'max': 'int muse_voice_call_max_s(void) { fputs("firmware max\\n", stderr); return 0; }\n'}
+        steps = []
+        for hook, body in hooks.items():   # one archive member each: none is pulled in by another
+            (out / f'firmware_{hook}.c').write_text('#include <stdbool.h>\n#include <stdio.h>\n' + body)
+            steps.append([*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(out / f'firmware_{hook}.c'), '-o',
+                          str(out / f'firmware_{hook}.o')])
+        build([*steps,
+               ['ar', 'rcs', str(out / 'libfirmware.a'), *(str(out / f'firmware_{hook}.o') for hook in hooks)],
+               [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_CALL_HOOKS_ELSEWHERE', *self.INC, '-c',
+                str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_hooks_elsewhere.o')]])
+        for hooks in (True, False):
+            name = 'hooks_link_%d' % hooks
+            build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DCONFIG_MUSE_ENABLED=1',
+                    f'-DCONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS={int(hooks)}', *self.INC, '-include',
+                    str(TESTS / 'host_compat.h'), '-include', str(FAKES / 'wall_clock.h'), '-c',
+                    str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))]])
+            for firmware in (True, False):
+                with self.subTest(hooks=hooks, firmware=firmware):
+                    binary = out / ('%s_%d' % (name, firmware))
+                    linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')),
+                                             str(out / 'harness_hooks_elsewhere.o'),
+                                             *([str(out / 'libfirmware.a')] if firmware else []), '-lm', '-o',
+                                             str(binary)], capture_output=True, text=True)
+                    if hooks and not firmware:
+                        self.assertNotEqual(linked.returncode, 0, 'linked without the firmware\'s hooks')
+                        for symbol in ('muse_voice_call_greeting', 'muse_voice_call_idle_s', 'muse_voice_call_max_s'):
+                            self.assertIn(symbol, linked.stderr)
+                        continue
+                    self.assertEqual(linked.returncode, 0, linked.stderr[-2000:])
+                    result = subprocess.run([str(binary), str(self.CASES.index('happy'))], capture_output=True,
+                                            text=True, env=ENV)
+                    self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+                    asked = hooks and firmware
+                    for hook in ('greeting', 'idle', 'max'):
+                        self.assertEqual('firmware %s\n' % hook in result.stderr, asked, (hook, result.stderr[-2000:]))
+
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
         media = ops[0]
