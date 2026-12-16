@@ -1006,10 +1006,17 @@ static void test_reprovision(void)
 	CHECK(status_is(app_recv_enc(), "error_storage"));
 	host_settings_list_only(-1);
 	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") == 1);
+	/* What boot saves before the store's load (the crash breadcrumb) reads the
+	 * owed mark from the record itself; a read that fails counts as owed. */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(1);
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(0);
 	host_advance(600);
 	mg_setup_disconnected();
 	boot();
 	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 && !mg_setup_store_owner_due());
+	CHECK(!mg_setup_store_owner_due_before_load());
 	CHECK(holds_k_for("access-three") && host_settings_len("mg/setup/at") == 12 &&
 	      host_settings_len("mg/setup/at1") < 0 && host_settings_count() == 4);
 	CHECK(mg_setup_store_complete() && holds_k_for("access-three"));
