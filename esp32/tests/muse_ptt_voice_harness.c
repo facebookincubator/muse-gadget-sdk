@@ -677,6 +677,9 @@ static void stop_tone_at_second_write(void) { if(writes==2) muse_voice_stop_tone
 static bool stop_told;
 static void stop_during_last_write(void) { muse_voice_stop_sound(); stop_told = app_dones==1 && !app_played; }
 static void app_done(void *ctx, bool played, int left) { (void)ctx; ++app_dones; app_played = played; app_left = left; }
+static int depth_at_last_write;
+static int16_t next_pcm[MUSE_AUDIO_CHUNK];
+static void queue_during_last_write(void) { if(!depth_at_last_write) depth_at_last_write = muse_voice_play_sound(next_pcm,MUSE_AUDIO_CHUNK,app_done,NULL); }
 /* Each of the sound's writes (the only ones here): the screen lit and held lit (250). */
 static void app_lit_check(void) {
     if (!sleep_state && muse_voice_reply_holds_panel()) ++app_lit_writes;
@@ -695,7 +698,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -741,6 +744,13 @@ int main(int argc,char **argv) {
             play_sound();
             on_write=NULL;
             assert(stop_told && app_dones==1 && !app_played && s_sounds==0);
+        } else if(scenario==258) {
+            /* A buffer queued while the one before writes its last chunk counts that one as still playing. */
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL)==1);
+            on_write=queue_during_last_write;
+            play_sound();
+            on_write=NULL;
+            assert(depth_at_last_write==2 && app_dones==2 && app_played);
         } else if(scenario==254) {
             /* A tone ends when its app stops (muse_voice_stop_tone), not when its time is up. */
             assert(muse_voice_request_tone(440,2000,50));

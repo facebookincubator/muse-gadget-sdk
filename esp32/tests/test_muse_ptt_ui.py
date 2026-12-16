@@ -199,6 +199,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_tone_ends_when_the_app_stops(self):
         self.run_case('voice', 254, board=1, realtime=0)
 
+    def test_a_buffer_queued_during_the_last_chunk_of_another_counts_it(self):
+        self.run_case('voice', 258, board=1, realtime=0)
+
     def test_a_stop_during_a_sounds_last_chunk_tells_it_before_returning(self):
         self.run_case('voice', 256, board=1, realtime=0)
 

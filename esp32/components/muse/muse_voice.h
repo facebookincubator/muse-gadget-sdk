@@ -90,7 +90,7 @@ void muse_voice_stop_tone(void);
  * is through with them (played false: cut short or not written; left: buffers
  * still queued after them). Two at a time, one playing and
  * one next, with no gap between them. Returns how many are queued, these
- * included (1 or 2); 0 while Muse listens, thinks or speaks, in a call, while
+ * and one still finishing included; 0 while Muse listens, thinks or speaks, in a call, while
  * a client's audio plays, or with two waiting. Any task; doesn't block.
  * done() runs on the voice task, or in muse_voice_stop_sound() on its
  * caller's, one at a time; it mustn't block. */

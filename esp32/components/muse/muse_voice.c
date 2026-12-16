@@ -3283,7 +3283,7 @@ int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_do
     int queued = 0;
     if (s_sounds < 2) {
         s_sound[s_sounds] = (sound_t){ pcm, frames, 0, done, ctx };
-        queued = ++s_sounds;
+        queued = ++s_sounds + (s_ending.done != NULL);   /* one finishing is still playing */
     }
     xSemaphoreGive(s_sound_mutex);
     if (queued) {
