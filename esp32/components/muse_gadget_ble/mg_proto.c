@@ -5633,6 +5633,9 @@ void mg_proto_press_unbegun(mg_proto_t *p)
     unsigned k = n - up;
     if (k && ctl_gesture(&q->ctl[k - 1], mg_gesture_button_down)) {
         q->nctl = (uint8_t)(k - 1);   /* still waiting: both go unsent, nothing owed */
+        if (!mg_proto_capture_pending(p)) {
+            q->stale_armed = false;   /* nothing left waiting: no staleness bound left to cut a later capture */
+        }
         return;
     }
     if (up && n == 1) {
