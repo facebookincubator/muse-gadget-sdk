@@ -243,14 +243,31 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- A 5xx from the edge on the upgrade (a 502, say) means it couldn't reach the
+- A 502, 503 or 504 from the edge on the upgrade means it couldn't reach the
   VM: a suspended VM has no route until something wakes it, and `fetch_vms`
-  doesn't. The session ends `Outcome.UNREACHABLE` and the service sends
-  `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  doesn't. (Any other 5xx is the edge's own trouble, which no wake fixes: the
+  session fails as before.) The session ends `Outcome.UNREACHABLE` and the
+  service sends `POST /vm/wake` with `{"vm_id": ...}` and the device token
   (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
-  still the one the session ran with, at most once every 30 s, then reconnects
-  on its usual backoff. A refused wake (401, 403) is logged once, waits 10
-  minutes before the next and is never taken for a rejected token.
+  still the one the session ran with and the service isn't stopping, at most
+  once every 30 s whichever VM, then reconnects on its usual backoff. A
+  refused wake (401, 403) or one the API has no wake for (404) is logged once
+  and holds that VM's next wake off for 10 minutes. A limited wake (429, or a
+  503 with a `Retry-After`) waits its `Retry-After` (delta-seconds, or an
+  HTTP-date counted from the response's `Date`, else from this clock once it's
+  set), at least 30 s and at most an hour; a 429 without one waits twice the
+  last such wait (60 s, 120 s, ... up to an hour), until the API answers a
+  wake with a 2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff
+  growing). Every one of these waits runs up to a quarter longer at random, as
+  on the ESP32. Each VM keeps its own holds while the service moves to another
+  and back. All of it is one owner's: another owner (paired over the last with
+  the service running) starts afresh, and an answer that lands once the
+  pairing has changed holds nothing off. None of these is ever taken for a
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake"),
+  except that it reads only the IMF-fixdate form of an HTTP-date (the one
+  servers send), keeps holds for at most eight VMs (as many as a pairing
+  lists), and while all eight are live holds a ninth VM's wake off rather than
+  drop one.
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
@@ -664,6 +681,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   either. This doesn't change the call's idle tracking. No `Working(False)`
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
+- `InputSuppressed()` reports `hatch.voice.input_suppressed` only when
+  the reply gate clears the current caller item. Ignore stale, duplicate
+  and invalid IDs. The event has no payload.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
   or playing, was discarded: a barge-in, the caller talking over the reply, a
   continuation replacing it, or the call ending. `response_ids` names the

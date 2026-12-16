@@ -413,7 +413,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
-             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop']
+             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
+             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -622,6 +623,13 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
 
+    def test_greeting_hook(self):
+        # A firmware's muse_voice_call_greeting() decides each call's greeting at its admission.
+        for env, want in (({}, False), ({'HARNESS_GREETING': '1'}, True)):
+            media = self.run_case('happy', env=env)[0]
+            record = json.loads(media['body'].splitlines()[0])
+            self.assertEqual(record['proactive_greeting_enabled'], want)
+
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
         media = ops[0]
@@ -665,6 +673,14 @@ class VoiceCallSession(unittest.TestCase):
                 self.assertEqual(json.loads(media['body'].splitlines()[0]), {
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
                     'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
+
+    def test_the_call_waits_for_the_devices_registration_on_its_connection(self):
+        ops = self.run_case('register_gate')
+        self.assertEqual([o['op'] for o in ops[:2]], ['register', 'media'])
+        self.assertEqual([o['op'] for o in ops].count('register'), 1)
+
+    def test_a_hang_up_while_registering_places_no_call(self):
+        self.run_case('register_hang_up')
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
@@ -786,6 +802,24 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_idle_ignores_keepalive_silence(self):
         self.run_case('idle')
+
+    def test_max_hook(self):
+        # A firmware's muse_voice_call_max_s() sets the call's length limit: at 120 s the caller's ongoing call ends
+        # on its time limit, not the setting's 900 s.
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '120', 'HARNESS_END_S': '120'})
+
+    def test_idle_hook(self):
+        # A firmware's muse_voice_call_idle_s() sets the call's quiet limit: at 90 s the call stays up through the
+        # setting's 45 s of keepalive silence and ends all quiet at 90 s.
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '90', 'HARNESS_END_S': '90'})
+
+    def test_hook_limits_stay_within_the_settings_ranges(self):
+        # The hooks' limits are kept within the settings' ranges (quiet 15-1800 s, length 60-7200 s).
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '5', 'HARNESS_END_S': '15'})
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '4000', 'HARNESS_MAX_S': '7200', 'HARNESS_END_S': '1800',
+                                        'HARNESS_STEP_MS': '1000'})
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '30', 'HARNESS_END_S': '60'})
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '86400', 'HARNESS_END_S': '7200', 'HARNESS_STEP_MS': '1000'})
 
     def test_server_ends_media(self):
         self.run_case('remote_end')
