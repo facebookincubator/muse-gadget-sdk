@@ -1140,11 +1140,14 @@ static void keys_stale(void)
 }
 
 /* The hold-off follows the key, as for any edge a read saw: off at a lone
- * press, on at a lone release (both edges in one read leave it as it was). */
+ * press, on at a release. Both edges in one read leave the key up: a tap
+ * with the key up before it, or a press already seen (its clear failed, the
+ * latch drained) and its release after it; the hold-to-off, the hardware's
+ * own way off, comes back on. */
 static void key_hold_follows(unsigned key)
 {
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    if (press != release) {
+    if (press || release) {
         s_hold_wanted = release;
     }
 }

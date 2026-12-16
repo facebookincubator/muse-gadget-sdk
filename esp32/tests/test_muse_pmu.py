@@ -271,6 +271,12 @@ int main(void) {
         ever goes out more than KEY_FRESH_MS after it began."""
         self.stackchan_pwr(2)
 
+    def test_m5stack_stackchan_pwr_release_after_a_failed_clear_restores_the_hold_off(self):
+        """A press whose clear fails without taking effect, released before the drain: the drain's read sees
+        the press and the release together, and the key is up, so the hold-to-off comes back on, also when the
+        hold-off update failed at the press."""
+        self.stackchan_pwr(3)
+
     def stackchan_pwr(self, case):
         source = self.board("board_m5stack_stackchan.c")
         (poll,) = functions(source, "poll_buttons")
@@ -375,6 +381,22 @@ int main(int argc, char **argv) {
         assert(poll_pmu(MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && s_keys_stale);
         read_us = clear_us = 0;
         assert(poll_pmu(0) == 0 && !s_keys_stale);
+        return 0;
+    }
+    if (argv[1][0] == '3') {
+        /* The press read, its clear failing without effect, the hold-off taken off; released before the drain. */
+        clear_faults = 1;
+        assert(poll_pmu(MUSE_PMU_KEY_PRESS) == 0 && s_keys_stale && !shutdown_on && s_latch == MUSE_PMU_KEY_PRESS);
+        assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && !s_keys_stale && shutdown_on);
+        assert(poll_pmu(0) == 0 && shutdown_on);
+        /* The same with the hold-off update failing at the press too, then working again. */
+        clear_faults = 1; set_err = ESP_FAIL;
+        assert(poll_pmu(MUSE_PMU_KEY_PRESS) == 0 && s_keys_stale && shutdown_on);
+        set_err = ESP_OK;
+        assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && !s_keys_stale && shutdown_on);
+        assert(poll_pmu(0) == 0 && shutdown_on && s_hold_wanted);
+        assert(poll_pmu(MUSE_PMU_KEY_PRESS) == MUSE_BTN_TALK_PRESS && !shutdown_on);   /* a new press counts */
+        assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
         return 0;
     }
     if (argv[1][0] == '0') {
