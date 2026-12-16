@@ -546,8 +546,8 @@ static muse_adpcm_t s_pre_enc;
 #endif
 static int16_t s_chunk[MUSE_AUDIO_CHUNK];
 static int s_settle;
-/* A press stopped Muse's sound.play clip: its tail and the mic's reads buffered meanwhile are settled before the
- * press's pre-roll, through its hold gate too (a reply's barge-in drains them in record()). */
+/* Muse's sound.play clip just played: its tail and the mic's reads buffered meanwhile are settled before a press's
+ * pre-roll, through its hold or toggle gate too (a reply's barge-in drains them in record()). */
 static bool s_clip_tail;
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
@@ -1596,6 +1596,8 @@ typedef enum {
  */
 static toggle_t toggle_gate(bool barge_in)
 {
+    int settle = barge_in ? SETTLE_CHUNKS : s_clip_tail ? s_settle : 0;   /* a clip's tail too (s_clip_tail) */
+    s_clip_tail = false;
     s_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
@@ -1603,7 +1605,6 @@ static toggle_t toggle_gate(bool barge_in)
     set_mode(MUSE_MODE_LISTENING);
     muse_state_set_progress(0);
     muse_state_set_caption("%s", "");   /* no "Listening" text: the ring says it */
-    int settle = barge_in ? SETTLE_CHUNKS : 0;
     toggle_t result = TOGGLE_RECORD;
     for (size_t captured = 0; captured < NOTE_MIN_RECORD_FRAMES;) {
         if (atomic_load(&s_shutdown) || s_press_input_epoch != muse_input_call_epoch()) {
@@ -3045,8 +3046,8 @@ static void play_clip(void)
      * meanwhile. */
     bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY) ||
                                          !strcmp(stop, CLIP_FOR_CALL));
-    if (played && stop && (!strcmp(stop, "talk press") || !strcmp(stop, "stopped"))) {
-        s_clip_tail = true;   /* the press's pre-roll waits for the settle (pre_reset, next) */
+    if (played) {
+        s_clip_tail = true;   /* a press now, or in its last chunk: its pre-roll waits for the settle (pre_reset, next) */
     }
     taskENTER_CRITICAL(&s_clip_mux);
     if (resume && !s_clip && s_clip_drops == drops && atomic_load(&s_notes_owner) == owner) {

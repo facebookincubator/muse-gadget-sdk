@@ -88,7 +88,7 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
-                f'#define CONFIG_MUSE_SOUND_PLAY {int(board == 1)}\n'
+                f'#define CONFIG_MUSE_SOUND_PLAY {int(board in (1, 3))}\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
@@ -261,8 +261,11 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 268, board=1, realtime=1, ble=1)
 
     def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
-        # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280).
+        # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280),
+        # with press-to-toggle notes (281) and for a press in the clip's last chunk (282) too.
         self.run_case('voice', 280, board=1, realtime=0)
+        self.run_case('voice', 281, board=3, realtime=0)
+        self.run_case('voice', 282, board=1, realtime=0)
 
     def test_a_phone_live_call_starting_drops_the_sound(self):
         # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call

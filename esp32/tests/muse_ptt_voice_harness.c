@@ -963,9 +963,10 @@ static void count_clip_writes(void) {
     if(++clip_writes==3) reply_waiting=true;
 }
 /* What stops a clip in scenarios 290-293, 295, 297 and 240, at its third chunk. */
+static void press_at_last_write(void) { if(writes==11) push(MUSE_PTT_DOWN); }   /* 282 */
 static void stop_clip_at_third_write(void) {
     if(writes!=3) return;
-    if(scenario==290 || scenario==280) push(MUSE_PTT_DOWN);
+    if(scenario==290 || scenario==280 || scenario==281) push(MUSE_PTT_DOWN);
     if(scenario==291) speaker_on=false;
     if(scenario==240) motion_quiet=true;    /* put face down */
     if(scenario==292) muse_voice_notes_forget();
@@ -1177,7 +1178,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || scenario==280) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=282)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1435,6 +1436,40 @@ int main(int argc,char **argv) {
             int at=frame;
             assert(hold_gate(false));   /* held past the threshold */
             assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));   /* none of the settle is pre-roll */
+        } else if(scenario==281) {
+            /* The same with press-to-toggle notes: the toggle gate settles the clip's tail before the opening. */
+#if NOTE_TOGGLE
+            on_write=stop_clip_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(writes==3 && !clip_queued());
+            pre_reset();
+            idle_capture(false);
+            queue.n=0;
+            s_press_input_epoch=muse_input_call_epoch();
+            int at=frame;
+            assert(toggle_gate(false)==TOGGLE_RECORD);
+            assert((size_t)(frame-at)>=s_pre_fill+SETTLE_CHUNKS-1);   /* the settle's reads aren't the opening */
+            s_pre_fill=0;
+#else
+            assert(0);
+#endif
+        } else if(scenario==282) {
+            /* A talk press during the clip's last chunk: it ends whole, and its tail is still settled before the
+             * press's pre-roll. */
+            on_write=press_at_last_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(writes==11 && !clip_queued());
+            pre_reset();
+            idle_capture(false);
+            queue.n=0;
+            s_press_at_us=clock_us;
+            int at=frame;
+            assert(hold_gate(false));
+            assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));
         } else if(scenario==269) {
             /* A phone's Live call starting (muse_call.c's hook) while a clip plays stops it for good at the next
              * chunk, and drops one waiting too. */
