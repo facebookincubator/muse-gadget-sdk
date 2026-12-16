@@ -55,6 +55,7 @@ export const STRINGS = Object.freeze({
     "install.checking": "Checking the version on the gadget…",
     "install.noVersion": "The firmware is written, but the gadget didn't report its version, so this can't confirm the update. Unplug the gadget, plug it back in, then use Check version under “Already installed?”.",
     "install.noVersionBecause": "The firmware is written, but this page couldn't check the gadget's version ({error}). Unplug the gadget, plug it back in, then use Check version under “Already installed?”.",
+    "install.portNotClosed": "The firmware is written, but the installer's port didn't close, so this page couldn't check the version or send your token. Unplug the gadget, plug it back in, then use Check version and Send token to gadget under “Already installed?”.",
     "install.wrongVersion": "The update didn't take: the gadget reports {version}, not {expected}. Install again.",
     "install.wrongVersionUnknown": "The update didn't take: the gadget reports {version}, not this page's version. Install again.",
     "install.needToken": "Installed and checked: the gadget runs {version}. Now enter your SDK token in step 1, then send it under “Already installed?”.",
@@ -92,6 +93,7 @@ export const STRINGS = Object.freeze({
     "already.holds": "Disconnect Device settings below first.",
     "already.needToken": "Enter your SDK token in step 1 first.",
     "port.pickFailed": "Couldn't open the port picker ({error}). Reload the page and try again; if it keeps happening, save the log and report it.",
+    "port.stuck": "The gadget stopped taking data, so this page can't let go of its port. Unplug the gadget, plug it back in, then try again.",
 
     "version.asking": "Asking the gadget for its version…",
     "version.none": "The gadget didn't report its version. Check it runs firmware from this page and you picked its console port.",
@@ -227,6 +229,7 @@ export const STRINGS = Object.freeze({
     "install.checking": "実機のバージョンを確認しています…",
     "install.noVersion": "ファームウェアは書き込まれましたが、実機からバージョンの応答がなかったため、更新を確認できません。実機のUSBを抜き差ししてから、「インストール済みの場合」の「バージョンを確認」をお使いください。",
     "install.noVersionBecause": "ファームウェアは書き込まれましたが、このページで実機のバージョンを確認できませんでした（{error}）。実機のUSBを抜き差ししてから、「インストール済みの場合」の「バージョンを確認」をお使いください。",
+    "install.portNotClosed": "ファームウェアは書き込まれましたが、インストーラーのポートが閉じなかったため、バージョンの確認とトークンの送信ができませんでした。実機のUSBを抜き差ししてから、「インストール済みの場合」の「バージョンを確認」と「実機にトークンを送信」をお使いください。",
     "install.wrongVersion": "更新が反映されていません。実機のバージョンは {version} で、{expected} ではありません。もう一度インストールしてください。",
     "install.wrongVersionUnknown": "更新が反映されていません。実機のバージョン {version} は、このページのバージョンと一致しません。もう一度インストールしてください。",
     "install.needToken": "インストールと確認が完了しました。実機は {version} で動作しています。ステップ1でSDKトークンを入力し、「インストール済みの場合」から送信してください。",
@@ -264,6 +267,7 @@ export const STRINGS = Object.freeze({
     "already.holds": "先に下の「デバイス設定」で切断してください。",
     "already.needToken": "先にステップ1でSDKトークンを入力してください。",
     "port.pickFailed": "ポートの選択画面を開けませんでした（{error}）。ページを再読み込みしてもう一度お試しください。繰り返し起きる場合は、ログを保存して報告してください。",
+    "port.stuck": "実機がデータを受け取らなくなったため、このページはそのポートを解放できません。実機のUSBを抜き差ししてから、もう一度お試しください。",
 
     "version.asking": "実機にバージョンを問い合わせています…",
     "version.none": "実機からバージョンの応答がありませんでした。このページのファームウェアが動作していること、またコンソールポートを選択したことを確認してください。",
