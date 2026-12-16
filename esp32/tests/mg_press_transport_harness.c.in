@@ -606,6 +606,25 @@ static void held_take_challenge_during(void)
     puts("PASS held turn taken, challenge during it: the earlier output keeps the bound the challenge gave it");
 }
 
+static void release_control_off(void)
+{
+    static mg_proto_t p;
+    /* A gesture-only press (its turn goes elsewhere: no capture here): its button_down goes, the client drops its
+     * Control subscription, and the user releases. The up waits for Control without keeping the worker's 5 ms rounds;
+     * once Control is back it goes. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && p.capq.nctl == 1);
+    assert(!mg_proto_capture_pump(&p));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DU") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS release with Control off: its up waits without the worker's rounds and goes once Control is back");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -756,6 +775,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "release_control_off", release_control_off },
         { "held_take_challenge_during", held_take_challenge_during },
         { "held_take_after_match", held_take_after_match },
         { "held_take_no_foreign_deadline", held_take_no_foreign_deadline },

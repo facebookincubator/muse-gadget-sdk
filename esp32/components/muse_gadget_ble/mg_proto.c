@@ -1163,9 +1163,10 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     /* A held live turn waiting for its client isn't the worker's 5 ms rounds (it looks every 20 ms). Nor are the
      * replies, owed ends and reports waiting for Control while the client isn't subscribed to it (none of them can
      * go: its subscription kicks the worker, mg_ble.c; a waiting proof answer returned above). A pending capture
-     * keeps its rounds. */
+     * keeps its rounds while the client is ready: with a subscription gone none of it can go in order (a release
+     * waiting for Control, audio for Data), and the subscription's return kicks the worker. */
     replies = replies && p->sub[MG_CH_CONTROL];
-    return replies || (!hold && !q->held_turn && mg_proto_capture_pending(p));
+    return replies || (!hold && !q->held_turn && mg_proto_capture_pending(p) && mg_proto_ready(p));
 }
 
 bool mg_proto_capture_pump(mg_proto_t *p)

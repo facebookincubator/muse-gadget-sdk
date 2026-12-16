@@ -132,6 +132,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("held_take_challenge_during", "held turn taken, challenge during it: the earlier output keeps the "
                       "bound the challenge gave it")
 
+    def test_a_release_with_control_off_waits_without_rounds(self) -> None:
+        self.run_case("release_control_off", "release with Control off: its up waits without the worker's rounds and "
+                      "goes once Control is back")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
