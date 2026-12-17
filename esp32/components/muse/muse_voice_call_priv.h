@@ -48,7 +48,7 @@ bool muse_session_call_register(uint32_t gen);
 
 /* ---- muse_voice_call.cpp, for the session ---- */
 
-/* From muse_hatch_start(): queues and buffers. */
+/* From muse_chat_start(): queues and buffers. */
 bool muse_voice_call_init(void);
 /* Each pass of the session loop, connected or not. False: the connection has
  * to go, because a send failed or Muse didn't confirm an end-call (dropping

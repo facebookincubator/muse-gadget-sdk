@@ -283,7 +283,7 @@ int main(void) {{
 
     def test_voice_session_ignores_a_saved_host_this_build_refuses(self) -> None:
         voice = (ROOT / "main/voice_muse_chat.c").read_text()
-        body = _function_body(voice, "void voice_hatch_refresh(void)")
+        body = _function_body(voice, "void voice_chat_refresh(void)")
         self.assertRegex(body, r'config_get_str\("noise_host"[^;]*\|\|\s*'
                                r'!muse_server_noise_allowed\(host\)\)')
 

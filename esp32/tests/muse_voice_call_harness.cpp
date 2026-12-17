@@ -147,17 +147,17 @@ static bool s_quit_on_save;        /* ...or while the platform saves a call's re
 static bool s_end_on_save;         /* the voice task hangs up while the platform saves a call's record */
 static int s_quit_result = -1;     /* ...and quit(0) answered this */
 
-bool muse_hatch_ready(void)
+bool muse_chat_ready(void)
 {
     return s_configured;
 }
 
-bool muse_hatch_configured(void)
+bool muse_chat_configured(void)
 {
     return s_configured;
 }
 
-void muse_hatch_tail_words(const char *src, char *out, size_t cap)
+void muse_chat_tail_words(const char *src, char *out, size_t cap)
 {
     strlcpy(out, src, cap);
 }

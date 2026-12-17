@@ -84,8 +84,8 @@ void muse_ble_status(muse_ble_status_t *out)
     out->state = MUSE_BLE_ADVERTISING;
     strlcpy(out->name, "MuseGadget-A1B2C3", sizeof(out->name));
 }
-void muse_hatch_status(muse_hatch_status_t *out) { memset(out, 0, sizeof(*out)); out->state = MUSE_HATCH_REACHABLE; }
-const char *muse_hatch_state_name(muse_hatch_state_t s) { (void)s; return "Online"; }
+void muse_chat_status(muse_chat_status_t *out) { memset(out, 0, sizeof(*out)); out->state = MUSE_CHAT_REACHABLE; }
+const char *muse_chat_state_name(muse_chat_state_t s) { (void)s; return "Online"; }
 muse_link_state_t muse_link_state(void) { return (muse_link_state_t)0; }
 const char *muse_link_state_name(muse_link_state_t s) { (void)s; return "Connected"; }
 void muse_wifi_status(muse_wifi_status_t *out)

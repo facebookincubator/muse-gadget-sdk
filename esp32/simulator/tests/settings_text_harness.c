@@ -65,7 +65,7 @@ void muse_audio_set_volume(int v) { if (!sliding) abort(); live_volume = v; }
 int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 void muse_battery_reset(void) { abort(); }
 void muse_ble_forget_all(void) { abort(); }
-void muse_hatch_test(void) { abort(); }
+void muse_chat_test(void) { abort(); }
 void muse_input_request_power_off(void) { abort(); }
 void muse_input_request_restart(void) { abort(); }
 void muse_link_reset_setup(void) { abort(); }
@@ -97,9 +97,9 @@ int muse_settings_volume(void) { return volume_setting; }
 bool muse_settings_wifi_on(void) { return false; }
 void muse_wifi_status(muse_wifi_status_t *out) { *out = (muse_wifi_status_t){.state=MUSE_WIFI_OFF}; }
 void muse_ble_status(muse_ble_status_t *out) { *out = (muse_ble_status_t){.state=MUSE_BLE_OFF}; }
-void muse_hatch_status(muse_hatch_status_t *out) { *out = (muse_hatch_status_t){0}; }
-const char *muse_hatch_state_name(muse_hatch_state_t state) { (void)state; return "Offline"; }
-bool muse_link_hatch_linked(void) { return false; }
+void muse_chat_status(muse_chat_status_t *out) { *out = (muse_chat_status_t){0}; }
+const char *muse_chat_state_name(muse_chat_state_t state) { (void)state; return "Offline"; }
+bool muse_link_vm_linked(void) { return false; }
 const char *muse_link_sdk_token(void) { return NULL; }
 bool muse_link_sdk_token_changed(void) { return false; }
 muse_link_state_t muse_link_state(void) { return MUSE_LINK_UNPAIRED; }

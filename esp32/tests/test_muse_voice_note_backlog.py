@@ -110,7 +110,7 @@ class PcmStreamBufferTest(unittest.TestCase):
         # half again and every byte after it was one off.
         src = (ROOT / "components/muse/muse_chat_session.cpp").read_text()
         size = re.search(r"s_in = xStreamBufferCreateWithCaps\(([^,]+),", src).group(1)
-        writer = self.function(src, "extern \"C\" size_t muse_hatch_turn_audio_wait(").replace("extern \"C\" ", "")
+        writer = self.function(src, "extern \"C\" size_t muse_chat_turn_audio_wait(").replace("extern \"C\" ", "")
         self.run_harness(FAKE + r"""
 #define IN_BYTES (16000 * 2 * 8)
 static StreamBufferHandle_t s_in;
@@ -128,7 +128,7 @@ int main(void)
     s_in = create(""" + size + r""");
     static int16_t note[NOTE];
     for (size_t i = 0; i < NOTE; i++) note[i] = sample(i);
-    for (size_t sent = 0; sent < NOTE;) sent += muse_hatch_turn_audio_wait(note + sent, NOTE - sent, 0);
+    for (size_t sent = 0; sent < NOTE;) sent += muse_chat_turn_audio_wait(note + sent, NOTE - sent, 0);
     got_len += xStreamBufferReceive(s_in, got + got_len, sizeof(got) - got_len, 0);
     if (got_len != sizeof(note)) return printf("%zu bytes for %zu\n", got_len, sizeof(note)), 1;
     for (size_t i = 0; i < NOTE; i++) {

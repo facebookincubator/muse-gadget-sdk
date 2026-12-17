@@ -34,16 +34,16 @@ extern "C" {
 #endif
 
 /* Token saved (the VM ID is optional) or Link paired to a Muse account. */
-bool muse_hatch_configured(void);
+bool muse_chat_configured(void);
 /* Session task -> status shown in settings and over BLE. */
-void muse_hatch_report(muse_hatch_state_t state, const char *detail);
+void muse_chat_report(muse_chat_state_t state, const char *detail);
 /* The VM the session connected to, for the settings page; empty forgets it. */
-void muse_hatch_report_vm(const char *vm_id);
+void muse_chat_report_vm(const char *vm_id);
 
 /* Asks the session task to (re)connect now. */
-void muse_hatch_chat_connect(void);
+void muse_chat_connect(void);
 /* Drops the connection and the cached VM credentials (settings changed). */
-void muse_hatch_chat_forget(void);
+void muse_chat_forget(void);
 
 /* Muse's canonical transcript rows name an assistant message "assistant-msg-<id>", and an event's own id can carry
  * that form too: both name message <id>. The id a message is known by, whichever form names it (finding, binding,
@@ -135,7 +135,7 @@ static inline size_t muse_chat_node_field(char *out, size_t cap, const char *nod
     "\"message\":\"\",\"output_modality\":\"text\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\"," \
     "\"items\":[{\"type\":\"file\"," \
     "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 #define MUSE_NOTE_HEAD_MAX (1 + 16 + MUSE_CHAT_NODE_MAX + sizeof(MUSE_NOTE_FIELDS))
 
 /* The note's head for node into out (cap >= MUSE_NOTE_HEAD_MAX); the
@@ -150,7 +150,7 @@ static inline size_t muse_note_head(char *out, size_t cap, const char *node)
     memcpy(out + n, MUSE_NOTE_FIELDS, sizeof(MUSE_NOTE_FIELDS));
     return n + sizeof(MUSE_NOTE_FIELDS) - 1;
 }
-#define MUSE_HATCH_WAV_HEADER 44
+#define MUSE_CHAT_WAV_HEADER 44
 
 /* A voice note's photo (CONFIG_MUSE_PHOTO_NOTES) follows its audio as an
  * image item: the request ends PHOTO_HEAD, the base64 JPEG, PHOTO_TAIL in
@@ -163,14 +163,14 @@ bool muse_chat_is_jpeg_base64(const char *data, size_t len);
 
 /* Voice note helpers (muse_chat_text.c). The note's length isn't known until
  * the release, so the WAV header gives the streaming "unknown" size. */
-void muse_hatch_wav_header(uint8_t h[MUSE_HATCH_WAV_HEADER], uint32_t rate);
+void muse_chat_wav_header(uint8_t h[MUSE_CHAT_WAV_HEADER], uint32_t rate);
 /* Writes 4 characters per 3 bytes of `in`, padded; returns the length. */
-size_t muse_hatch_base64(const uint8_t *in, size_t n, char *out);
+size_t muse_chat_base64(const uint8_t *in, size_t n, char *out);
 
 /* Caption text (muse_chat_text.c): the last line or so of `src`, and the page
  * of wrapped lines holding byte `at` of `text` (false if there's no text). */
-void muse_hatch_tail_words(const char *src, char *out, size_t cap);
-bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap);
+void muse_chat_tail_words(const char *src, char *out, size_t cap);
+bool muse_chat_caption_at(const char *text, size_t at, char *out, size_t cap);
 /* Manual pages, with the same word/UTF-8 wrapping as automatic captions.
  * Returns the total number of pages; page is clamped to that range. */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY || CONFIG_MUSE_BOARD_WXM_WG1200

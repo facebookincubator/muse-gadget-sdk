@@ -480,7 +480,7 @@ static void queue_page_request(page_want_t want) {
 static bool s_cache_changed;
 static int cache_reply_pages(size_t until) {
     static char page[PAGE_BYTES], last[PAGE_BYTES];
-    if (!muse_hatch_turn_caption(SIZE_MAX, last, sizeof(last))) return 0;
+    if (!muse_chat_turn_caption(SIZE_MAX, last, sizeof(last))) return 0;
     muse_text_to_caption(last, sizeof(last));
     xSemaphoreTake(s_cache_lock, portMAX_DELAY);
     int n = 0, before = s_cache_pages;
@@ -488,7 +488,7 @@ static int cache_reply_pages(size_t until) {
     for (size_t at = 0, steps = 0; n < CACHE_PAGES && steps < 20000;
          at += VOICE_MIC_RATE / 10, steps++) {
         if (at > until) at = until;
-        if (!muse_hatch_turn_caption(at, page, sizeof(page))) break;
+        if (!muse_chat_turn_caption(at, page, sizeof(page))) break;
         muse_text_to_caption(page, sizeof(page));
         if (!n || strcmp(page, s_cache + (size_t)(n - 1) * PAGE_BYTES)) {
             changed |= n >= before || strcmp(page, s_cache + (size_t)n * PAGE_BYTES);
