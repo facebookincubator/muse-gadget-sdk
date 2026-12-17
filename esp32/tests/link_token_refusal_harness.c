@@ -286,6 +286,9 @@ static bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
 static volatile bool s_muse_resume_vm;
 static char s_ui_wifi[48] = "down";
 static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+/* A setup's hold on its VM session's start (noise_control.h): nothing here waits on it. */
+static __attribute__((unused)) void noise_ctrl_hold_start(void) {}
+static __attribute__((unused)) void noise_ctrl_release_start(void) {}
 static bool noise_ctrl_is_connected(void) { return false; }
 #define LED_STATE_WIFI_CONNECTED 2
 #define LED_STATE_AUTH_OK 3
