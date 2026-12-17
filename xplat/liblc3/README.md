@@ -23,7 +23,7 @@ ESP32 component [`esp32/components/liblc3`](../../esp32/components/liblc3)
 compiles these sources with the options below, and the Zephyr gadgets use
 the same ones.
 
-| | |
+| Property | Details |
 |---|---|
 | Upstream | https://github.com/google/liblc3, the library Zephyr ships as its `liblc3` module |
 | Version | commit `8e1e722cda8dbdcc4b3cb9ba559d11c236c33d07` (2026-09-09) |
@@ -74,7 +74,7 @@ linker drops it.
 
 16 kHz speech at 32 kb/s:
 
-| | Upstream | This build |
+| Measure | Upstream | This build |
 |---|---|---|
 | PESQ-WB | 4.13 | 4.15 (4.17 on Cortex-M33) |
 | Encoder code + data, ESP32-S3 | 102 KB | 35 KB |

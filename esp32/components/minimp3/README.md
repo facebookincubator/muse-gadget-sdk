@@ -18,7 +18,7 @@ limitations under the License.
 
 A small MP3 decoder by lieff, for playing replies through a TTS API of your own.
 
-| | |
+| Property | Details |
 |---|---|
 | Upstream | https://github.com/lieff/minimp3 |
 | Version | commit `ea99364f61c14656440e8d77e9c233ccf3124633` (2026-07-27) |
