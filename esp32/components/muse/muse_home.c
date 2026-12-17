@@ -1229,9 +1229,6 @@ void muse_home_tick(const muse_home_state_t *st)
         s_caption_turn = m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING;
         muse_text_sentence_case(s_caption);   /* captions in sentence case */
     }
-    if (s_caption[0]) {
-        muse_state_caption_shown();   /* the state line has it: a pending hint's stay runs */
-    }
     const char *line;
     uint32_t color = COLOR_DIM;
     char date[32] = "";
@@ -1243,6 +1240,7 @@ void muse_home_tick(const muse_home_state_t *st)
     if (s_caption[0] && lv_tick_diff(now, s_caption_at) < CAPTION_SHOW_MS && !(s_locked && s_caption_turn)) {
         line = s_caption;
         color = COLOR_TEXT;
+        muse_state_caption_shown();   /* the state line has it: a pending hint's stay runs */
     } else if (!st->token) {
         line = "";   /* not set up: the name has the date line */
     } else if (st->link) {

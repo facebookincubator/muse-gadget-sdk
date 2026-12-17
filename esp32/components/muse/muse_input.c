@@ -435,7 +435,7 @@ static void power_off(void)
          * nap's as-if battery: on USB this board's latch stays held, and once USB goes it's off with only its
          * switch to bring it back (the ESP-Mosaico). */
         ESP_LOGW(TAG, "power-off refused: on USB power, which holds this board's latch on (unplug first)");
-        muse_state_set_caption("Unplug first");
+        (void)muse_state_set_caption_owned("Unplug first");   /* a refusal research activity never covers */
         return;
     }
     ESP_LOGI(TAG, "shutting down");

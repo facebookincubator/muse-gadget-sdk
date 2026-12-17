@@ -532,7 +532,10 @@ def extract(source: str) -> str:
     place = re.search(r"^#if CONFIG_MUSE_BOARD_SPOTPEAR_ESP32_AI_128\n#define SMALL_BAND_W.*?^#endif\n", source, re.M | re.S)
     if not place:
         raise AssertionError("muse_ui.c no longer has the small band's place")
-    parts = [statics.group(0), "#if CONFIG_MUSE_CJK_FONT\n", cjk.group(0), function(source, "caption_band_h"), place.group(0)]
+    parts = [statics.group(0), "#if CONFIG_MUSE_CJK_FONT\n", cjk.group(0), function(source, "caption_band_h"),
+             "static struct { bool round; } s_band_board __attribute__((unused));\n"
+             "#define muse_board (&s_band_board)\n",
+             place.group(0)]
     parts += ["#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT\n", function(source, "set_caption_font"), "#endif\n"]
     for name in ("set_full_font", "full_glyph_px", "full_rows", "apply_text_size", "set_full_reply"):
         body = function(source, name)

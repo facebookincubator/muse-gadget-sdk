@@ -4196,8 +4196,8 @@ static void update_status(muse_mode_t mode, float now)
     if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
     if (activity != was_activity || (activity && presence_changed)) fresh = true;
     was_activity = activity;
-    if (answer < 0 && !activity && shown == caption && caption[0]) {
-        muse_state_caption_shown();   /* the line is the caption's: a pending hint's stay runs */
+    if (shown == caption && caption[0] && !muse_options_ui_open()) {
+        muse_state_caption_shown();   /* the line is the caption's (on either label): a pending hint's stay runs */
     }
     if (fresh) {
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
