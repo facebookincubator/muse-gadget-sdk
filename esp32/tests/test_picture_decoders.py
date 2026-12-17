@@ -222,7 +222,7 @@ class PngInflate(unittest.TestCase):
         self.assertLess(got["peak"], BOUNDED, "LVGL's heap held %d bytes for a 1x1 PNG" % got["peak"])
 
     def test_the_inflate_stops_at_the_header_s_own_scanlines(self) -> None:
-        """A tall, narrow grey PNG was allowed 4 bytes a pixel and 16 a row (20 times its scanlines) before it was
+        """A tall, narrow grey PNG was allowed 4 bytes a pixel and 16 a row (10 times its scanlines) before it was
         refused. Whatever the colour type and however its data is coded (deflate's stored blocks too), a refused
         PNG takes no more than its own image data and 1.5 x (its scanlines + one 64 KB block) (lodepng stops after
         the block that passes the cap, its buffer grown by half each time it fills), plus LVGL's own few KB."""
