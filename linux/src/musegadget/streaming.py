@@ -50,7 +50,8 @@ class StreamingRequest:
 
     def __init__(self, session, stream_id: int, *, max_buffer_bytes: int,
                  max_buffer_chunks: int, service: str = "daemon",
-                 max_send_bytes: int = MAX_SEND_BYTES, read_through_reset: bool = False) -> None:
+                 max_send_bytes: int = MAX_SEND_BYTES, read_through_reset: bool = False,
+                 on_data=None) -> None:
         self.session, self.stream_id = session, stream_id
         self.service = service
         self.max_buffer_bytes = max_buffer_bytes
@@ -59,6 +60,9 @@ class StreamingRequest:
         # A reset still lets the reader take what arrived before it, then fails reads (a control stream: every
         # message counts). Otherwise a reset drops what is queued at once.
         self.read_through_reset = read_through_reset
+        # Given each piece of a successful response's body as it arrives, instead of the queue (so no size of piece
+        # can make it drop what came first); raising fails the stream.
+        self.on_data = on_data
         self._reset = False
         self.status = None
         self.headers = []
@@ -109,7 +113,13 @@ class StreamingRequest:
         else:
             self.fail(ValueError("response body before head"))
             return
-        if data:
+        if data and self.on_data is not None and 200 <= self.status < 300:
+            try:
+                self.on_data(data)
+            except Exception as exc:
+                self.fail(exc)
+                return
+        elif data:
             if (self._bytes + len(data) > self.max_buffer_bytes
                     or len(self._chunks) >= self.max_buffer_chunks):
                 self.fail(ValueError("response stream buffer full"))

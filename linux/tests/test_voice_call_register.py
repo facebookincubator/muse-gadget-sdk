@@ -674,6 +674,9 @@ def test_a_bad_frame_after_a_command_runs_the_command_and_ends_the_control_strea
         await call.vm.send_frame(ServiceFrame.body_chunk(control, BodyChunk(
             data=encode_message({"method": "link.invoke", "id": "inv-1", "command": "lamp.on"}) + b"\xff\xff\xff\xff")))
         await asyncio.to_thread(service.next_main, 5, method="link.register")   # handed back, the call still on
+        deadline = time.monotonic() + 5
+        while not service.commands and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)   # (a command still waiting at the hang-up never starts)
         await call.hang_up(media)
 
     try:
@@ -935,6 +938,33 @@ def test_a_call_whose_service_answers_after_the_wait_still_hears_of_a_removal(pa
         assert time.monotonic() - started < 15   # not left running to its idle timeout
         remover.join(5)
         assert seen["reply"] == {"ok": True}
+    finally:
+        service.stop()
+
+
+def test_a_removal_at_the_head_of_an_oversized_control_chunk_still_stops_the_call(paired, monkeypatch):
+    # One body chunk of 4,194,309 bytes, a byte over the control stream's buffer: a complete link.unpaired, then
+    # zero-length keepalives. The removal counts as it arrives, whatever the chunk's size.
+    service = ServiceThread(paired.socket)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+    data = encode_message({"event": "link.unpaired"}) + b"\0\0\0\0" * 1_048_570
+    assert len(data) == 4_194_309
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        await call.admit()
+        await call.vm.send_frame(ServiceFrame.body_chunk(control, BodyChunk(data=data)))
+
+    try:
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert time.monotonic() - started < 15   # it stopped, rather than running to its timeouts
+        assert service._service._removed_owners
     finally:
         service.stop()
 

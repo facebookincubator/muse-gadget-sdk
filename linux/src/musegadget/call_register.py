@@ -151,6 +151,7 @@ class CallRegistration:
         self._owner = owner
         self._on_unpaired = on_unpaired
         self._socket_path: Path | None = None
+        self._decoder = MessageDecoder()   # the control stream's messages
         self._revoke_task: asyncio.Task | None = None   # telling the service the Muse removed the device
         self._ended = False           # the call said it ended: none of its commands waiting for a slot starts
         self._register_task: asyncio.Task | None = None
@@ -219,6 +220,9 @@ class CallRegistration:
             "POST", CONTROL_PATH, service=CONTROL_SERVICE,
             max_buffer_bytes=MAX_INBOUND_MESSAGE + 4, max_send_bytes=MAX_CONTROL_MESSAGE_BYTES,
             read_through_reset=True,   # a message Muse sent just before resetting the stream still counts
+            # Each piece is decoded as it arrives, as the service's own control stream is: no size of piece can
+            # make the stream drop a complete message (a link.unpaired) it carries before failing.
+            on_data=self._on_control_data,
         )
         self._stream_open = True
         self._spawn(self._read_control())
@@ -301,14 +305,16 @@ class CallRegistration:
             if writer is not None:
                 writer.close()
 
+    def _on_control_data(self, data: bytes) -> None:
+        for message in self._decoder.feed(data):
+            self._on_control(message)
+        self._decoder.check()   # a bad frame after them still fails the stream, once they have counted
+
     async def _read_control(self) -> None:
-        decoder = MessageDecoder()
         try:
             await self._stream.wait_response()
-            async for data in self._stream:
-                for message in decoder.feed(data):
-                    self._on_control(message)
-                decoder.check()   # a bad frame after them still ends the stream, once they have counted
+            async for _ in self._stream:   # the body goes to _on_control_data as it arrives; this waits for the end
+                pass
             log.info("the call's control stream ended")
         except HTTPStatusError as exc:
             log.warning("%s refused on the call's connection: HTTP %d", CONTROL_PATH, exc.status)

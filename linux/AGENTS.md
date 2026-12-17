@@ -350,7 +350,9 @@ never has a command's parameters, output or error message.
   closed (`{"type": "reclaim"}`); neither while a call that registered after
   it still holds the device. No record on the channel is over its line limit:
   the call answers an invoke whose id is over 256 bytes with an error itself,
-  and an answer too long for the channel goes on the service's session.
+  and an answer too long for the channel goes on the service's session. The
+  call decodes its control stream as each piece arrives, as the service does
+  its own, so no piece, however large, drops a complete message it carries.
   `link.unpaired` on the call's stream ends the call at once (nothing more
   goes) and forgets the pairing as the service would, once it has said so,
   on its channel and over a connection of its own (`{"op": "revoke"}`,

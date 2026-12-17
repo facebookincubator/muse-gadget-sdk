@@ -785,7 +785,7 @@ class LinkSession:
                              max_buffer_bytes: int = MAX_BUFFER_BYTES,
                              max_buffer_chunks: int = MAX_BUFFER_CHUNKS,
                              service: str = "daemon", max_send_bytes: int = MAX_SEND_BYTES,
-                             read_through_reset: bool = False) -> StreamingRequest:
+                             read_through_reset: bool = False, on_data=None) -> StreamingRequest:
         if max_buffer_bytes < 1 or max_buffer_chunks < 1:
             raise ValueError("stream limits must be positive")
         stream = None
@@ -796,7 +796,8 @@ class LinkSession:
             stream = StreamingRequest(self, encrypted.stream_id,
                                       max_buffer_bytes=max_buffer_bytes,
                                       max_buffer_chunks=max_buffer_chunks, service=service,
-                                      max_send_bytes=max_send_bytes, read_through_reset=read_through_reset)
+                                      max_send_bytes=max_send_bytes, read_through_reset=read_through_reset,
+                                      on_data=on_data)
             self._requests[encrypted.stream_id] = stream
             return encrypted
 
