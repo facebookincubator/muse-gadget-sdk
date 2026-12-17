@@ -3719,7 +3719,9 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
     muse_voice_clip_t r = MUSE_VOICE_CLIP_BUSY;
     /* Checked under the lock muse_voice_notes_forget() drops a clip under: none is queued past a change. */
     taskENTER_CRITICAL(&s_clip_mux);
-    if (atomic_load(&s_notes_owner) != owner) {
+    if (atomic_load(&s_shutdown)) {
+        r = MUSE_VOICE_CLIP_UNSUPPORTED;   /* shutting down: the speaker isn't available, failed power-off or not */
+    } else if (atomic_load(&s_notes_owner) != owner) {
         r = MUSE_VOICE_CLIP_STALE;
     } else if (!s_clip && !s_clip_playing) {
         s_clip_n = frames;

@@ -318,6 +318,8 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_power_off_drops_a_waiting_clip_even_if_it_fails(self):
         self.run_case('voice', 259, board=1, realtime=0)
+        # A download finishing during the shutdown wait is refused too (305).
+        self.run_case('voice', 305, board=1, realtime=0)
 
     def test_a_mute_as_a_clip_is_queued_refuses_it(self):
         self.run_case('voice', 257, board=1, realtime=0)
