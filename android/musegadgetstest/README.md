@@ -203,7 +203,7 @@ back after calm seconds, so the picture never slows down. Add your own to
 clip:<name>` (or `camera`, `pattern`, `stop`) on a running app does what
 tapping it does.
 
-| Extra | Default | |
+| Extra | Default | What it does |
 |---|---|---|
 | `--es target` | none (the first gadget found) | name substring to connect to |
 | `--es host` | | the gadget's address (`host` or `host:port`), without mDNS |
