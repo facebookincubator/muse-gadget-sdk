@@ -58,6 +58,9 @@ ACTIVATE = textwrap.dedent('''\
         if os.environ.get("IDF_TEST_PLANT"):
             # a line someone who could swap the script would write: an export, then any command
             f.write('export IDF_TEST_X=1; touch "%s"\\n' % os.environ["IDF_TEST_PLANT"])
+            # then plain exports well past a pipe's buffer
+            for i in range(int(os.environ.get("IDF_TEST_PAD", "0"))):
+                f.write('export IDF_TEST_PAD_%d="%s"\\n' % (i, "x" * 100))
         # what ESP-IDF's BashShell.autocompletion() writes: it runs idf.py
         f.write('if ! eval "$(env LANG=en _IDF.PY_COMPLETE=bash_source idf.py)"\\nthen\\n  echo warn\\nfi\\n')
         f.write('echo "Done! You can now compile ESP-IDF projects."\\n')
@@ -212,6 +215,15 @@ class OneBuildOneIdf(unittest.TestCase):
         self.assertFalse(mark.exists(), "the planted command ran")
         self.assertIn("rc=1", r.stdout)
         self.assertIn("no idf.py", r.stdout)
+
+    def test_a_planted_command_ahead_of_many_exports_stops_activation_under_pipefail(self):
+        # the helpers run with pipefail: the check must not pass because its reader stopped early
+        mark = self.tmp / "ran"
+        r = subprocess.run(["bash", "-c", 'set -o pipefail; . tools/idf_env.sh; idf_env_activate ""; echo "rc=$?"'],
+                           cwd=self.proj, env=dict(self.env, IDF_TEST_PLANT=str(mark), IDF_TEST_PAD="3000"),
+                           capture_output=True, text=True, timeout=60)
+        self.assertFalse(mark.exists(), "the planted command ran")
+        self.assertIn("rc=1", r.stdout)
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "counts idf.py by /proc/PID/cwd")
     def test_the_guard_counts_builds_of_a_tree_reached_through_a_link(self):

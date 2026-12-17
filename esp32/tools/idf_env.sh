@@ -69,8 +69,9 @@ idf_env_activate() {
   # only the exports, each one plain assignment `export NAME="value"` (activate.py quotes every value; $PATH is
   # expanded as export.sh would), else none of them
   [ -n "$exports" ] || return 1
-  if printf '%s\n' "$exports" |
-     grep -qvE '^export [A-Za-z_][A-Za-z0-9_]*="([^"\\`$]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"$'; then
+  # (no pipe: under pipefail an early grep exit would fail the writer, and the check would pass)
+  if grep -qvE '^export [A-Za-z_][A-Za-z0-9_]*="([^"\\`$]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"$' \
+       <<<"$exports"; then
     return 1
   fi
   eval "$exports"
