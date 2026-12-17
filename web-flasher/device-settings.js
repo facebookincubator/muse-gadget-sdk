@@ -200,16 +200,15 @@ export class DeviceSettingsSession {
       this.online = true;
       this.reading = this.readLoop();
       const deadline = Date.now() + readyTimeout;
-      const queries = Math.max(1, Math.ceil(readyTimeout / 2500));
-      for (let n = 1; ; n++) {
-        const left = Math.max(1, deadline - Date.now());
+      // (one query for a wait that isn't a positive number)
+      const queries = readyTimeout > 0 && Number.isFinite(readyTimeout) ? Math.ceil(readyTimeout / 2500) : 1;
+      for (let n = 1; n <= queries; n++) {
         try {
-          return await this.query(n < queries ? Math.min(2500, left) : left);
+          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now() || 1)));
         } catch (error) {
           if (error.code !== "TIMEOUT" || !this.online) throw error;
         }
-        // (a late clock ends the wait sooner; nothing makes it send more)
-        if (n >= queries || Date.now() >= deadline) break;
+        if (Date.now() >= deadline) break;   // (a late clock ends the wait sooner; nothing makes it send more)
       }
       throw new DeviceSettingsError("CONNECT_TIMEOUT");
     } catch (error) {

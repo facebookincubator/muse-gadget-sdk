@@ -332,6 +332,16 @@ test("status goes once per 2.5 s of the wait, and a board that answers a later o
   });
 });
 
+test("a wait that isn't a positive number sends one query and gives up", { timeout: 5000 }, async () => {
+  for (const readyTimeout of [NaN, 0, -1]) {
+    const port = new Port();
+    port.onWrite = () => {};
+    const session = new DeviceSettingsSession(port);
+    await assert.rejects(session.connect({ readyTimeout }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(port.commands, [">status"], String(readyTimeout));
+  }
+});
+
 test("bad status lines are rejected", () => {
   assert.equal(parseStatus("some log"), null);
   assert.throws(() => parseStatus("@status {bad}"), { code: "STATUS" });
