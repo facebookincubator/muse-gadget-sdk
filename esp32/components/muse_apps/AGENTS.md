@@ -235,7 +235,13 @@ products are checked too. `muse_apps_tjpgd.c`
 compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
 `cmake/lvgl_component.cmake` doesn't see): a fix the build applies to LVGL's
 TJpgDec must cover this copy too. Decoded images and canvases share a
-pixel limit equal to the screen's pixel count. `ui_image_load`
+pixel limit equal to the screen's pixel count. A PNG is checked against it
+from its header, and its inflate is capped at the rows that header declares,
+before anything is decoded: keep both when changing `decode_png`. An app's
+image is pixels `decode_png` or the private TJpgDec made, never a file for
+LVGL: LVGL's own PNG decoder takes any image whose pixels start with a PNG
+signature for a file, so `components/muse/muse_ui.c` takes it out of LVGL's
+decoders when the UI starts (`lvgl_file_decoders_out`). `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 
