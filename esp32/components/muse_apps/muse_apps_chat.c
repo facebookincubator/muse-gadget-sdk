@@ -56,7 +56,7 @@ typedef struct {
     char event[32];             /* "event", or "event_name" */
     char type[16];
     char role[16];
-    char id[72];                /* "message_id", else "id" */
+    char id[72 + 14];           /* "message_id", else "id": a key's 71 bytes after "assistant-msg-" too */
     char activity[24];          /* "activity_code" */
     char status[24];
     uint64_t seq;
@@ -872,13 +872,15 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
     }
     /* One message whichever form names it: Muse's row names a reply "assistant-msg-<id>" (the canonical form) where
      * its live events name it <id>, as the other readers key it (muse_chat_message_key); the prefix alone names none. */
-    const char *id = r->id;
-    if (!strncmp(id, CHAT_ROW_PREFIX, sizeof(CHAT_ROW_PREFIX) - 1)) {
-        id += sizeof(CHAT_ROW_PREFIX) - 1;
-        if (!id[0]) {
+    const char *bare = r->id;
+    if (!strncmp(bare, CHAT_ROW_PREFIX, sizeof(CHAT_ROW_PREFIX) - 1)) {
+        bare += sizeof(CHAT_ROW_PREFIX) - 1;
+        if (!bare[0]) {
             return;
         }
     }
+    char id[sizeof(((chat_msg_t *)0)->key)];   /* cut as a key is, the same whichever form named it */
+    snprintf(id, sizeof(id), "%s", bare);
     chat_msg_t *m = id[0] ? chat_by_key(s, id) : user ? NULL : chat_last_open(s);
     int pos = history ? history_pos(s) : s->count;
     if (user) {

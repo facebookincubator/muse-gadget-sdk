@@ -288,6 +288,13 @@ static void test_an_emptied_row_takes_back_the_draft(void)
     chat_msg_t *r1 = chat_by_key(s, "r1");
     CHECK(r1 && !strcmp(chat_text_of(r1, &(size_t){0}), ""), "a draft withdrawn by its canonical row: %s", r1 ? chat_text_of(r1, &(size_t){0}) : "(none)");
     CHECK(!chat_by_key(s, "assistant-msg-r1"), "the canonical form is no second message");
+    /* The same for an id as long as a key holds: its canonical form, longer than that, is cut as the bare one is. */
+    feed_lines(s, row,
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"r123456789012345678901234567890123456789012345678901234567890123456789\",\"text\":\"Draft\"},\"seq\":32,\"type\":\"event\"}\n"
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"assistant-msg-r123456789012345678901234567890123456789012345678901234567890123456789\"},\"seq\":993,\"type\":\"event\"}\n",
+               0);
+    chat_msg_t *rl = chat_by_key(s, "r123456789012345678901234567890123456789012345678901234567890123456789");
+    CHECK(rl && !strcmp(chat_text_of(rl, &(size_t){0}), ""), "a long draft withdrawn by its canonical row: %s", rl ? chat_text_of(rl, &(size_t){0}) : "(none)");
     free(s);
     free(row);
 }
