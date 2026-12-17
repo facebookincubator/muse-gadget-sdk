@@ -95,6 +95,7 @@ static inline char *cJSON_PrintUnformatted(cJSON *j)
     return s;
 }
 static inline void cJSON_Delete(cJSON *j) { free(j); }
+static inline void cJSON_free(void *p) { free(p); }
 #define CUSTOMER_PRODUCT_INFO_SN_LEN 16
 #define CUSTOMER_PRODUCT_INFO_TEXT_LEN 16
 static inline void customer_product_info_get_sn(char *o, size_t n) { snprintf(o, n, "SN1"); }
