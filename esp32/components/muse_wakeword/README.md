@@ -39,7 +39,7 @@ much shorter with the wake word on.
 Measured on a SenseCAP Watcher (ESP32-S3, 240 MHz) running the full
 firmware (UI, BLE), listening with the screen on:
 
-| | This runner | The earlier ExecuTorch runner |
+| Cost | This runner | The earlier ExecuTorch runner |
 |---|---|---|
 | Inference | 1.2 ms per 30 ms (0.9 ms with the screen off) | 17.7 ms per 20 ms |
 | Front end + inference, CPU time | 2.5 ms per 30 ms (8 to 9% of one core) | 20 ms per 20 ms (the audio tap overflowed) |

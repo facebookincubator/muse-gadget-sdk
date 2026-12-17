@@ -51,14 +51,14 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t wait) { (void)wait; as
 BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h == (void *)1); return pdTRUE; }
 static int accounts;   /* another server: another account, under any token (MUSE_SETTING_ACCOUNT) */
 static void changed(muse_setting_t what) {
-    assert(what == MUSE_SETTING_HATCH || what == MUSE_SETTING_ACCOUNT);
+    assert(what == MUSE_SETTING_SERVER || what == MUSE_SETTING_ACCOUNT);
     if (what == MUSE_SETTING_ACCOUNT) accounts++;
     else notices++;
 }
 
 static void expect_host(const char *want) {
     char host[MUSE_HOST_MAX + 1];
-    muse_settings_hatch_host(host);
+    muse_settings_server_host(host);
     assert(!strcmp(host, want));
 }
 
@@ -76,15 +76,15 @@ int main(void) {
 
     // A server this build doesn't allow is refused and changes nothing.
     for (size_t i = 0; i < n; i++) {
-        assert(muse_settings_set_hatch_host(refused[i]) == (bool)CUSTOM_HOSTS);
+        assert(muse_settings_set_server_host(refused[i]) == (bool)CUSTOM_HOSTS);
         if (!CUSTOM_HOSTS) {
             assert(!writes && !notices && !accounts);
             expect_host(DEFAULT_HOST);
         }
     }
-    assert(muse_settings_set_hatch_host("hatch.metaaivm.com"));
+    assert(muse_settings_set_server_host("hatch.metaaivm.com"));
     expect_host("hatch.metaaivm.com");
-    assert(muse_settings_set_hatch_host(""));
+    assert(muse_settings_set_server_host(""));
     expect_host(DEFAULT_HOST);
 
     // One saved by earlier firmware gives way to the default on load.

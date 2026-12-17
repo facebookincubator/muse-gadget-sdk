@@ -86,7 +86,7 @@ internal RAM, one TLS record per 512 bytes, ESP-IDF GCM), `full_new` is after.
 
 AES and GHASH (8232-byte frame, `BENCH crypto`/`aead`):
 
-| | MB/s |
+| Operation | MB/s |
 |---|---|
 | AES-CTR on the AES DMA, internal RAM | 45.8 |
 | AES-CTR on the AES DMA, PSRAM (32-byte aligned) | 7.7 |

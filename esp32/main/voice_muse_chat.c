@@ -46,7 +46,7 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static atomic_bool s_linked;
 static char s_host[MUSE_HOST_MAX + 1];
 
-void voice_hatch_refresh(void) {
+void voice_chat_refresh(void) {
     char host[MUSE_HOST_MAX + 1];
     if (!config_get_str("noise_host", host, sizeof(host)) || !muse_server_noise_allowed(host)) {
         host[0] = '\0';
@@ -57,19 +57,19 @@ void voice_hatch_refresh(void) {
     atomic_store(&s_linked, config_is_provisioned());
 }
 
-bool muse_link_hatch_linked(void) {
+bool muse_link_vm_linked(void) {
     return atomic_load(&s_linked);
 }
 
-// app_hatch_vm_credentials does its work on a task of its own. Like Muse's
+// app_vm_credentials does its work on a task of its own. Like Muse's
 // own glue, it hands over the device's host and, on a keyed device, its device key.
-bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name,
+bool muse_link_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name,
                         size_t name_cap, char **vm_token, char *host, size_t host_cap,
                         muse_device_auth_t *auth) {
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
     if (host_cap) host[0] = '\0';
     return atomic_load(&s_linked) &&
-           app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
+           app_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
                                     host, host_cap, auth);
 }
 
@@ -78,23 +78,23 @@ bool muse_wifi_connected(void) {
 }
 
 // Empty: the session falls back to its default host.
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) {
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) {
     portENTER_CRITICAL(&s_lock);
     strlcpy(out, s_host, MUSE_HOST_MAX + 1);
     portEXIT_CRITICAL(&s_lock);
 }
 
 // No VM of its own: Link's preferred one.
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) {
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) {
     out[0] = '\0';
 }
 
 // No token of its own: Link's account.
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) {
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]) {
     out[0] = '\0';
 }
 
-size_t muse_settings_hatch_token_len(void) {
+size_t muse_settings_device_token_len(void) {
     return 0;
 }
 

@@ -78,6 +78,7 @@ static size_t heap_total,heap_used,heap_min_free=(size_t)-1;
 /* The fake decoder's own accounting, as muse_vdec's: pictures plus per-macroblock and fixed state. */
 static size_t fake_dec_bytes(int w,int h) {return (size_t)w*h*3+(size_t)(w/16)*(h/16)*192+8192;}
 static unsigned frozen_revision;
+static size_t free_sram=64*1024*1024;
 static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
 static muse_mode_t mode=MUSE_MODE_IDLE;
 static void (*queued)(void *);
@@ -116,7 +117,8 @@ void heap_caps_free(void *p) {
 }
 /* Scenario 9: what a Waveshare 1.75C with the wake word has free once online. */
 size_t heap_caps_get_free_size(unsigned caps) {
-    (void)caps;pthread_mutex_lock(&heap_lock);size_t used=heap_used;pthread_mutex_unlock(&heap_lock);
+    if(caps==MUSE_SIMD_CAPS)return free_sram;
+    pthread_mutex_lock(&heap_lock);size_t used=heap_used;pthread_mutex_unlock(&heap_lock);
     return heap_total?heap_total-used:scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
 }
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {
@@ -129,6 +131,11 @@ TimerHandle_t xTimerCreate(const char *n,TickType_t t,BaseType_t r,void *id,void
 BaseType_t xTimerStart(TimerHandle_t timer,TickType_t ticks) {(void)timer;(void)ticks;return pdPASS;}
 BaseType_t xTimerStop(TimerHandle_t timer,TickType_t ticks) {(void)timer;(void)ticks;return pdPASS;}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
+    if(scenario==22) {
+        size_t task_cost=stack+1024;  /* model a stack and task overhead */
+        assert(free_sram>=task_cost && caps==MUSE_SIMD_CAPS);
+        free_sram-=task_cost;
+    }
     (void)name;(void)arg;(void)priority;(void)task;(void)stack;(void)core;assert((caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
 }
 muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {
@@ -186,7 +193,7 @@ void vTaskDelay(TickType_t ticks) {
          * pack and decoder are still loaded, so a working turn starts at once. */
         if(scenario==7 && clock_us-pause_start>10000000) {assert(atomic_load(&s_loaded)>0 && opens==1);mode=MUSE_MODE_IDLE;phase=3;}
     }
-    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19))atomic_store(&s_last_ui,clock_us);
+    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19 && scenario!=22))atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && atomic_load(&s_frames)>=14)selected=MUSE_AVATAR_BUILTIN;
@@ -326,6 +333,32 @@ int main(int argc,char **argv) {
         assert(s_frame && atomic_load(&s_retry_after)>clock_us && decoded==3);
         muse_avatar_motion_enable(false);assert(!s_frame && !allocations);
     }
+    if(scenario==22) {
+        /* Resume with a retained frame. Do not repeatedly start a worker
+         * during a transfer, even if enough PSRAM is available. */
+        assert(s_frame && decoded==3 && opens==1);
+        muse_pose_t pose={.mode=MUSE_MODE_IDLE};
+        phase=3;
+        free_sram=48*1024-1;
+        muse_avatar_motion_tick(&pose);
+        assert(!queued && !atomic_load(&s_failed));
+        free_sram=54*1024;
+        muse_avatar_motion_tick(&pose);
+        assert(!queued);
+        clock_us+=1000001;
+        muse_avatar_motion_tick(&pose);
+        assert(queued && free_sram<48*1024);
+
+        /* Another task can consume SRAM between admission and decode. */
+        free_sram=40*1024-1;
+        void (*fn)(void *)=queued;queued=NULL;fn(NULL);
+        assert(opens==1 && s_frame && !atomic_load(&s_failed));
+        free_sram=54*1024;
+        assert(atomic_load(&s_retry_after)>clock_us);
+        clock_us=atomic_load(&s_retry_after);
+        start_worker();
+        assert(decoded==6 && opens==2 && opens==closes && !s_frame && !allocations);
+    }
     if(scenario==1 || scenario==3 || scenario==5) {
         assert(s_frame && s_frame->view.revision==frozen_revision && atomic_load(&s_loaded)==0);
         const muse_avatar_image_t *held=muse_avatar_motion_acquire();assert(held==&s_frame->view);muse_avatar_release(held);
@@ -419,9 +452,18 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
+        self.run_worker(False, range(22))
+
+    def test_s3_18_resume_with_limited_internal_ram(self):
+        self.run_worker(True, [22])
+
+    def run_worker(self, s3_18, scenarios):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
+            if s3_18:
+                with (stage / 'sdkconfig.h').open('a') as f:
+                    f.write('#define CONFIG_MUSE_BOARD_WAVESHARE_S3_18 1\n')
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
@@ -430,7 +472,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'),
                 '-o', exe], check=True)
-            for scenario in range(22):
+            for scenario in scenarios:
                 with self.subTest(scenario=scenario):
                     (stage / 'pack.dat').write_bytes(pack)   # each starts with the pack installed (17 clears it)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,

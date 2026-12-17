@@ -130,7 +130,7 @@ class WakeWordConfigTest(unittest.TestCase):
         wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
         off, on = wait.index("wake_word_stop()"), wait.index("wake_word_start()")
         self.assertLess(off, on)
-        self.assertLess(wait.index("muse_hatch_ready()", off), on)   # paired first
+        self.assertLess(wait.index("muse_chat_ready()", off), on)   # paired first
         self.assertLess(on, wait.index("voice_board_mic_start()"))
         for name in ("wake_word_start()", "wake_word_stop()"):
             self.assertEqual(voice.count(name), 1)
@@ -167,7 +167,7 @@ class WakeWordConfigTest(unittest.TestCase):
         # hands-free listening waited for one of them after a first setup.
         app = code(read("main", "app.c"))
         committed = c_function(app, "static void setup_committed(void)")
-        self.assertIn("voice_hatch_refresh();", committed)
+        self.assertIn("voice_chat_refresh();", committed)
         commit = c_function(app, "static bool commit_setup(void)")
         self.assertEqual(commit.count("setup_committed();"), 2)   # both kinds of setup
         self.assertNotIn("s_setup_gen", commit)
@@ -175,10 +175,10 @@ class WakeWordConfigTest(unittest.TestCase):
     def test_a_wake_without_speech_sends_nothing(self):
         voice = code(read("main", "voice.c"))
         turn = c_function(voice, "static bool wifi_turn(void)")
-        self.assertLess(turn.index("wake_speech_follows()"), turn.index("muse_hatch_turn_begin()"))
+        self.assertLess(turn.index("wake_speech_follows()"), turn.index("muse_chat_turn_begin()"))
         follows = c_function(voice, "static bool wake_speech_follows(void)")
         self.assertIn("CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS", follows)
-        self.assertNotIn("muse_hatch_turn", follows)
+        self.assertNotIn("muse_chat_turn", follows)
         # The speech level is the board's (its overlay may lower it), not a fixed one.
         glue = code(read("main", "wake_word.c"))
         self.assertIn("CONFIG_HOMEHUB_WAKE_SPEECH_RMS", glue)
@@ -197,9 +197,9 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertLess(note.rindex("if (!note_goes_on()) {"), note.index("send_note_part(true)"))
         # Both hands-free paths set the guard right after the note starts.
         voice = code(read("main", "voice.c"))
-        self.assertLess(voice.index("muse_hatch_turn_begin();"), voice.index("muse_hatch_turn_guard(wake_word_turn_wanted)"))
+        self.assertLess(voice.index("muse_chat_turn_begin();"), voice.index("muse_chat_turn_guard(wake_word_turn_wanted)"))
         full = c_function(code(read("components", "muse", "muse_voice.c")), "static void go_live(void)")
-        self.assertLess(full.index("muse_hatch_turn_begin();"), full.index("muse_hatch_turn_guard(wake_note_wanted)"))
+        self.assertLess(full.index("muse_chat_turn_begin();"), full.index("muse_chat_turn_guard(wake_note_wanted)"))
         # wakeword.disable that couldn't be saved isn't reported as done.
         app = code(read("main", "app.c"))
         disable = c_function(app, "static cJSON *wakeword_disable_command(void)")
