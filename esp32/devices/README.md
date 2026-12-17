@@ -762,8 +762,8 @@ tools/muse/board.sh build c6-206
 tools/muse/board.sh flash c6-206 /dev/cu.usbmodemXXXX
 ```
 
-Set your SDK token in `build-muse-waveshare-c6-206/sdkconfig` before building
-(see the main README). The board has 16 MB flash and no PSRAM, so it uses
+Put your SDK token in its own file before building (the main README's
+Build). The board has 16 MB flash and no PSRAM, so it uses
 Link's session for voice notes with text replies. Images, the home-network
 tunnel, and spoken replies are not supported by this profile. The IMU and RTC
 are not exposed by this port. Battery life and suspend behavior need on-device
@@ -837,8 +837,8 @@ Replies may be shortened; use the Muse app for the full conversation.
 Spoken replies, images, the home-network tunnel, battery telemetry and
 extra peripherals (SD, IR, expansion) are not supported.
 
-Set your SDK token in `build-muse-m5stack-cardputer-v11/sdkconfig` (ignored
-by Git). Build with `tools/muse/board.sh build cardputer-v11` and flash with
+Put your SDK token in its own file (the main README's Build). Build with
+`tools/muse/board.sh build cardputer-v11` and flash with
 `tools/muse/board.sh flash cardputer-v11 PORT`. To enter download mode,
 switch off, hold GO while connecting USB, then release GO.
 
@@ -868,8 +868,8 @@ Replies may be shortened; use the Muse app for the full conversation.
 Spoken replies, images, the home-network tunnel, battery telemetry and
 extra peripherals (SD, IMU, IR, expansion) are not supported.
 
-Set your SDK token in `build-muse-m5stack-cardputer-adv/sdkconfig` (ignored
-by Git). Build with `tools/muse/board.sh build cardputer-adv` and flash with
+Put your SDK token in its own file (the main README's Build). Build with
+`tools/muse/board.sh build cardputer-adv` and flash with
 `tools/muse/board.sh flash cardputer-adv PORT`. To enter download mode,
 switch off, hold GO while connecting USB, then release GO.
 
@@ -1031,7 +1031,7 @@ reconnects. Replies may be shortened; use the Muse app for the full
 conversation. Spoken replies,
 images, the home-network tunnel, OTA and the charging state are not supported.
 
-Set your SDK token in `build-muse-ai-passport/sdkconfig` (ignored by Git).
+Put your SDK token in its own file (the main README's Build).
 Build with `tools/muse/board.sh build ai-passport` and flash with
 `tools/muse/board.sh flash ai-passport PORT`. The stock firmware's NVS layout
 differs, so erase the flash first
@@ -1301,8 +1301,8 @@ mics; the speaker amp is on GPIO46 and the codecs' LDO on GPIO18.
 Battery is the vendor demo's divider on GPIO4 with the charge pin on
 GPIO7; no PMU, so Settings' power off deep-sleeps and BOOT wakes it.
 
-Set your SDK token in `build-muse-waveshare-s3-143c/sdkconfig` before
-building (see the main README). Build and flash with
+Put your SDK token in its own file before
+building (the main README's Build). Build and flash with
 `tools/muse/board.sh build|flash 143c`.
 
 Flashed on hardware (2026-10-17): Link heartbeats with BLE advertising,

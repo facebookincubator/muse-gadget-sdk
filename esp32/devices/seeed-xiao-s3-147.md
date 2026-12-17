@@ -80,11 +80,10 @@ touch interrupt.
 
 ## Build and flash
 
-Use ESP-IDF v6.0.3. From `esp32/`:
+Use ESP-IDF v6.0.3, with your SDK token in its own file (`../README.md`,
+Build). From `esp32/`:
 
 ```sh
-tools/muse/board.sh build xiao147
-idf.py -B build-muse-seeed-xiao-s3-147 menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
 tools/muse/board.sh build xiao147
 tools/muse/board.sh flash xiao147
 ```

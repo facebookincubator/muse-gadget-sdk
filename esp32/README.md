@@ -114,24 +114,25 @@ in it, then its `install.sh` again. Delete each build directory's generated
 
 ### 2. Build
 
-From this directory, set your SDK token, then build:
+Put your SDK token in its own file outside the repository, readable only by
+you: `~/.config/muse-gadgets/sdkconfig.sdk_token` (directory 0700, file
+0600), holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`. Never put it in
+a build directory's `sdkconfig`, in `idf.py menuconfig` or in a file in the
+repository. Then, from this directory:
 
 ```sh
-idf.py menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-idf.py build
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board:
-
-1. Build it once with its command or setup page from [Boards](#boards).
-   `tools/board.sh` builds in `build-<board>/`, and
-   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
-   build, prints a UI board's directory.
-2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
-   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
-   master for ESP-Mosaico).
-3. Build it again the same way.
+`build/muse-gadget.bin`. For another board, use its command or setup page
+from [Boards](#boards): `tools/board.sh` and `tools/muse/board.sh` add the
+file to every build when it's there (`MUSE_SDK_TOKEN_FRAGMENT` names another
+file), mask the token in their output, and replace the token a build
+directory was configured with when the file's differs. A build by hand keeps
+the token its directory was configured with: after changing the file, delete
+the `CONFIG_GADGET_SDK_TOKEN` line from its `sdkconfig`. An image built with
+the token holds it: don't share the image or its build directory.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,

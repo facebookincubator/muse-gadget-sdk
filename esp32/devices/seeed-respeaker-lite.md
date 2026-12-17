@@ -39,13 +39,8 @@ Hardware references: [Seeed guide](https://wiki.seeedstudio.com/xiao_respeaker/)
 Use ESP-IDF v6.0.3. Connect USB to the **small XIAO board**, which exposes the
 ESP32's USB Serial/JTAG console (`303a:1001`). From `esp32/`:
 
-```sh
-tools/board.sh seeed-respeaker-lite build
-idf.py -B build-seeed-respeaker-lite menuconfig
-```
-
-In menuconfig, set your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens)
-under ESP32 Device SDK. Then rebuild and flash:
+With your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in its own
+file (`../README.md`, Build), build and flash:
 
 ```sh
 tools/board.sh seeed-respeaker-lite build
