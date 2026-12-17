@@ -48,6 +48,7 @@
 #include "muse_local_press.h"
 #endif
 #include "host/ble_gap.h"
+#include "mbedtls/platform_util.h"
 #include "mg_link_answer.h"
 #include "mg_link_close.h"
 #include "host/ble_gatt.h"
@@ -5216,7 +5217,7 @@ static void worker(void *arg)
                 if (ev.conn_gen != s_conn_gen || s_conn == BLE_HS_CONN_HANDLE_NONE) {
                     /* Written on a connection that has since ended: never run against the next one. */
                     mg_unlock();
-                    memset(ev.data, 0, ev.len);
+                    mbedtls_platform_zeroize(ev.data, ev.len);   /* (a memset before free() is dropped) */
                     free(ev.data);
                     break;
                 }
@@ -5228,7 +5229,7 @@ static void worker(void *arg)
                 log_output_note();
                 link_check();   /* push-to-talk on or off */
                 mg_unlock();
-                memset(ev.data, 0, ev.len);
+                mbedtls_platform_zeroize(ev.data, ev.len);   /* a write's bytes (tokens, proofs) */
                 free(ev.data);
                 break;
             case EV_CLIP:

@@ -30,6 +30,7 @@
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 
 #include "muse_eink_priv.h"
 
@@ -546,7 +547,7 @@ static void text_ready(void)
     close_text();
     if (done && text) done(text);
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));   /* (a memset before free() is dropped) */
         free(text);
     }
 }
