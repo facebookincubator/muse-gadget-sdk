@@ -1133,6 +1133,26 @@ Keep within the session's bounds:
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.
 
+## Dictation into a text field
+
+`CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
+`CONFIG_MUSE_HATCH`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+(`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
+microphone key on a device with a text field. Speech streams to
+`POST /api/voice/dictation` on Muse's own session — never to the chat — and the
+cumulative transcript is read back with `muse_dictation_text()`. Nothing in
+this repository calls it; the integrating app does.
+
+The begin carries the gates every other way of talking to Muse has: it refuses
+on a locked gadget (`muse_passcode_locked()`) and while a pairing confirmation
+waits for its press (`MUSE_LINK_CONFIRM`), and locking destroys the kept
+transcript — a read while locked gets nothing and unlocking brings nothing
+back. The mic itself is the caller's (`muse_hatch_turn_audio()`): a board with
+a mute switch keeps a muted mic's audio out, as the wake-word path does with
+`voice_board_muted()`, and feeds Muse nothing the user hasn't offered it.
+`tests/test_muse_dictation.py` runs the turn, the gates and the transcript
+rules on the host.
+
 ## Slow replies
 
 On a board with the full UI and Muse's own voice session (PSRAM), a voice-note

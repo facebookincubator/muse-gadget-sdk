@@ -105,7 +105,12 @@ void muse_hatch_turn_guard(bool (*wanted)(void));
  * if they aren't read; the transcript's final flag is what counts. Cancel with
  * muse_hatch_turn_cancel(). One turn at a time: not during a voice turn.
  * False if the session couldn't take it (its queue stayed full): nothing
- * starts, and the last transcript is gone. Voice task only, like
+ * starts, and the last transcript is gone. Also false, with nothing started
+ * and the last transcript kept, on a locked gadget (muse_passcode_locked())
+ * and while a pairing confirmation waits for its press (MUSE_LINK_CONFIRM):
+ * the gates every way of talking to Muse has. The mic is the caller's: a
+ * board with a mute switch keeps a muted mic's audio out of
+ * muse_hatch_turn_audio(). Voice task only, like
  * muse_hatch_turn_begin().
  */
 bool muse_dictate_begin(void);
@@ -114,7 +119,9 @@ bool muse_dictate_begin(void);
  * character boundary. Returns a sequence number that changes with each new
  * transcript, and when a dictation starts (it starts empty) or a settings
  * change clears it (0: never written); *final: this is the final one. A
- * cancelled dictation's transcript stays as it was. Any thread. */
+ * cancelled dictation's transcript stays as it was. Locking destroys it: a
+ * read on a locked gadget gets nothing, wipes what was kept, and unlocking
+ * brings none of it back. Any thread. */
 uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
 
 /*

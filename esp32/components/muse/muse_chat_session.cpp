@@ -87,6 +87,10 @@ extern "C" {
 #include "muse_chat_priv.h"
 #include "muse_options.h"
 #include "sdkconfig.h"
+#if CONFIG_MUSE_DICTATION_FIELD
+#include "muse_link.h"
+#include "muse_passcode.h"
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
 #include "muse_call_register.h"
 #include "muse_voice_call_priv.h"
@@ -1491,6 +1495,7 @@ static void turn_finish(void)
         cJSON_Delete(s_turn.held[i]);
     }
     s_turn.nheld = 0;
+    s_turn_guard = nullptr;   /* the note's guard (muse_hatch_turn_guard) dies with its turn */
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
@@ -1823,11 +1828,10 @@ static bool record_note(void)
         if (!got) {
             break;
         }
-#if CONFIG_MUSE_DICTATION_FIELD
-        if (s_turn.gen != s_gen.load()) {
-            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        if (!note_goes_on()) {
+            return true;   /* asked for meanwhile, or listening turned off: what it just read may be the next
+                            * turn's (or nobody's), and goes nowhere */
         }
-#endif
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
         if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
@@ -4768,6 +4772,15 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" bool muse_dictate_begin(void)
 {
+    /* The gates every way of talking to Muse has (a talk press: muse_input.c; hands-free and
+     * calls: muse_voice.c): never on a locked gadget, and never while the pairing confirmation
+     * waits for a press, which must not double as a dictation's start. The mic itself is the
+     * caller's (muse_hatch_turn_audio): a board with a mute switch keeps a muted mic's audio
+     * out (AGENTS.md, "Dictation into a text field"). */
+    if (muse_passcode_locked() || muse_link_state() == MUSE_LINK_CONFIRM) {
+        return false;
+    }
+    s_turn_guard = nullptr;   /* each note's own (muse_hatch_turn_guard): never a dictation's to obey */
     uint32_t gen = dict_begin();   /* from here on, never the last dictation's transcript */
     xStreamBufferReset(s_in);
     drain_out();
@@ -4778,6 +4791,14 @@ extern "C" bool muse_dictate_begin(void)
 extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
 {
     std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (muse_passcode_locked() && (s_dict_owner || s_dict_text[0] || s_dict_final)) {
+        /* Locked, what was dictated is gone, not hidden: unlocking brings none of it back, and a
+         * line still on its way can't either (the lock is read where it's asked, as a press's is). */
+        s_dict_owner = 0;
+        s_dict_text[0] = '\0';
+        s_dict_final = false;
+        s_dict_n++;
+    }
     if (cap) {
         size_t n = strnlen(s_dict_text, sizeof(s_dict_text) - 1);
         size_t k = n < cap - 1 ? n : cap - 1;
