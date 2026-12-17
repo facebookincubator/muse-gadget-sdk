@@ -1720,7 +1720,7 @@ static void shutdown_ble_task(void *arg) {
     vTaskDelay(pdMS_TO_TICKS(1000));
 #endif
     ui_set_ble("off");
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_BLE_PERSISTENT || CONFIG_MUSE_GADGET_BLE_AUDIO
+#if !SETUP_STOPS_BLE
     // A companion service shares the server (Muse's phone setup, musegadgets
     // BLE audio, or the basic service that keeps BLE up beside Wi-Fi): stop
     // setup advertising only, and let the companion advertise slowly.
@@ -1911,7 +1911,7 @@ static void stop_setup_ble(const char *reason) {
         ESP_LOGW(TAG, "failed to start BLE stop task");
         vTaskDelay(pdMS_TO_TICKS(1000));
         ui_set_ble("off");
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_BLE_PERSISTENT || CONFIG_MUSE_GADGET_BLE_AUDIO
+#if !SETUP_STOPS_BLE
         ble_server_stop_advertising(false);
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
         ble_server_set_companion_advertising(true);

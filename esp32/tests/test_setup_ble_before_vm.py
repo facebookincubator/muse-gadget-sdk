@@ -1,3 +1,17 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """A Link setup's VM session starts only once setup has stopped BLE (app.c, shutdown_ble_task; noise_control.cpp,
 noise_ctrl_hold_start()): the BLE stack and the session's TLS, WebSocket and Noise buffers don't fit in internal RAM
 together. Before this, the session's TLS handshake ran beside BLE for the 1 s BLE was kept after auth_ok, which took a
@@ -108,7 +122,7 @@ static int muse_task_slot_run(muse_task_slot_t *, void (*)(void *), const char *
     task_started_us = now_us; tasks_started++; *out = (TaskHandle_t)&s_task_slot; return pdPASS;
 }
 // The deadline's helper task runs at once.
-static int xTaskCreate(void (*fn)(void *), const char *, int, void *, int, TaskHandle_t *) { fn(nullptr); return pdPASS; }
+static int xTaskCreate(void (*fn)(void *), const char *, int, void *arg, int, TaskHandle_t *) { fn(arg); return pdPASS; }
 #define NOISE_CTRL_STACK 12288
 @HOLD_MAX@
 @GLOBALS@
@@ -118,6 +132,7 @@ static int xTaskCreate(void (*fn)(void *), const char *, int, void *, int, TaskH
 @EXPIRED@
 @HOLD@
 @CONNECT@
+@RUNNING@
 static void advance(int64_t ms) {
     for (int64_t i = 0; i < ms; i++) {
         now_us += 1000;
@@ -136,15 +151,19 @@ static void report(const char *name, int64_t from) {
 int main(void) {
     int64_t t;
     reset(); t = now_us; noise_ctrl_connect("vm", "tok", nullptr); report("unheld", t);
-    reset(); t = now_us; noise_ctrl_hold_start(); noise_ctrl_connect("vm", "tok", nullptr); advance(200);
-    printf("held_before_release %d\n", tasks_started); noise_ctrl_release_start(); report("released", t);
-    reset(); t = now_us; noise_ctrl_hold_start(); noise_ctrl_connect("vm", "tok", nullptr); advance(3500);
+    /* A slow VM check (2.5 s) between the hold and its connect: the deadline counts from the connect. */
+    reset(); noise_ctrl_hold_start(); advance(2500); t = now_us; noise_ctrl_connect("vm", "tok", nullptr);
+    printf("running_while_held %d\n", noise_ctrl_is_running() ? 1 : 0);
+    advance(200); printf("held_before_release %d\n", tasks_started); noise_ctrl_release_start(); report("released", t);
+    reset(); noise_ctrl_hold_start(); advance(2500); t = now_us; noise_ctrl_connect("vm", "tok", nullptr); advance(3500);
     report("deadline", t);
     reset(); t = now_us; noise_ctrl_hold_start(); noise_ctrl_connect("vm", "tok", nullptr);
     s_running = false; s_start_deferred = false;   /* end_session(): the session ended while held */
     noise_ctrl_release_start(); report("ended", t);
-    reset(); noise_ctrl_hold_start(); advance(3500); t = now_us; noise_ctrl_connect("vm", "tok", nullptr);
-    report("expired", t);
+    /* An older hold's deadline helper, already on its way, lets go of nothing newer. */
+    reset(); noise_ctrl_hold_start(); uint32_t old = s_hold_generation.load(); noise_ctrl_hold_start();
+    t = now_us; noise_ctrl_connect("vm", "tok", nullptr); hold_expired_task((void *)(uintptr_t)old);
+    printf("stale_expiry %d\n", tasks_started); noise_ctrl_release_start(); report("after_stale", t);
     return 0;
 }
 '''
@@ -152,7 +171,7 @@ int main(void) {
     def test_the_hold(self) -> None:
         hold_max = re.search(r"#define NOISE_CTRL_START_HOLD_MAX_MS \d+", NOISE_H)
         self.assertIsNotNone(hold_max, "noise_control.h defines no NOISE_CTRL_START_HOLD_MAX_MS")
-        g0 = NOISE.index("static std::atomic<int64_t> s_start_hold_until_us{0};")
+        g0 = NOISE.index("static std::atomic<bool> s_start_held{false};")
         last = "static esp_timer_handle_t s_hold_timer = nullptr;"
         globals_ = NOISE[g0:NOISE.index(last, g0) + len(last)]
         parts = {"@HOLD_MAX@": hold_max.group(0), "@GLOBALS@": globals_,
@@ -161,19 +180,23 @@ int main(void) {
                  "@EXPIRED_TASK@": body(NOISE, "static void hold_expired_task(void *arg) {"),
                  "@EXPIRED@": body(NOISE, "static void hold_expired(void *arg) {"),
                  "@HOLD@": body(NOISE, 'extern "C" void noise_ctrl_hold_start(void) {'),
-                 "@CONNECT@": body(NOISE, 'extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,')}
+                 "@CONNECT@": body(NOISE, 'extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,'),
+                 "@RUNNING@": body(NOISE, 'extern "C" bool noise_ctrl_is_running(void) {')}
         source = self.HARNESS
         for key, text in parts.items():
             source = source.replace(key, text)
         lines = [l.split() for l in build_and_run(self, source, True).splitlines() if not l.startswith("log:")]
         out = {l[0]: [int(v) for v in l[1:]] for l in lines}
         self.assertEqual(out["unheld"][:3], [0, 1, 0], "no hold: the session starts at once")
+        self.assertEqual(out["running_while_held"], [1], "a held start counts as a running session")
         self.assertEqual(out["held_before_release"], [0], "held: no task, no stack, no TLS")
         self.assertEqual(out["released"], [200, 1, 0, -1], "starts as the hold is let go; its deadline is off")
         limit = int(hold_max.group(0).split()[-1])
-        self.assertEqual(out["deadline"][:3], [limit, 1, 0], "a hold nobody lets go ends by itself")
+        self.assertEqual(out["deadline"][:3], [limit, 1, 0],
+                         "a held start nobody lets go starts by itself, the deadline counted from its connect")
         self.assertEqual(out["ended"][:3], [-1, 0, 0], "a session ended while held never starts")
-        self.assertEqual(out["expired"][:3], [0, 1, 0], "a run-out hold holds nothing")
+        self.assertEqual(out["stale_expiry"], [0], "an older hold's deadline lets go of nothing newer")
+        self.assertEqual(out["after_stale"][:3], [0, 1, 0])
 
     def test_ending_a_session_drops_its_held_start(self) -> None:
         end = body(NOISE, "static void end_session(bool forget) {")
@@ -189,7 +212,6 @@ class BleStopsBeforeTheSession(unittest.TestCase):
 #include <stdint.h>
 #include <stdio.h>
 #define pdMS_TO_TICKS(ms) (ms)
-#define NULL ((void *)0)
 static int64_t now_ms, phone_leaves_ms;
 static int64_t ble_down_ms = -1, vm_go_ms = -1, advertising_stopped_ms = -1;
 __attribute__((unused)) static bool ble_server_has_connection(void) { return now_ms < phone_leaves_ms; }

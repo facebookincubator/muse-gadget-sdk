@@ -3722,8 +3722,10 @@ For app authoring and the guide to send Muse, see
   compares the numbers; with equal numbers any other string counts as newer,
   and a device on the old `999.0.0` placeholder takes any version
   (`tests/test_version.py`).
-- BLE is shut down and its memory released once setup completes, except on
-  boards with the full UI. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
+- BLE is shut down and its memory released once setup completes (as soon as the
+  phone leaves after `auth_ok`, 1 s at most), except on boards with the full UI;
+  only then does the setup's VM session start (`noise_ctrl_hold_start()`), since
+  NimBLE and the session's TLS don't fit in internal RAM together. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
   beside Wi-Fi with a basic GATT service (`main/ble_basic.c`) advertised
   slowly; it costs roughly 40 KB of internal RAM for as long as the device
   runs (`tools/coexist/sdkconfig.ble-mem` wins most of it back on the C5).
