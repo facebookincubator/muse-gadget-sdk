@@ -706,10 +706,12 @@ their upstream licenses:
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
-- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c),
-  LVGL 9.6.0's image-transform row walks, kept verbatim as the fixture for
-  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
-  retains LVGL's notice.
+- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c)
+  and [`image_area_9.6.0.c`](tests/vectors/lvgl/image_area_9.6.0.c), LVGL
+  9.6.0's image-transform row walks and `lv_image_buf_get_transformed_area`,
+  kept verbatim as the fixtures for
+  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), are MIT
+  and retain LVGL's notice.
 - [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
   [`snapshot_9.6.0.c`](tests/vectors/lvgl/snapshot_9.6.0.c) and
   [`display_9.6.0.c`](tests/vectors/lvgl/display_9.6.0.c), LVGL 9.6.0's
