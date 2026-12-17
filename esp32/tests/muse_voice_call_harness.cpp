@@ -4306,7 +4306,7 @@ static void suppressed_flood_keeps_alias(void)
     poll();
     assert(muse_voice_call_working());
     for (int i = 0; i < 16; i++) {      /* unrelated drops, none with a turn */
-        char item[8];
+        char item[16];
         snprintf(item, sizeof(item), "x%d", i);
         line(id, ev_suppressed(item));
     }
