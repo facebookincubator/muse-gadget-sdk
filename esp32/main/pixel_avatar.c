@@ -31,6 +31,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/base64.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -226,7 +227,7 @@ static owner_result_t owner_key_read(uint8_t out[32]) {
         ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);
     }
     if(ok)ok=!mbedtls_md_finish(&md,out);
-    memset(value,0,OWNER_TEXT_MAX);heap_caps_free(value);mbedtls_md_free(&md);
+    mbedtls_platform_zeroize(value,OWNER_TEXT_MAX);heap_caps_free(value);mbedtls_md_free(&md);
     /* The worker also rejects an epoch change, so even a journal that opened
      * and closed entirely within this probe cannot publish its old snapshot. */
     return ok && owner_journals_closed()?OWNER_VALID:OWNER_UNAVAILABLE;

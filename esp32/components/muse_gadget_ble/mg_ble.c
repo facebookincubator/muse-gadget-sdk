@@ -2896,6 +2896,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     }
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, len, &n) != 0) {
+        mbedtls_platform_zeroize(buf, len);
         free(buf);
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -2907,6 +2908,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         mg_unlock();
     }
     if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
+        mbedtls_platform_zeroize(buf, len);
         free(buf);   /* the worker is swamped; like a lost write-without-response */
     }
     return 0;

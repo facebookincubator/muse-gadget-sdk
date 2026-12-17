@@ -26,7 +26,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / 'components/muse/muse_settings_ui.c'
-WIPE_THEN_FREE = re.compile(r'\bmemset\s*\(\s*([\w\->.\[\]]+)\s*,\s*0\s*,[^;]*\);\s*\n\s*'
+# A memset whose very next statement frees the same pointer, on the same line or the next.
+WIPE_THEN_FREE = re.compile(r'\bmemset\s*\(\s*([\w\->.\[\]]+)\s*,\s*0\s*,[^;]*\);\s*'
                             r'(?:free|heap_caps_free|cJSON_free)\s*\(\s*\1\s*\)')
 
 HARNESS = r'''
@@ -92,8 +93,13 @@ class WipeBeforeFree(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(run.stdout.split(), ['checked', '1', 'left', '0'])
 
+    def test_the_check_sees_a_wipe_and_free_on_one_line(self):
+        self.assertTrue(WIPE_THEN_FREE.search('memset(value, 0, 2048); heap_caps_free(value);'))
+        self.assertTrue(WIPE_THEN_FREE.search('memset(t, 0, strlen(t));\n        free(t);'))
+        self.assertFalse(WIPE_THEN_FREE.search('mbedtls_platform_zeroize(t, n);\n        free(t);'))
+
     def test_no_memset_right_before_a_free_in_the_firmware(self):
-        """Every wipe before a free in components/ and main/ is one the compiler keeps."""
+        """No memset right before a free of the same block remains in components/ or main/."""
         sources = [p for d in ('components', 'main') for p in sorted((ROOT / d).rglob('*'))
                    if p.suffix in ('.c', '.cpp')]
         self.assertTrue(sources)
