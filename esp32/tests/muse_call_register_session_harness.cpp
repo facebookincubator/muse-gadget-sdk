@@ -208,7 +208,7 @@ static bool muse_voice_call_busy() { return s_busy; }
 static void muse_voice_call_disconnected() {}
 static void muse_voice_call_data(int64_t, const uint8_t *, size_t) {}
 static void muse_voice_call_stream_end(int64_t, bool, int) {}
-static size_t muse_settings_hatch_token_len() { return 0; }
+static size_t muse_settings_device_token_len() { return 0; }
 static void on_event(cJSON *) {}
 static void on_dictation_line(cJSON *) {}
 static void on_dictation_end(bool) {}

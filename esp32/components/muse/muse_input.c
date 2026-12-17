@@ -595,8 +595,8 @@ static void aux_button(bool pressed, bool edge)
         swallow = true;
         muse_state_set_caption("RESETTING MUSE...");
         wg1200_buzzer_beep(120);
-        muse_settings_set_hatch_token("", false);
-        muse_settings_set_hatch_vm("");
+        muse_settings_set_device_token("", false);
+        muse_settings_set_vm_id("");
         muse_link_reset_setup();   /* wipes pairing and Wi-Fi, then restarts */
         return;
     }

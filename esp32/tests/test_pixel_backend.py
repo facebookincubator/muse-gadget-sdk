@@ -78,9 +78,9 @@ typedef enum {CONFIG_KEY_LOOKUP_ERROR=-1,CONFIG_KEY_NOT_FOUND=0,CONFIG_KEY_FOUND
 config_key_lookup_t config_key_lookup(const char *key);
 bool config_get_str(const char *key,char *out,size_t cap);
 bool config_set_str(const char *key,const char *value);
-void muse_settings_hatch_host(char *out);
-void muse_settings_hatch_vm(char *out);
-void muse_settings_hatch_token(char *out);
+void muse_settings_server_host(char *out);
+void muse_settings_vm_id(char *out);
+void muse_settings_device_token(char *out);
 void muse_settings_set_wifi_on(bool on);
 muse_mode_t muse_state_mode(float *t);
 bool muse_voice_in_call(void);
@@ -269,10 +269,10 @@ bool config_set_str(const char *key,const char *value) {
     if(!strcmp(key,"pix_test_off")) {atomic_store(&test_offline,value[0]=='1');atomic_fetch_add(&test_flag_writes,1);return true;}
     assert(!strcmp(key,"pixel_style"));atomic_fetch_add(&config_writes,1);atomic_store(&style,value[0]=='1');return true;
 }
-void muse_settings_hatch_host(char *out) {strcpy(out,"synthetic-host");}
+void muse_settings_server_host(char *out) {strcpy(out,"synthetic-host");}
 static char hand_set_vm[32];   /* the Muse VM set by hand (Settings or the console) */
-void muse_settings_hatch_vm(char *out) {strcpy(out,hand_set_vm);}
-void muse_settings_hatch_token(char *out) {out[0]=0;}
+void muse_settings_vm_id(char *out) {strcpy(out,hand_set_vm);}
+void muse_settings_device_token(char *out) {out[0]=0;}
 void muse_settings_set_wifi_on(bool on) {assert(!guard_depth);atomic_store(&wifi_on,on);atomic_fetch_add(&wifi_sets,1);}
 muse_mode_t muse_state_mode(float *t) {(void)t;return MUSE_MODE_IDLE;}
 static atomic_bool in_call;

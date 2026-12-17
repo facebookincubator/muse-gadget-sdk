@@ -91,7 +91,7 @@ static void on_setting(muse_setting_t what)
     case MUSE_SETTING_BLE:
         muse_ble_apply();
         break;
-    case MUSE_SETTING_HATCH:
+    case MUSE_SETTING_SERVER:
 #if CONFIG_MUSE_AVATAR_SYNC
         muse_avatar_pairing_changed();
 #elif CONFIG_MUSE_PIXEL_AVATAR

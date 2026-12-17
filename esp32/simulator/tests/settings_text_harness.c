@@ -76,14 +76,14 @@ bool network_proxy_valid(const network_proxy_config_t *p) { (void)p; abort(); }
 void network_proxy_wipe(void *data, unsigned len) { memset(data, 0, len); }
 bool muse_settings_ble_on(void) { SWEEP_ONLY(); return true; }
 int muse_settings_brightness(void) { return 60; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "muse.example.com", MUSE_HOST_MAX + 1); }
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "vm-1234", MUSE_VM_MAX + 1); }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "muse.example.com", MUSE_HOST_MAX + 1); }
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "vm-1234", MUSE_VM_MAX + 1); }
 int muse_settings_mic_gain(void) { return 30; }
 void muse_settings_set_ble_on(bool v) { (void)v; abort(); }
 void muse_settings_set_brightness(int v) { (void)v; abort(); }
-bool muse_settings_set_hatch_host(const char *s) { (void)s; abort(); }
-esp_err_t muse_settings_set_hatch_token(const char *s, bool v) { (void)s; (void)v; abort(); }
-void muse_settings_set_hatch_vm(const char *s) { (void)s; abort(); }
+bool muse_settings_set_server_host(const char *s) { (void)s; abort(); }
+esp_err_t muse_settings_set_device_token(const char *s, bool v) { (void)s; (void)v; abort(); }
+void muse_settings_set_vm_id(const char *s) { (void)s; abort(); }
 void muse_settings_set_mic_gain(int v) { (void)v; abort(); }
 void muse_settings_set_sleep_s(int v) { (void)v; abort(); }
 void muse_settings_set_speaker_on(bool v) { (void)v; abort(); }
@@ -104,7 +104,7 @@ const char *muse_link_sdk_token(void) { return NULL; }
 bool muse_link_sdk_token_changed(void) { return false; }
 muse_link_state_t muse_link_state(void) { return MUSE_LINK_UNPAIRED; }
 const char *muse_link_state_name(muse_link_state_t state) { (void)state; return "Unpaired"; }
-size_t muse_settings_hatch_token_len(void) { return 0; }
+size_t muse_settings_device_token_len(void) { return 0; }
 muse_power_t muse_state_power(void) { return (muse_power_t){.battery_pct=-1}; }
 void muse_battery_read(muse_battery_t *out) { *out = (muse_battery_t){0}; }
 bool muse_battery_drain(const muse_battery_t *b, int *rate, int *hours) { (void)b; (void)rate; (void)hours; return false; }

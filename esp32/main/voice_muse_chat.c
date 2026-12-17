@@ -78,23 +78,23 @@ bool muse_wifi_connected(void) {
 }
 
 // Empty: the session falls back to its default host.
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) {
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) {
     portENTER_CRITICAL(&s_lock);
     strlcpy(out, s_host, MUSE_HOST_MAX + 1);
     portEXIT_CRITICAL(&s_lock);
 }
 
 // No VM of its own: Link's preferred one.
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) {
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) {
     out[0] = '\0';
 }
 
 // No token of its own: Link's account.
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) {
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]) {
     out[0] = '\0';
 }
 
-size_t muse_settings_hatch_token_len(void) {
+size_t muse_settings_device_token_len(void) {
     return 0;
 }
 
