@@ -187,12 +187,13 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertRegex(kconfig, r"config HOMEHUB_WAKE_SPEECH_RMS\n(?:.*\n)*?\s+default 512\n")
 
     def test_a_cancel_stops_a_note_still_going_up(self):
-        # Muse's session asks before each part of a note, and before its last, whether it may
-        # go on (a cancel, or its guard: a hands-free note's listening turned off), so nothing
-        # more goes even with parts queued behind a slow upload (test_muse_voice_note).
+        # Muse's session asks before each part of a note, after what each read brought in, and
+        # before its last, whether it may go on (a cancel, or its guard: a hands-free note's
+        # listening turned off), so nothing more goes even with parts queued behind a slow
+        # upload (test_muse_voice_note), and a part read as listening turned off is never sent.
         session = code(read("components", "muse", "muse_chat_session.cpp"))
         note = c_function(session, "static bool record_note(void)")
-        self.assertEqual(note.count("if (!note_goes_on()) {"), 2)
+        self.assertEqual(note.count("if (!note_goes_on()) {"), 3)
         self.assertLess(note.index("if (!note_goes_on()) {"), note.index("xStreamBufferReceive("))
         self.assertLess(note.rindex("if (!note_goes_on()) {"), note.index("send_note_part(true)"))
         # Both hands-free paths set the guard right after the note starts.
