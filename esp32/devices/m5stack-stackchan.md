@@ -55,8 +55,8 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - When the robot enters `MUSE_MODE_IDLE`, servos settle in center for ~1.4 seconds before **automatically releasing holding torque** (`scs_set_torque(false)`).
 - Released servos stop drawing holding current (servo power stays on).
 - Active torque instantly re-engages the moment the user initiates listening, thinking, or speaking.
-- On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and base LEDs turn off automatically. A reading with no percentage (the fuel gauge off, or its control not read) keeps the last percentage's verdict until a reading with one, or USB.
-- While the screen is asleep (or the robot is powering off), torque is released and the LEDs are off, and nothing is written to the servos or LEDs until it wakes.
+- On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and the LEDs turn off automatically. A reading with no percentage (the fuel gauge off, or its control not read) keeps the last percentage's verdict until a reading with one, or USB.
+- While the screen is asleep (or the robot is powering off), torque is released and the LEDs are off, and nothing is written to the servos or LEDs until it wakes (but a black that didn't go, written again until it goes).
 
 ### 3. RGB LEDs (12x WS2812C, two rows of 6)
 - **Power:** the LEDs run on the CoreS3's 5 V bus. At boot the board switches it on the way M5Stack's own firmware
@@ -84,6 +84,40 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 ### 4. Dual-Mode Input
 - Touch-to-talk: hold the on-screen mic.
 - Physical push-to-talk: press the lateral `PWR` button on the CoreS3.
+
+### 5. Muse control of the head and LEDs
+
+The gadget registers three commands with Muse (`CONFIG_MUSE_STACKCHAN_COMMANDS`, on by default; not beside the
+opt-in WebAssembly apps, which with them would pass link.register's 8 KB). The motion task plays them, so they keep
+the servos' window, the pitch stall protection and the power guards, and the head goes back to its own patterns
+afterwards.
+
+| Command | Parameters (default) | What it does |
+|---|---|---|
+| `stackchan.look` | `yaw` -80 to 80, `pitch` -15 to 55, `hold_s` 0-60 (5), `move_ms` 200-3000 (700) | Eases the head to the pose, holds it, then blends back over 0.6 s |
+| `stackchan.gesture` | `name` nod, shake or look_around; `count` 1-5 (2, look_around 1) | Nod about 12 degrees down, shake about 20 degrees each way, look around about 45 degrees each way |
+| `stackchan.lights` | `r`, `g`, `b` 0-255; `hold_s` 0-600 (10, 0 ends it) | The 12 LEDs in one colour, at most 168 of 255, then the status colours again |
+
+Numbers are whole. Degrees are from the resting pose: negative yaw turns to Stack-Chan's own left, positive pitch
+looks up. A goal past the ranges above (yaw -180 to 180 and pitch -90 to 90 are taken) is clamped to them and the
+reply says so (`clamped`); limits a pitch stall has set since can stop the head short of that. Moves queue, four
+waiting behind the running one (a fifth answers `busy`); a move's reply gives `starts_in_ms` and `duration_ms` at once,
+estimates that don't wait for the head. A look's hold lasts through the gestures queued after it, and a look queued
+after it waits it out. A gesture plays around the pose it starts from, with room for its swing inside the window, and
+ends there. With torque off a move starts from where the servos say the head is (a servo that hasn't answered
+after five tries: from its last goal). A dim colour shows at least the LEDs' dimmest step. `stackchan.look` takes
+`{}` for every default; without params it's refused.
+
+A refused command answers `ok: false` with the reason as its error (for example "busy: four moves are waiting
+already" or "Stack-Chan is listening"). A dark screen wakes for a move or a colour (not for a colour's `hold_s` 0),
+and what was planned before it went dark ends first. The screen going dark (on battery the screen's own timeout,
+5 minutes unless set otherwise, so a hold longer than that ends with it), a power-off (from its goodbye on), a low
+battery (20 % or less, or 3.5 V or less, on battery) or a missing base ends or refuses them. Colours are refused
+when the body's 5 V didn't come on at boot (see the LEDs, above), and both commands when the body's power couldn't
+be confirmed. While it listens the head holds still where it is, from the talk press itself (the mic capturing,
+before the screen shows listening) to its end, and on builds with calls while a call's microphone is open: head
+commands are refused, a move under way or queued ends, and the head's own patterns wait too; the lights still
+work.
 
 ---
 

@@ -4026,6 +4026,39 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   `tests/test_stackchan_body_power.py` runs it
   against fake chips and a fake of the driver, with write and read faults
   injected and lost writes taking their timeouts.
+- **Stack-Chan's Muse moves and light** (`CONFIG_MUSE_STACKCHAN_COMMANDS`,
+  not beside the apps; `boards/stackchan_commands.h`,
+  `boards/stackchan_moves.c`): `stackchan.look`, `stackchan.gesture` and
+  `stackchan.lights` queue plans under a spinlock and answer at once (a move
+  with `starts_in_ms` and `duration_ms`, estimates); the reply is built
+  before the plan is queued. The motion task stays the servos' and LEDs'
+  only writer and follows the plans: a goal every loop, inside the fixed
+  window and the runtime pitch limits, each pitch goal through the stall
+  check (its read first, then the goals, unless the screen went dark,
+  listening began or a power-off was asked during it); torque taken for a
+  plan (with torque off, from the pose both servos report), and afterwards
+  the mode's own (idle's settle lets it go). The battery's verdict is
+  published, and a low one cancels the plans, under the same lock the calls
+  queue under. A dark screen wakes for a command (it wakes it before it
+  queues, ending what was planned before it went dark, and going dark
+  cancels only while the screen is still dark under the lock); going dark, a
+  power-off (cancelled in its park, before the acknowledgement) and a low
+  battery end the plans, and listening ends and refuses head moves from the
+  talk press on (`muse_mic_ring_on()`, before the mode turns to listening;
+  decided under the plans' lock with the state as it is then, as the
+  commands are, so a talk that ended meanwhile leaves the next turn's move;
+  the head and the patterns hold their last goals meanwhile; the light still
+  works). A command that wakes the screen ends the plans from before it went
+  dark before it wakes it; every cancel moves a generation, and a frame
+  computed before one (a stall read out, say) is dropped, its pose tries
+  started again. Idle's LED dark keeps its own count, which Muse's moves
+  don't hold up. Muse's
+  colour, at most 168 of 255, holds the patterns' LED writes off until it
+  ends; LEDs still showing it, or a black that didn't go, go dark however it
+  ends, written again until the write goes. The lights answer that the LEDs
+  have no power when the body's 5 V isn't on (`body_power_on()` above), and
+  both commands give the power fault when the body's power couldn't be
+  confirmed at boot.
 
 ## Tests
 

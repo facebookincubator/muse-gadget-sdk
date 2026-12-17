@@ -2065,7 +2065,7 @@ extern "C" const char muse_device_guide_md[];
     return param;
 }
 
-#if CONFIG_MUSE_BOARD_WXM_WG1200
+#if CONFIG_MUSE_BOARD_WXM_WG1200 || CONFIG_MUSE_STACKCHAN_COMMANDS
 static cJSON *int_param(const char *description) {
     cJSON *param = cJSON_CreateObject();
     cJSON_AddStringToObject(param, "type", "integer");
@@ -2557,6 +2557,38 @@ static char *build_register_json(void) {
                 nullptr, nullptr);
     cJSON_AddNumberToObject(
         cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+#endif
+
+#if CONFIG_MUSE_STACKCHAN_COMMANDS
+    // Stack-Chan's head and its LEDs (main/app.c, stackchan_command).
+    // Terse: link.register has 8 KB in all.
+    cJSON *look_optional = cJSON_CreateObject();
+    cJSON_AddItemToObject(look_optional, "yaw", int_param("Degrees: -80 its left, 80 its right, 0 ahead."));
+    cJSON_AddItemToObject(look_optional, "pitch", int_param("Degrees: -15 down, 55 up, 0 level."));
+    cJSON_AddItemToObject(look_optional, "hold_s", int_param("Seconds it stays, 0-60 (default 5)."));
+    cJSON_AddItemToObject(look_optional, "move_ms", int_param("Travel time, 200-3000 (default 700)."));
+    add_command(commands, "stackchan.look",
+                "Turn Stack-Chan's head to look somewhere and hold it, then it follows the "
+                "conversation again. Waits for earlier moves and looks' holds. Not while it listens.",
+                nullptr, look_optional);
+    cJSON *gesture_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(gesture_required, "name", string_param("nod, shake or look_around."));
+    cJSON *gesture_optional = cJSON_CreateObject();
+    cJSON_AddItemToObject(gesture_optional, "count", int_param("Repeats, 1-5 (default 2; look_around 1)."));
+    add_command(commands, "stackchan.gesture",
+                "Stack-Chan's head gestures: nod (yes), shake (no) or look_around. Plays after "
+                "earlier moves, inside a look's hold. Not while it listens.",
+                gesture_required, gesture_optional);
+    cJSON *light_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(light_required, "r", int_param("0-255."));
+    cJSON_AddItemToObject(light_required, "g", int_param("0-255."));
+    cJSON_AddItemToObject(light_required, "b", int_param("0-255."));
+    cJSON *light_optional = cJSON_CreateObject();
+    cJSON_AddItemToObject(light_optional, "hold_s", int_param("Seconds, 0-600 (default 10); 0 ends it now."));
+    add_command(commands, "stackchan.lights",
+                "Light Stack-Chan's LEDs (two strips on its head) in one colour, then they go "
+                "back to its own status colours.",
+                light_required, light_optional);
 #endif
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS
