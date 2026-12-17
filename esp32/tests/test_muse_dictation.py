@@ -110,6 +110,7 @@ static std::atomic<bool (*)(void)> s_turn_guard{nullptr};   /* a note's guard (n
 /* The gates' state (muse_passcode.h, muse_link.h). */
 static bool s_locked_now;
 static bool muse_passcode_locked(void) { return s_locked_now; }
+static bool muse_passcode_locked_at_press(void) { return s_locked_now; }
 typedef enum { MUSE_LINK_ONLINE, MUSE_LINK_CONFIRM } muse_link_state_t;
 static muse_link_state_t s_link_state;
 static muse_link_state_t muse_link_state(void) { return s_link_state; }
@@ -577,6 +578,17 @@ int main(int argc, char **argv) {
         s_turn_guard = nullptr;
         return 0;
     }
+    case 24: {   /* the lock engaging wipes the transcript, even with no read while locked: unlocking brings
+                  * nothing back, and a line still on its way publishes nothing */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"my secret\"}");
+        transcript_is("my secret", false);
+        muse_dictation_locked();   /* as muse_passcode_platform_locked(true) calls it */
+        transcript_is("", false);   /* read after the unlock: nothing came back */
+        line("{\"type\":\"partial\",\"text\":\"my secret again\"}");   /* on its way when the lock engaged */
+        transcript_is("", false);
+        return 0;
+    }
     default: return 2;
     }
 }
@@ -669,6 +681,9 @@ int main(int argc, char **argv) {
 
     def test_a_note_part_read_as_listening_turned_off_never_leaves(self):
         self.run_case(23)
+
+    def test_the_lock_engaging_wipes_the_transcript_without_a_read(self):
+        self.run_case(24)
 
 
 if __name__ == '__main__':

@@ -119,10 +119,15 @@ bool muse_dictate_begin(void);
  * character boundary. Returns a sequence number that changes with each new
  * transcript, and when a dictation starts (it starts empty) or a settings
  * change clears it (0: never written); *final: this is the final one. A
- * cancelled dictation's transcript stays as it was. Locking destroys it: a
- * read on a locked gadget gets nothing, wipes what was kept, and unlocking
- * brings none of it back. Any thread. */
+ * cancelled dictation's transcript stays as it was. Locking destroys it: the
+ * lock wipes it where it engages (muse_dictation_locked), a read on a locked
+ * gadget gets nothing and wipes what was kept, and unlocking brings none of
+ * it back. Any thread. */
 uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
+/* The gadget locked: clears the kept transcript and ends its ownership, so a
+ * line still on its way publishes nothing. The passcode lock calls it where
+ * it engages (muse_passcode_platform_locked); any task. */
+void muse_dictation_locked(void);
 
 /*
  * Photo with voice notes (CONFIG_MUSE_PHOTO_NOTES): sends a photo with a

@@ -479,6 +479,22 @@ static void dict_forget(void)
     s_dict_final = false;
     s_dict_n++;
 }
+
+/* The gadget locked: what was dictated is gone, not hidden. The transcript goes and its
+ * ownership ends, so a line still on its way publishes nothing; a dictation after the unlock
+ * starts empty as always. The lock calls it where it engages (muse_passcode_platform_locked);
+ * safe from any task. */
+extern "C" void muse_dictation_locked(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (!s_dict_owner && !s_dict_text[0] && !s_dict_final) {
+        return;
+    }
+    s_dict_owner = 0;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+}
 #endif
 
 static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_hatch_incoming() */
@@ -1495,7 +1511,6 @@ static void turn_finish(void)
         cJSON_Delete(s_turn.held[i]);
     }
     s_turn.nheld = 0;
-    s_turn_guard = nullptr;   /* the note's guard (muse_hatch_turn_guard) dies with its turn */
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
@@ -4773,11 +4788,12 @@ extern "C" void muse_hatch_turn_begin(void)
 extern "C" bool muse_dictate_begin(void)
 {
     /* The gates every way of talking to Muse has (a talk press: muse_input.c; hands-free and
-     * calls: muse_voice.c): never on a locked gadget, and never while the pairing confirmation
+     * calls: muse_voice.c): never on a locked gadget — asked as a press asks it, the dark
+     * screen's five-minute deadline applied first — and never while the pairing confirmation
      * waits for a press, which must not double as a dictation's start. The mic itself is the
      * caller's (muse_hatch_turn_audio): a board with a mute switch keeps a muted mic's audio
      * out (AGENTS.md, "Dictation into a text field"). */
-    if (muse_passcode_locked() || muse_link_state() == MUSE_LINK_CONFIRM) {
+    if (muse_passcode_locked_at_press() || muse_link_state() == MUSE_LINK_CONFIRM) {
         return false;
     }
     s_turn_guard = nullptr;   /* each note's own (muse_hatch_turn_guard): never a dictation's to obey */
