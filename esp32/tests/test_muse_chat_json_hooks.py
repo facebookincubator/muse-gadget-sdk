@@ -35,11 +35,11 @@ HARNESS = r'''
 #include <cstdlib>
 #include <cstring>
 #include "cJSON.h"
-static int s_sdk_allocs, s_host_allocs;
+static int s_sdk_allocs, s_host_allocs, s_sdk_frees, s_host_frees;
 static void *json_alloc(size_t n) { s_sdk_allocs++; return malloc(n); }
-static void heap_caps_free(void *p) { free(p); }
+static void heap_caps_free(void *p) { s_sdk_frees++; free(p); }
 static void *host_alloc(size_t n) { s_host_allocs++; return malloc(n); }
-static void host_free(void *p) { free(p); }
+static void host_free(void *p) { s_host_frees++; free(p); }
 @HOOKS@
 int main(int argc, char **argv)
 {
@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     if (keep) muse_chat_keep_json_hooks();
     json_hooks_install();     /* what muse_chat_start does */
     cJSON_Delete(cJSON_CreateString("x"));
-    printf("sdk %d host %d\n", s_sdk_allocs, s_host_allocs);
+    printf("sdk %d %d host %d %d\n", s_sdk_allocs, s_sdk_frees, s_host_allocs, s_host_frees);
     return 0;
 }
 '''
@@ -86,18 +86,20 @@ class ChatJsonHooks(unittest.TestCase):
     def counts(self, *args):
         result = subprocess.run([str(self.binary), *args], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        _, sdk, _, host = result.stdout.split()
-        return int(sdk), int(host)
+        _, sdk_allocs, sdk_frees, _, host_allocs, host_frees = result.stdout.split()
+        return (int(sdk_allocs), int(sdk_frees)), (int(host_allocs), int(host_frees))
 
     def test_default_installs_its_own_allocator(self):
         sdk, host = self.counts()
-        self.assertGreater(sdk, 0)
-        self.assertEqual(host, 0)
+        self.assertGreater(sdk[0], 0)
+        self.assertEqual(sdk[0], sdk[1])   # each block it allocated, it frees
+        self.assertEqual(host, (0, 0))
 
     def test_a_host_that_keeps_its_hooks_keeps_them(self):
         sdk, host = self.counts('keep')
-        self.assertEqual(sdk, 0)
-        self.assertGreater(host, 0)
+        self.assertEqual(sdk, (0, 0))
+        self.assertGreater(host[0], 0)
+        self.assertEqual(host[0], host[1])   # the host's free (one that wipes, say) gets every block
 
     def test_muse_chat_start_installs_the_hooks_only_through_that_code(self):
         # The start goes through json_hooks_install(), and nothing else in the session sets cJSON's hooks.

@@ -126,6 +126,7 @@ int main(int argc, char **argv)
     }
     uint8_t *pcm = malloc(cap);
     for (size_t got; (got = fread(pcm + len, 1, cap - len, stdin)) > 0;) len += got;
+    muse_chat_keep_json_hooks();   /* a host that keeps its own cJSON hooks: either backend has the call */
     muse_chat_start();
     muse_chat_turn_begin();
     CHECK(s_turn.phase == T_TALKING);
