@@ -77,6 +77,7 @@ class ChatSession(unittest.TestCase):
 #include "muse_text.h"
 #endif
 #include "muse_tts.h"
+static void tts_cancel(void);   /* defined with the muse_tts.h hook below; a retraction calls it */
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -1651,6 +1652,33 @@ static void unready_row_with_empty_transcript_keeps_a_question() {
     s_turn.texts = nullptr;
 }
 /* An emptied message given text again after its caption was paced is paced again for that text. */
+/* A row emptying the message a provider is speaking stops its fetch: what it buffered goes,
+ * what played plays out, and a row restoring text later speaks afresh, never the old audio. */
+static void retracted_reply_stops_the_provider() {
+    static const uint8_t mp3[300] = {0xff, 0xfb};
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(mp3, sizeof(mp3), MUSE_TTS_RUNNING, true);
+    voice_reply({"Draft answer"});
+    start_tts();
+    assert(tts_starts == 1 && s_turn.spoken && !s_turn.silent && s_turn.tts_msg == 0);
+    tts_pump();
+    assert(s_turn.mp3_len == sizeof(mp3));
+    s_turn.pcm_out += 480;   /* some of it already reached the speaker */
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(tts_cancels == 1 && !s_turn.spoken && s_turn.tts_msg == -1);
+    assert(!s_turn.mp3_len && s_turn.msgs[0].tts == TTS_FINISHED);
+    assert(s_turn.msgs[0].pcm_end == s_turn.pcm_out);   /* what played plays out, no further */
+    assert(s_turn.msgs[0].pcm_frames == 480);
+    /* Restored with different text: spoken afresh, never the old audio. */
+    tts_st = MUSE_TTS_RUNNING;
+    row("message.assistant", "long", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].tts == TTS_QUEUED);
+    s_turn.tts_msg = -1;
+    start_tts();
+    assert(tts_starts == 2 && !strcmp(tts_text, "Final answer") && s_turn.spoken);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
 static void message_given_text_again_is_paced_again() {
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
@@ -2284,6 +2312,7 @@ int main(int argc, char **argv) {
     case 200: spoken_by_the_provider(); break;
     case 201: provider_declines_or_fails(); break;
     case 202: provider_must_be_whole(); break;
+    case 203: retracted_reply_stops_the_provider(); break;
     case 6: capped_voice(false); break;
     case 7: capped_voice(true); break;
     case 8: completed_voice(); break;
@@ -2585,6 +2614,9 @@ int main(int argc, char **argv) {
 
     def test_incomplete_or_missing_tts_provider_keeps_replies_text(self):
         self.run_case(202)
+
+    def test_a_retracted_reply_stops_the_providers_audio_and_restores_speak_afresh(self):
+        self.run_case(203)
 
     def test_busy_voice_without_messages_fails_at_cap(self):
         self.run_case(6)

@@ -2557,8 +2557,22 @@ static void empty_done_message(int i)
     m.emptied = true;
     if (m.tts == TTS_QUEUED) {
         m.tts = TTS_NONE;
-    } else if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
-        m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
+    } else if (m.tts == TTS_ACTIVE && s_turn.tts_msg == i) {
+        if (s_turn.silent) {
+            m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
+        } else if (s_turn.spoken) {
+            /* Retracted mid-speech: the provider's fetch stops and what it buffered goes;
+             * what already reached the speaker plays out, and the message ends there. A
+             * row restoring text later speaks afresh (start() is a new request), never
+             * the old audio. */
+            tts_cancel();
+            s_turn.mp3_len = 0;
+            s_turn.mp3_ended = false;
+            m.pcm_end = s_turn.pcm_out;
+            m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
+        }
     }
     if (s_turn.text) {
         muse_chat_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
@@ -3558,6 +3572,15 @@ static void decode(void)
         m.pcm_frames = s_turn.pcm_out - m.pcm_start + rest;
     }
     if (s_turn.mp3_ended && !s_turn.mp3_len) {
+        if (s_turn.spoken && s_turn.pcm_out == m.pcm_start && !m.emptied) {
+            /* The whole fetch decoded to no audio (metadata only, a truncated first
+             * frame): the message is shown in silence at reading pace, as when the
+             * provider declined, so its captions still show and the turn ends. */
+            ESP_LOGW(TAG, "speech made no audio; showing message %s without it", m.id);
+            s_turn.spoken = false;
+            pace_shown(m, s_turn.tts_msg);
+            return;
+        }
         m.pcm_end = s_turn.pcm_out;
         m.pcm_frames = s_turn.pcm_out - m.pcm_start;
         m.tts = TTS_FINISHED;
