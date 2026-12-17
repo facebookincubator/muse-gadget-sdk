@@ -2782,63 +2782,56 @@ static cJSON *reply_row(cJSON *rows, const char *id)
     return own_row ? own_row : ids ? nullptr : last;
 }
 
-/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
- * bounded buffer (release it with free()), "" for an entry with none; nullptr when it has no entry for the message. */
-static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *clipped)
+/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text, whole (a
+ * message keeps what it holds of it; release it with free()), "" for an entry with none; nullptr when it has no entry
+ * for the message, or no memory for its text (*entry says which). */
+static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *entry)
 {
-    *clipped = false;
+    *entry = false;
     if (cJSON_IsString(transcript)) return transcript->valuestring;
     cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
-    if (!row || !cJSON_IsArray(cJSON_GetObjectItem(row, "content"))) return nullptr;   /* no entry it can read */
-    const char *text;
+    cJSON *content = row ? cJSON_GetObjectItem(row, "content") : nullptr;
+    if (!cJSON_IsArray(content)) return nullptr;   /* no entry it can read */
+    *entry = true;
+    size_t need = 0;
     cJSON *block;
+    cJSON_ArrayForEach(block, content) {
+        if (reply_block(block)) need += strlen(cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"))) + 1;
+    }
+    if (!need) return "";
+    *owned = static_cast<char *>(psram_alloc(need));
+    if (!*owned) return nullptr;
     size_t used = 0;
-    cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
+    cJSON_ArrayForEach(block, content) {
         if (!reply_block(block)) continue;
-        text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
-        if (!*owned) {
-            *owned = static_cast<char *>(psram_alloc(TEXT_MAX));
-            if (!*owned) return nullptr;
-            (*owned)[0] = '\0';
-        }
-        size_t room = TEXT_MAX - 1 - used;
-        if (used && room) {
-            (*owned)[used++] = '\n';
-            room--;
-        }
-        size_t n = whole_chars(text, strnlen(text, room));
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
+        if (used) (*owned)[used++] = '\n';
+        size_t n = strlen(text);
         memcpy(*owned + used, text, n);
         used += n;
-        (*owned)[used] = '\0';
-        if (n < strlen(text)) {
-            *clipped = true;   /* more than TEXT_MAX holds */
-            return *owned;
-        }
     }
-    return *owned ? *owned : "";
+    (*owned)[used] = '\0';
+    return *owned;
 }
 
 /* A finished message's text, or nullptr when the row doesn't say. An empty
  * display_text or transcript is its public view emptied on purpose (Muse reads
  * unmarked commentary back with an empty display_text; a retraction, a reduced
  * answer): "", never other text in its place. Without display_text, the
- * transcript (canonical rows can carry their text only there), then content.
+ * transcript (canonical rows can carry their text only there), whole however
+ * long, never content in its place (content can carry what the row keeps
+ * out); content only when the transcript has no row for it.
  * Release *owned with free(). */
 static const char *reply_text(cJSON *payload, const char *id, char **owned)
 {
     *owned = nullptr;
     cJSON *display = cJSON_GetObjectItem(payload, "display_text");
     if (cJSON_IsString(display)) return display->valuestring;
-    bool clipped;
-    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &clipped);
+    bool entry;
+    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &entry);
+    if (text || entry) return text;   /* its entry's text, whole; with no memory for it, the row doesn't say */
     const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (clipped && content && strlen(content) > strlen(text)) {
-        free(*owned);   /* the transcript's copy is cut short: the whole text in its place */
-        *owned = nullptr;
-        return content;
-    }
-    if (text) return text;
     return content && content[0] ? content : nullptr;
 }
 
