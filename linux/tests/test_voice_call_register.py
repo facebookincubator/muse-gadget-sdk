@@ -997,6 +997,42 @@ def test_a_removal_while_a_command_s_pairing_is_read_still_stops_the_command(pai
         service.stop()
 
 
+def test_a_removal_during_a_vm_lookup_refreshes_no_token(paired, monkeypatch):
+    # The service's VM lookup is still out when a call reports the removal (the pairing stays on disk), and it comes
+    # back 401: no token refresh goes for the removed pairing, and the service carries on.
+    looking, removed = threading.Event(), threading.Event()
+    refreshed = []
+
+    def fetch(*args):
+        looking.set()
+        assert removed.wait(5)
+        return [], 401
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", fetch)
+    monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: refreshed.append(args) or (None, 401))
+    monkeypatch.setattr(config, "forget_owner", read_only)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(seconds):
+            service.stop()
+            await asyncio.sleep(0)
+
+        service._sleep = sleep
+        task = asyncio.ensure_future(service.run())
+        await asyncio.to_thread(looking.wait, 5)
+        service._revoke(config.pairing_owner(config.load_json(config.PAIRING_FILE)))
+        removed.set()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    assert refreshed == []
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

@@ -240,7 +240,7 @@ class Service:
             vms, status = await asyncio.to_thread(
                 muse_api.fetch_vms_with_status, pairing["access_token"], api,
             )
-            if not config.pairing_is(config.pairing_owner(pairing)):
+            if self._removed(config.pairing_owner(pairing)) or not config.pairing_is(config.pairing_owner(pairing)):
                 continue   # removed or replaced during the lookup: read the one there is now, whatever it answered
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
@@ -535,6 +535,8 @@ class Service:
         not be used yet; the pairing file is removed when the pairing itself
         has been revoked.
         """
+        if self._removed(config.pairing_owner(pairing)):
+            return None   # the Muse removed the device: its token is never refreshed
         if not force and pairing.get("access_token_saved_at", 0) > time.time() - TOKEN_REFRESH_AGE_S:
             return pairing
         if not force and time.monotonic() - self._last_refresh_attempt < TOKEN_RETRY_S:
@@ -564,7 +566,11 @@ class Service:
             log.info("device token rotated")
             return rotated
         if status == 401:
-            forget_owner_of(pairing)
+            self._revoke(config.pairing_owner(pairing))   # nothing more acts for it here, whatever the disk keeps
+            try:
+                forget_owner_of(pairing)
+            except OSError as exc:
+                log.warning("could not remove the pairing (%s)", type(exc).__name__)
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.
