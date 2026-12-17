@@ -14,7 +14,6 @@
 
 import asyncio
 import base64
-import json
 
 import pytest
 
@@ -37,7 +36,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
                 yield b"\x01\0" * 960
                 await asyncio.Future()
 
-            call = VoiceCall(session, device_id="gadget-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic", collect_mic_stats=True)
             task = asyncio.create_task(call.run(source(), Output(), realtime_input=True))
             media, start = await admit(vm)
             original = call._event
@@ -80,6 +79,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
                 else:
                     with pytest.raises(asyncio.CancelledError):
                         await task
+                assert call.mic_stats.sent_samples == 0
                 return
             # A following request decrypts first: the old PCM never reached the wire.
             barrier = asyncio.create_task(session.request("GET", "/synthetic-barrier"))
@@ -87,6 +87,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
             assert frame.kind == "request" and frame.value.path == "/synthetic-barrier"
             await response(vm, frame.stream_id, b"{}", end=True)
             assert (await barrier)["ok"] and not session._closed
+            assert call.mic_stats.sent_samples == 0
             if gate == "hold":
                 await chunk(vm, media, line({"type": "hatch.voice.switch_input_hold", "held": False}))
                 await wait_until(lambda: not call.held)

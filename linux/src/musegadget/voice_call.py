@@ -136,6 +136,31 @@ class _InputGated(Exception):
     """A queued input frame lost admission before encryption."""
 
 
+@dataclass
+class MicStats:
+    """Source audio sent on one call, excluding generated silence after EOF.
+
+    A frame below the RMS threshold can pass during the speech tail. Muted
+    samples count only frames the threshold replaced, even if already silent.
+    """
+
+    sent_samples: int = 0
+    muted_samples: int = 0
+    below_threshold_frames: int = 0
+
+    @property
+    def sent_seconds(self) -> float:
+        return self.sent_samples / SAMPLE_RATE
+
+    @property
+    def muted_seconds(self) -> float:
+        return self.muted_samples / SAMPLE_RATE
+
+    @property
+    def muted_fraction(self) -> float:
+        return self.muted_samples / self.sent_samples if self.sent_samples else 0.0
+
+
 @dataclass(frozen=True)
 class ResponseStarted:
     """Muse opened a response (``response.created``)."""
@@ -240,7 +265,7 @@ class VoiceCall:
                  speech_timeout: float | None = None,
                  speech_after_bytes: int = 0,
                  on_event: Optional[Callable[[VoiceEvent], None]] = None,
-                 screen: bool = False) -> None:
+                 screen: bool = False, collect_mic_stats: bool = False) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
         self.session, self.device_id = session, device_id
@@ -248,6 +273,7 @@ class VoiceCall:
         self.screen = screen
         self.session_id: str | None = None  # learned from this fresh call's readiness
         self.half_duplex, self.mic_threshold = half_duplex, mic_threshold
+        self.mic_stats = MicStats() if collect_mic_stats else None
         self.idle_timeout = positive_seconds(idle_timeout)
         self.overall_timeout = positive_seconds(overall_timeout)
         self.ready_timeout = positive_seconds(ready_timeout)
@@ -966,8 +992,8 @@ class VoiceCall:
             rms = pcm_rms(pcm)
             if rms >= max(300, self.mic_threshold):
                 self._activity = last_speech = now
-            muted = eof or (self.mic_threshold and rms < self.mic_threshold
-                            and now - last_speech > 0.4)
+            below_threshold = rms < self.mic_threshold
+            muted = eof or (below_threshold and now - last_speech > 0.4)
             if muted:
                 # Provider VAD owns turn boundaries. A manual commit can assign
                 # the final transcript to a different item than speech_started.
@@ -991,6 +1017,13 @@ class VoiceCall:
                                              "send_timestamp_ms": int(time.time() * 1000)})
             except _InputGated:
                 continue  # Never replay a frame invalidated while it waited for the wire.
+            if self.mic_stats is not None and not eof:
+                samples = len(pcm) // 2
+                self.mic_stats.sent_samples += samples
+                if below_threshold:
+                    self.mic_stats.below_threshold_frames += 1
+                if muted:
+                    self.mic_stats.muted_samples += samples
             if self._quiet_left is not None and (eof or position >= self._speech_after_bytes):
                 self._quiet_left = None if not muted and rms >= 300 else self._quiet_left - len(pcm)
             duration = len(pcm) / (SAMPLE_RATE * 2)
