@@ -74,6 +74,7 @@ FUNCTIONS = (
     "static bool setups_own_credentials(",
     "static void handle_device_token_revoked_unlocked(",
     "static void note_device_token_refused_unlocked(",
+    "static void note_device_token_refresh_unanswered_unlocked(",
     "static void defer_unpair_after_revocation(",
     "static bool mint_and_store_device_tokens_unlocked(",
     "static bool accept_pairing_credentials(",
