@@ -500,13 +500,8 @@ class MuseTurn:
             parent = None
         parent_key = self._reply_key(parent)
         if parent and parent not in self._user_ids and parent_key is None:
-            # Another request's: never the answer. One taken only provisionally (it named no request then) goes, and
-            # so do its later events; one proven to answer this request stays.
-            if reply is None or not reply.bound:
+            if reply is None:
                 self._ignore(identity)
-            if reply is not None and not reply.bound:
-                del self._replies[key]
-                self._reply_keys.pop(identity, None)
             return []
         if reply is None:
             if identity in self._ignored_messages or (
