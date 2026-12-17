@@ -68,6 +68,7 @@ void muse_ble_forget_all(void) { abort(); }
 void muse_hatch_test(void) { abort(); }
 void muse_input_request_power_off(void) { abort(); }
 void muse_input_request_restart(void) { abort(); }
+bool muse_input_charged_hold(void) { return false; }
 void muse_link_reset_setup(void) { abort(); }
 bool muse_link_sdk_token_set(const char *s) { (void)s; abort(); }
 int muse_link_wifi_proxy_get(const char *s, network_proxy_config_t *p) { (void)s; (void)p; abort(); }
@@ -130,6 +131,7 @@ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen)
 }
 bool muse_wifi_scanning(void) { SWEEP_ONLY(); return false; }
 void muse_state_set_asleep(bool v) { (void)v; abort(); }
+bool muse_state_sleep_unless_usb(void) { abort(); }
 void muse_ui_preview_brightness(int v) { if (!sliding && v >= 0) abort(); previewed = v; }   /* < 0: ends one */
 void muse_ui_show_face(void) { abort(); }
 bool muse_ui_text_size_applies(void) { return true; }

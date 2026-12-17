@@ -128,8 +128,9 @@ void muse_input_update_wake(bool locked);
 void muse_input_keep_lit(const char *why);
 /* Display > Sleep when charged at Never holding a lit screen now: on
  * USB with the battery charged, by the board's own measure
- * (muse_board_t.charged, muse_charged.h). The passcode's "screen stays on"
- * follows it. Any task. */
+ * (muse_board_t.charged, muse_charged.h); on a board with
+ * screen_on_external_power, on USB whatever the charge, and a dark screen
+ * lights. The passcode's "screen stays on" follows it. Any task. */
 bool muse_input_charged_hold(void);
 
 /* A user's touch on the panel (its touch-down; a bench press or injected
@@ -179,6 +180,12 @@ void muse_input_inject(unsigned events);
 
 /* Plays the goodbye animation and powers off (from the input task). */
 void muse_input_request_power_off(void);
+/* The same for a confirmed low battery (muse_battery.c): through the board's
+ * power_off_low_battery where it has one, which goes on only while the
+ * battery is still low (muse_battery_recheck). caption: the token of the
+ * shutdown warning (muse_ui_notify_low_battery), cleared if it's called off
+ * while still on show; 0: none. */
+void muse_input_request_low_battery_off(uint32_t caption);
 
 /* Ends any live call, says so on screen and restarts the chip (from the input task). */
 void muse_input_request_restart(void);

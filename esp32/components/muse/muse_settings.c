@@ -64,7 +64,11 @@ static struct {
     .speaker_on = true,
     .mic_gain = MUSE_MIC_GAIN_TUNED,
     .brightness = 100,
+#if CONFIG_MUSE_BOARD_M5STACK_STACKCHAN
+    .sleep_s = 300,   /* 5 min on battery; USB keeps its screen on (muse_board_t.screen_on_external_power) */
+#else
     .sleep_s = 120,   /* desk and dev boards: 2 min */
+#endif
     .sleep_charged = true,
     .talk = MUSE_TALK_BUTTON,   /* "Button only" by default; boards without the choice ignore it */
     .haptics = true,
