@@ -558,6 +558,23 @@ static void *json_alloc(size_t n)
     return psram_alloc(n);
 }
 
+/* cJSON's allocator: the PSRAM one above, unless the host keeps its own (muse_chat_keep_json_hooks, muse_chat.h). */
+static bool s_keep_json_hooks;
+
+extern "C" void muse_chat_keep_json_hooks(void)
+{
+    s_keep_json_hooks = true;
+}
+
+static void json_hooks_install(void)
+{
+    if (s_keep_json_hooks) {
+        return;
+    }
+    cJSON_Hooks hooks = { json_alloc, heap_caps_free };
+    cJSON_InitHooks(&hooks);
+}
+
 /* ---- Events to the voice task ---- */
 
 static void emit(muse_chat_ev_t type, const char *text)
@@ -4691,8 +4708,7 @@ extern "C" void muse_chat_start(void)
     if (s_cmds) {
         return;
     }
-    cJSON_Hooks hooks = { json_alloc, heap_caps_free };
-    cJSON_InitHooks(&hooks);
+    json_hooks_install();
     /* Keep the command/event queues out of internal DRAM, which Wi-Fi, BLE and
      * mbedTLS can exhaust: when the allocation failed here chat_task never
      * started and every turn was silently dropped. Fall back to internal RAM

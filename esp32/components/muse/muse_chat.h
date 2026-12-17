@@ -61,8 +61,12 @@ typedef struct {
     char vm_id[64];     /* the VM it last connected to; empty before that */
 } muse_chat_status_t;
 
-/* Starts the connection task; it connects once Wi-Fi is up. */
+/* Starts the connection task; it connects once Wi-Fi is up. The voice session installs cJSON's hooks (its PSRAM
+ * allocator) unless the host called muse_chat_keep_json_hooks first; the Link backend installs none. */
 void muse_chat_start(void);
+/* Before muse_chat_start: the host keeps the cJSON hooks it installed itself, before any thread used cJSON (a free
+ * that wipes each block, say); muse_chat_start then leaves them (cJSON_InitHooks is not safe beside JSON work). */
+void muse_chat_keep_json_hooks(void);
 
 /* The session task connects once Wi-Fi is up, and again whenever a turn needs it. */
 void muse_chat_status(muse_chat_status_t *out);
