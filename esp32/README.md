@@ -319,12 +319,13 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-S3-ePaper-1.54G | Status on a 1.54" e-paper, four colours, push-to-talk | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | Status on a 7.5" e-paper, black and white images | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | Status on a 7.3" e-paper, six-colour images | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1002, daily wake | The same, on battery: deep sleep outside a morning window (`docs/power/reterminal-e1002-daily-wake.md`) | `tools/board.sh reterminal-e1002-daily build` |
 | Seeed reTerminal E1003 | Status on a 10.3" e-paper, black and white images | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | 3.97" portrait e-paper UI on FreeInk, touch, PDM voice notes, battery, SD and SHT40 | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
-| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk, opt-in "Hey Muse" wake word; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
@@ -503,7 +504,11 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
-The wake word (off by default; no board overlay enables it) runs its model
+On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
+and listening is turned on over USB: the web flasher's Device settings, or
+`wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
+
+The wake word (off by default; on the full UI no board overlay enables it) runs its model
 with the ExecuTorch runtime and ESP-NN delegate
 and TensorFlow Lite Micro's microfrontend, which come from the ESP
 Component Registry only into builds with `MUSE_WAKEWORD_ENABLE`;
@@ -558,12 +563,15 @@ speaker don't have it, and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
+- When you hang up, the "Call ended" message clears within ten seconds.
+  A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the
   connection drops mid-call, the gadget ends that call on Muse when it
   reconnects (not after a power loss or restart: Muse ends it a minute or so
-  later).
+  later, unless the platform keeps it with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL`).
 - On the Voice PE, the mute switch hangs up, and nothing the mic picked up
   after it went on is sent.
 - Muse doesn't say hello unless you turn that on

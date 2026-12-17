@@ -156,6 +156,30 @@ def test_app_id_int64_boundaries():
     assert validate_app_id("9223372036854775807") == "9223372036854775807"
 
 
+@pytest.mark.parametrize("ending", ["reset", "disconnect", "duplicate"])
+def test_data_received_before_a_stream_fails_is_still_read(ending):
+    # What arrived before the reset, the session's end or a bad frame is read first; then the failure raises.
+    async def scenario():
+        async with connected() as (session, vm, unused):
+            stream = await session.stream_request("POST", "/test")
+            await vm.next_frame()
+            await response(vm, stream.stream_id, b"first")
+            await chunk(vm, stream.stream_id, b"second")
+            if ending == "reset":
+                await vm.send_frame(ServiceFrame.reset(stream.stream_id, Reset()))
+            elif ending == "duplicate":
+                await response(vm, stream.stream_id)
+            await asyncio.sleep(0.05)   # the session has taken all of it
+            if ending == "disconnect":
+                await vm.ws.close()
+                await asyncio.sleep(0.05)
+            assert await asyncio.wait_for(stream.read(), 1) == b"first"
+            assert await asyncio.wait_for(stream.read(), 1) == b"second"
+            with pytest.raises((ConnectionError, ValueError)):
+                await asyncio.wait_for(stream.read(), 1)
+    asyncio.run(scenario())
+
+
 def test_disconnect_fails_stream_reader_and_cleans_requests():
     async def scenario():
         async with connected() as (session, vm, unused):

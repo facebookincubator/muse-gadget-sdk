@@ -142,12 +142,13 @@ static inline bool noise_upgrade_status_is_auth_rejection(int status) {
     return status == 401 || status == 403;
 }
 
-// A 5xx from the edge on the upgrade (a 502, say) is the edge failing to reach
+// A 502, 503 or 504 from the edge on the upgrade is the edge failing to reach
 // the VM. A suspended VM has no route until something wakes it, and nothing on
 // the device's path does: fetch_vms only lists it. The session loop backs off as for any failure,
-// and the app asks the API to wake the VM.
+// and the app asks the API to wake the VM. Any other 5xx (a 500, say) is the
+// edge's own trouble, which no wake fixes: a failure like any other.
 static inline bool noise_upgrade_status_is_vm_unreachable(int status) {
-    return status >= 500 && status <= 599;
+    return status == 502 || status == 503 || status == 504;
 }
 
 // Classify an upgrade response head. `overflowed` is true when the response

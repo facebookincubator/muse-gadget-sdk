@@ -338,6 +338,7 @@ def main():
         failed += owner_keys_check()
         failed += owner_resume_check()
         failed += owner_forget_check()
+        failed += crash_hold_check()
         sys.exit(1 if failed else 0)
 
 
@@ -540,6 +541,21 @@ def owner_resume_check():
     ok = between is not None and re.sub(r"/\*.*?\*/", "", between, flags=re.S).strip() in ("", "if (")
     print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
           "mg_setup_store_load())")
+    return 0 if ok else 1
+
+
+def crash_hold_check():
+    """mg_health.c's boot save of a crash breadcrumb (mg/crash, which the owed erase takes) is held while a re-setup's
+    erase of the last owner's settings is owed, as settings and clock saves are; it runs before the store's load, so it
+    asks the record itself (test_setup checks mg_setup_store_owner_due_before_load())."""
+    health = (SRC / "mg_health.c").read_text()
+    start = health.find("void mg_health_persist(void)")
+    body = health[start:health.find("\n}\n", start)] if start >= 0 else ""
+    ask = body.find("mg_setup_store_owner_due_before_load()")
+    save = body.find("settings_save_one(CRASH_KEY")
+    ok = 0 <= ask < save and "have_new_crash && held" in body and "} else if (!held) {" in body
+    print("crash_hold: ok" if ok else "crash_hold: FAILED (mg_health_persist() must hold mg/crash while the owner "
+          "erase is owed)")
     return 0 if ok else 1
 
 

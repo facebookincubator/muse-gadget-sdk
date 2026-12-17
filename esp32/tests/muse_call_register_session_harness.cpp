@@ -248,6 +248,16 @@ static bool ensure_connected()
 #include "session_head.inc"   /* constants, kind_t, stream_t */
 
 static void tts_end(stream_t *, bool) {}
+/* The ack's ids (the session's take_ack also judges the replies held before it, which this harness has none of). */
+static void take_ack(cJSON *obj)
+{
+    const char *keys[] = { "message_id", "reply_to_message_id" };
+    for (int k = 0; k < 2; k++) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
+        if (id) strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
+    }
+    s_turn.acked = true;
+}
 
 #include "session.inc"        /* the streams, open_stream(), disconnect(), dispatch, on_chat_ack(), cr_*, register */
 

@@ -29,7 +29,7 @@ from musegadget.noise import ApplicationResponse, BodyChunk, ServiceFrame
 from musegadget.service import Service
 from musegadget.terminal_chat import LiveReplies, LiveUsers, run_chat
 from test_link_client import registered_session
-from test_muse_turn import event
+from test_muse_turn import REPLY_TEXT_VECTORS, event
 from test_service import run_with_socket
 
 
@@ -42,6 +42,16 @@ def test_live_replies_include_phone_activity_and_final_corrections():
     assert view.feed(event("message.assistant", "r1", display_text="Corrected")) == "\nMuse: Corrected\n"
     assert view.feed(event("message.assistant", "r2", role="user", content="user")) == ""
     assert view.feed(event("message.assistant", "r3", session="elsewhere", content="other")) == ""
+
+
+@pytest.mark.parametrize("case", REPLY_TEXT_VECTORS, ids=[case["name"] for case in REPLY_TEXT_VECTORS])
+def test_live_replies_show_the_shared_reply_text_vectors(case):
+    view = LiveReplies("chat")
+    for item in case["events"]:
+        view.feed({"type": "event", **item})
+    # The view keeps its messages latest-updated last, so their order isn't the one first seen.
+    assert sorted(reply.text for reply in view.messages.values()) == sorted(case["replies"])
+    assert all(reply.done for reply in view.messages.values())
 
 
 def test_lone_surrogates_cannot_reach_the_terminal_as_raw_bytes():

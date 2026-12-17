@@ -812,6 +812,47 @@ bool mg_setup_store_owner_due(void)
 	return complete && (found.done.flags & FLAG_OWNER);
 }
 
+struct owner_peek {
+	size_t done_len; /* the record's length as the listing saw it, 0: not listed */
+	bool unreadable;
+	bool owed;
+};
+
+static int owner_peek_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+			 void *param)
+{
+	struct owner_peek *p = param;
+	struct done_rec d;
+
+	if (!key || strcmp(key, "done") != 0) {
+		return 0;
+	}
+	p->done_len = len;
+	if (len != sizeof(d) && len != DONE_V1_LEN && len != DONE_V2_LEN) {
+		return 0; /* malformed: the load erases it, owing nothing */
+	}
+	memset(&d, 0, sizeof(d));
+	if (read_cb(cb_arg, &d, len) != (ssize_t)len) {
+		p->unreadable = true;
+		return 0;
+	}
+	p->owed = memcmp(d.magic, MAGIC, sizeof(MAGIC)) == 0 && (d.flags & FLAG_COMPLETE) &&
+		  (d.flags & FLAG_OWNER);
+	return 0;
+}
+
+bool mg_setup_store_owner_due_before_load(void)
+{
+	struct owner_peek p = {0};
+	int err = settings_load_subtree_direct(TREE, owner_peek_cb, &p);
+	/* A listing can end early and still return 0 (listed_whole()): the record
+	 * looked up by its name too, and one it missed, or that disagrees, is
+	 * unknown, so owed. */
+	ssize_t n = settings_get_val_len(KEY_DONE);
+
+	return err || n < 0 || (size_t)n != p.done_len || p.unreadable || p.owed;
+}
+
 int mg_setup_store_owner_gone(void)
 {
 	struct done_rec d = found.done;

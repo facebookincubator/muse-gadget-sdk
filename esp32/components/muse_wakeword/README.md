@@ -25,8 +25,8 @@ holding the talk button.
 (model card in [`models/README.md`](models/README.md)) through
 ExecuTorch's ESP-NN delegate, on TensorFlow Lite Micro's microfrontend
 features (`ww_frontend.c`), with microWakeWord's detector
-(`ww_detector.c`). `MUSE_WAKEWORD_ENABLE` defaults to `n` and no board
-overlay sets it, so shipped builds are unchanged: without it the
+(`ww_detector.c`). `MUSE_WAKEWORD_ENABLE` defaults to `n` and no full-UI
+board overlay sets it, so those builds are unchanged: without it the
 component compiles nothing and the registry components aren't
 downloaded.
 
@@ -97,6 +97,16 @@ On the device, the same persisted opt-in is the **Sound > Wake word** settings s
 reaches Muse once the gadget is paired; unpaired, the turn stops
 at the setup caption, and the `muse_wake` log lines plus `@wake`
 counters show the flow.
+
+On screenless Link voice boards (`HOMEHUB_VOICE`, without the full UI),
+`main/wake_word.c` is the glue instead of `components/muse`'s: the voice
+task feeds this runner while it waits for the talk button. Listening is
+the same saved setting as on the full UI (`muse_settings_wakeword_on()`,
+off by default), turned on with `wake.on` on the USB console or the web
+flasher's Device settings, and the status light shows a faint blue while
+it listens. The reSpeaker XVF3800 profile compiles it in. The rules are
+the same: off until that opt-in, nothing sent for a wake that no speech
+follows, and a note that starts at most 1 s before the speech.
 
 Muse can only turn listening off (`wakeword.disable`, the same as
 `wake.off`); there is no remote command to turn it on, so only someone

@@ -160,7 +160,8 @@ bool muse_options_receive_message(const cJSON *payload, const char *message_id, 
     const char *host = string(payload, "host_message_id"), *widget_id = string(payload, "widget_id");
     if (host && widget_id) {
         muse_options_t q;
-        if (!muse_options_snapshot(&q) || strcmp(host, q.message_id) || strcmp(widget_id, q.widget_id)) return false;
+        if (!muse_options_snapshot(&q) || !muse_options_same_message(host, q.message_id) ||
+            strcmp(widget_id, q.widget_id)) return false;
         cJSON *owned;
         const cJSON *state = object(member(payload, "state"), &owned);
         const cJSON *version = member(state, "version");
