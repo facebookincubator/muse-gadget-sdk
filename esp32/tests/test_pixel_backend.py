@@ -20,6 +20,9 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 from test_pixel_art import pack_bytes
 from pixel_test_sanitizers import ASAN_OPTIONS
 from test_muse_ptt_ui import LINK_GC
+from avatar_pixel import compile_actions  # noqa: E402
+from avatar_pixel.tests.fixtures import encode  # noqa: E402
+from PIL import Image  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -385,7 +388,16 @@ int main(int argc,char **argv) {
     assert(argc==4);const char *which=argv[1];size_t b_size;
     read_asset(argv[2],&asset_a,&asset_size);read_asset(argv[3],&asset_b,&b_size);assert(b_size==asset_size);
     memcpy(key_a,asset_a+24,32);memcpy(key_b,key_a,32);key_b[0]^=1;
-    if(!strcmp(which,"offline") || !strcmp(which,"start_retry")) {
+    if(!strcmp(which,"version2_install")) {
+        muse_pixel_avatar_start();muse_pixel_avatar_identity(key_a);
+        worker_state_t state={1,0};worker_step(&state);assert(!s_model);
+        upload(asset_a);assert(commit());live_is(asset_a);disk_is(asset_a);
+        const muse_pixel_avatar_t *installed=muse_pixel_avatar_acquire();
+        assert(installed && installed->pack.format==2 && installed->pack.action_count==2);
+        assert(installed->pack.coverage&(1u<<MUSE_PIXEL_ACTION_IDLE));
+        assert(installed->pack.coverage&(1u<<MUSE_PIXEL_ACTION_SPEAKING));
+        muse_pixel_avatar_release(installed);
+    } else if(!strcmp(which,"offline") || !strcmp(which,"start_retry")) {
         if(!strcmp(which,"start_retry"))atomic_store(&fail_start,1);
         muse_pixel_avatar_start();assert(!s_have_identity);
         if(!strcmp(which,"start_retry")) {
@@ -834,6 +846,14 @@ class PixelBackend(unittest.TestCase):
         struct.pack_into('<I', candidate, 60, zlib.crc32(candidate[:60]))
         (cls.stage / 'a.msp').write_bytes(original)
         (cls.stage / 'b.msp').write_bytes(candidate)
+        key = bytes(range(32)).hex()
+        action_images = {}
+        for name, color in (('idle', (255, 0, 0, 255)), ('speaking', (0, 0, 255, 255))):
+            with Image.new('RGBA', (16, 16), color) as image:
+                action_images[name] = [encode(image)]
+        animation = compile_actions(action_images, profile=32, colors=2, source_key=key).pack
+        (cls.stage / 'c.msp').write_bytes(animation)
+        (cls.stage / 'd.msp').write_bytes(animation)
         cls.executables = {}
         for snapshot in (0, 1):
             cls.build(snapshot, '#define CONFIG_MUSE_AVATAR_SYNC 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n'
@@ -868,11 +888,11 @@ class PixelBackend(unittest.TestCase):
         for name in ('pixel.dat', 'pixel.tmp'):
             (self.stage / name).unlink(missing_ok=True)
 
-    def run_case(self, case, *, snapshot=1, prepare=False):
+    def run_case(self, case, *, snapshot=1, prepare=False, assets=('a.msp', 'b.msp')):
         if prepare:
             self.run_case('prepare', snapshot=snapshot)
         result = subprocess.run(
-            [str(self.executables[snapshot]), case, str(self.stage / 'a.msp'), str(self.stage / 'b.msp')],
+            [str(self.executables[snapshot]), case, str(self.stage / assets[0]), str(self.stage / assets[1])],
             capture_output=True, text=True, timeout=30,
             env={**os.environ, 'ASAN_OPTIONS': ASAN_OPTIONS,
                  'UBSAN_OPTIONS': 'halt_on_error=1'},
@@ -1017,6 +1037,9 @@ class PixelBackend(unittest.TestCase):
         for snapshot in (0, 1):
             with self.subTest(snapshot=snapshot):
                 self.run_case('diagnostic', snapshot=snapshot)
+
+    def test_v2_pack_uses_existing_source_bound_storage_transaction(self):
+        self.run_case('version2_install', assets=('c.msp', 'd.msp'))
 
 
 if __name__ == '__main__':

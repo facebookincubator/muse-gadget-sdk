@@ -116,6 +116,36 @@ class CLITests(unittest.TestCase):
                 self.assertNotIn(path.encode(), result.stderr)
                 self.assertFalse((directory / "never.mspix").exists())
 
+    def test_action_cli_writes_private_v2_pack_for_ordered_pngs(self):
+        with tempfile.TemporaryDirectory(prefix=".test-actions-", dir=ROOT) as scratch:
+            directory = Path(scratch)
+            with avatar("robot") as image:
+                (directory / "frame.png").write_bytes(encode(image))
+            result = self.run_cli(
+                directory,
+                "compile-actions",
+                "--action", "idle=frame.png",
+                "--action", "idle=frame.png",
+                "--action", "speaking=frame.png",
+                "--output", "actions.mspix",
+                "--preview", "idle-preview.png",
+                "--manifest", "actions.json",
+                "--profile", "32",
+                "--frame-ms", "80",
+                "--source-key", "ef" * 32,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"compiled\n")
+            metadata = validate_pack((directory / "actions.mspix").read_bytes())
+            self.assertEqual(metadata["format"], "MSPIX02")
+            self.assertEqual(metadata["source_key"], "ef" * 32)
+            actions = {item["name"]: item for item in metadata["actions"]}
+            self.assertEqual(actions["idle"]["durations_ms"], [80, 80])
+            self.assertTrue(actions["idle"]["loop"])
+            self.assertTrue((directory / "idle-preview.png").read_bytes().startswith(b"\x89PNG"))
+            for name in ("actions.mspix", "idle-preview.png", "actions.json"):
+                self.assertEqual(stat.S_IMODE((directory / name).stat().st_mode), 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

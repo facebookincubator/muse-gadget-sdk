@@ -9,7 +9,14 @@ from pathlib import Path
 import stat
 import sys
 
-from .compiler import AvatarError, MAX_IMAGE_BYTES, compile_image
+from .compiler import (
+    ANIMATION_PROFILES,
+    AvatarError,
+    MAX_IMAGE_BYTES,
+    PROFILES,
+    compile_actions,
+    compile_image,
+)
 
 
 def _json_bytes(value):
@@ -73,7 +80,7 @@ def main(argv=None):
     )
     compile_parser.add_argument("--input", required=True)
     compile_parser.add_argument("--output", required=True)
-    compile_parser.add_argument("--profile", type=int, choices=(64, 96), default=64)
+    compile_parser.add_argument("--profile", type=int, choices=PROFILES, default=64)
     compile_parser.add_argument("--colors", type=int, default=24)
     compile_parser.add_argument("--dither", action="store_true")
     compile_parser.add_argument(
@@ -90,16 +97,54 @@ def main(argv=None):
     compile_parser.add_argument(
         "--manifest", help="optional new private bounded JSON path"
     )
+    actions_parser = commands.add_parser(
+        "compile-actions", help="write a bounded animated pack from GIF, APNG, WebP, or ordered images"
+    )
+    actions_parser.add_argument(
+        "--action", action="append", required=True, metavar="NAME=PATH",
+        help="action source; repeat a name for ordered still frames",
+    )
+    actions_parser.add_argument("--output", required=True)
+    actions_parser.add_argument("--profile", type=int, choices=ANIMATION_PROFILES, default=48)
+    actions_parser.add_argument("--colors", type=int, default=24)
+    actions_parser.add_argument("--dither", action="store_true")
+    actions_parser.add_argument("--frame-ms", type=int, default=100,
+                                help="duration for a still image or ordered PNG frame")
+    actions_parser.add_argument("--source-key", help="opaque 64-hex generation digest")
+    actions_parser.add_argument("--once", action="append", default=[], metavar="NAME")
+    actions_parser.add_argument("--loop", action="append", default=[], metavar="NAME")
+    actions_parser.add_argument("--remove-white-background", action="store_true")
+    actions_parser.add_argument("--preview", help="optional new private PNG for the idle frame")
+    actions_parser.add_argument("--manifest", help="optional new private bounded JSON path")
     args = parser.parse_args(argv)
     try:
-        result = compile_image(
-            _read_private(args.input),
-            profile=args.profile,
-            colors=args.colors,
-            dither=args.dither,
-            source_key=args.source_key,
-            remove_white_background=args.remove_white_background,
-        )
+        if args.command == "compile":
+            result = compile_image(
+                _read_private(args.input),
+                profile=args.profile,
+                colors=args.colors,
+                dither=args.dither,
+                source_key=args.source_key,
+                remove_white_background=args.remove_white_background,
+            )
+        else:
+            action_inputs = {}
+            for spec in args.action:
+                name, separator, path = spec.partition("=")
+                if not separator or not name or not path:
+                    raise AvatarError("invalid_action_input")
+                action_inputs.setdefault(name, []).append(_read_private(path))
+            result = compile_actions(
+                action_inputs,
+                profile=args.profile,
+                colors=args.colors,
+                dither=args.dither,
+                source_key=args.source_key,
+                frame_ms=args.frame_ms,
+                once=args.once,
+                loop=args.loop,
+                remove_white_background=args.remove_white_background,
+            )
         outputs = [(args.output, result.pack)]
         if args.preview:
             outputs.append((args.preview, result.preview_png))
