@@ -217,7 +217,7 @@ static void advance_generation_locked(void) {
 }
 
 static void discard_timeout_record_locked(void) {
-    free(s_timeout_record);
+    cJSON_free(s_timeout_record);   /* make_envelope's text */
     s_timeout_record = NULL;
     s_timeout_record_session = 0;
     s_timeout_record_crypto = 0;
@@ -1227,7 +1227,7 @@ static void seal_timeout_status_locked(void) {
     if (!plain_json) return;
     uint32_t crypto_generation = 0;
     s_timeout_record = seal_locked(plain_json, &crypto_generation);
-    free(plain_json);
+    cJSON_free(plain_json);
     if (s_timeout_record) {
         s_timeout_record_session = s_generation;
         s_timeout_record_crypto = crypto_generation;
@@ -1259,7 +1259,7 @@ char *link_pairing_encrypt_status(const char *status, const char *reason, uint32
     if (!plain_json) return NULL;
 
     char *envelope = encrypt_json_for_session(plain_json, generation, record_generation);
-    free(plain_json);
+    cJSON_free(plain_json);
     // The session ran out of time and its keys are gone: its timeout status
     // was sealed as they went.
     if (!envelope && (!reason || !*reason) && strcmp(status, PAIRING_TIMEOUT_STATUS) == 0) {

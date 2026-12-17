@@ -1258,6 +1258,8 @@ static size_t body_chunk_max(const ClientSession &) {
 
 // Owned by the session task. Registration, results and heartbeats share one
 // slot, so another u32-LE message never interleaves with a paused message.
+// Its json is always from cJSON's allocator (printed text, or json_copy's), so
+// one free, cJSON_free, fits every message: cJSON's hooks may not be the heap's.
 struct pending_json_body {
     char *json = nullptr;
     size_t json_len = 0;
@@ -1270,7 +1272,7 @@ struct pending_json_body {
 };
 
 static void clear_pending_json_body(pending_json_body &body) {
-    free(body.json);
+    cJSON_free(body.json);
     body = {};
 }
 
@@ -2591,10 +2593,10 @@ static char *build_register_json(void) {
     char *json = nullptr;
     int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
-        json = (char *)malloc(size);
+        json = (char *)cJSON_malloc(size);   /* the slot frees it with cJSON_free */
         if (!json) break;
         if (!cJSON_PrintPreallocated(root, json, size, false)) {
-            free(json);
+            cJSON_free(json);
             json = nullptr;
         } else {
             json_size = size;
@@ -2608,7 +2610,7 @@ static char *build_register_json(void) {
         if (cJSON_GetObjectItem(params, "boot") && !cJSON_PrintPreallocated(root, json, json_size, false)) {
             cJSON_DeleteItemFromObject(params, "boot");
             if (!cJSON_PrintPreallocated(root, json, json_size, false)) {   // it printed just now
-                free(json);
+                cJSON_free(json);
                 json = nullptr;
             }
         }
@@ -3302,6 +3304,14 @@ static void process_inbound_body_chunk(
     }
 }
 
+// A fixed message for the slot, from cJSON's allocator as the printed ones are.
+static char *json_copy(const char *text) {
+    size_t n = strlen(text) + 1;
+    char *copy = static_cast<char *>(cJSON_malloc(n));
+    if (copy) memcpy(copy, text, n);
+    return copy;
+}
+
 // One turn of the control stream's sender, the same over either transport.
 // It keeps exactly one control message in flight across loop turns: a paused
 // slot prevents dequeue/serialization of the next result. A stale message is
@@ -3324,7 +3334,7 @@ static bool control_tx_step(esp_tls_t *tls, Session &session, pending_json_body 
     if (!control_tx.json &&
         noise_ctrl_heartbeat_due(s_heartbeat_registered, heartbeat_sent,
                                  esp_timer_get_time(), last_heartbeat_us)) {
-        char *json = strdup("{\"method\":\"link.heartbeat\"}");
+        char *json = json_copy("{\"method\":\"link.heartbeat\"}");
         if (json) {
             control_tx = {json, strlen(json), 0, false, session_generation};
             control_tx.is_heartbeat = true;
@@ -4772,7 +4782,7 @@ static bool ble_session_turn(ble_link &link, bool *did) {
     if (mg_ble_session_room() >= OUT_ENV_SCRATCH) {
         if (link.ping_pending && !link.control_tx.json) {
             link.ping_pending = false;
-            char *json = strdup(BLE_PING_JSON);
+            char *json = json_copy(BLE_PING_JSON);
             if (json) {
                 link.control_tx = {json, strlen(json), 0, false, link.session_generation};
                 link.ping_in_slot = true;
