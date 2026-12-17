@@ -471,6 +471,93 @@ static void a_foreign_row_then_its_parentless_done_before_the_ack(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* Three replies shown, then another client's row: the oldest's withdrawal naming no request is still ours. */
+static void a_third_shown_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","","First"); pump(); final("b","","Second"); pump(); final("c","","Third"); pump();
+    assert(!strcmp(s_turn.text,"First Second Third"));
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second Third"));
+}
+/* Before the ACK: three of another client's reply rows with no text yet, then the first one's done naming no
+ * request: still another's. */
+static void three_foreign_rows_then_the_first_ones_done_before_the_ack(void) {
+    begin(); release();
+    numbered(976,"message.user","note","","What time is it?");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    sub("{\"type\":\"event\",\"seq\":979,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"n\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    sub("{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"o\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    numbered(8,"delta.message_done","m","","Phone answer");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+static void chat_event(const char *chat,int seq,const char *event,const char *id,const char *text) {
+    char line[256];
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"seq\":%d,\"event\":\"%s\",\"payload\":{\"message_id\":\"%s\",\"session_id\":\"%s\",\"text\":\"%s\"}}\n",
+             seq,event,id,chat,text);
+    sub(line);
+}
+/* A side chat's reply, after its own user row: not shown, whatever it names. */
+static void a_side_chats_reply_isnt_shown(void) {
+    begin(); release();
+    ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\",\"session_id\":\"main\"}}");
+    chat_event("main",977,"message.user","note","Hi");
+    chat_event("side",978,"message.user","s1","Elsewhere");
+    chat_event("side",5,"delta.message_start","r2","");
+    chat_event("side",6,"delta.text_append","r2","Wrong chat");
+    chat_event("side",7,"delta.message_done","r2","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* Before the ACK: another client's row on our chat, then a side chat's: the other client's answer naming no request is
+ * still its own. */
+static void a_side_row_before_the_ack_leaves_anothers_row(void) {
+    begin(); release();
+    chat_event("main",981,"message.user","phone","App");
+    chat_event("side",982,"message.user","s1","Elsewhere");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.text_append","a","","Phone answer");
+    numbered(7,"delta.message_done","a","","");
+    ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\",\"session_id\":\"main\"}}");
+    pump();
+    assert(!s_turn.replied);
+}
+/* One of eight shown replies withdrawn, a ninth shown, then another client's row: the oldest's withdrawal naming no
+ * request is still ours. */
+static void an_oldest_of_eight_shown_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    const char *ids[] = {"a","b","c","d","e","f","g","h"}, *texts[] = {"A","B","C","D","E","F","G","H"};
+    for (int i = 0; i < 8; i++) { final(ids[i],"",texts[i]); pump(); }
+    final("h","",""); pump();
+    final("i","","I"); pump();
+    assert(!strcmp(s_turn.text,"A B C D E F G I"));
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"B C D E F G I"));
+}
+/* A side chat's row, numbered on past ours, doesn't hide our next row. */
+static void a_side_chats_newer_row_leaves_ours(void) {
+    begin(); release();
+    ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\",\"session_id\":\"main\"}}");
+    sub("{\"type\":\"event\",\"seq\":981,\"event\":\"message.user\",\"payload\":{\"message_id\":\"phone\",\"session_id\":\"main\",\"text\":\"App\"}}\n");
+    sub("{\"type\":\"event\",\"seq\":2000,\"event\":\"message.user\",\"payload\":{\"message_id\":\"s1\",\"session_id\":\"side\",\"text\":\"Elsewhere\"}}\n");
+    sub("{\"type\":\"event\",\"seq\":982,\"event\":\"message.user\",\"payload\":{\"message_id\":\"note\",\"session_id\":\"main\",\"text\":\"Hi\"}}\n");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    assert_replied("Noon");
+}
+/* A side chat's user row says nothing of ours: our reply naming no request after it is ours. */
+static void a_side_chats_row_leaves_our_reply(void) {
+    begin(); release();
+    ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\",\"session_id\":\"main\"}}");
+    sub("{\"type\":\"event\",\"seq\":977,\"event\":\"message.user\",\"payload\":{\"message_id\":\"note\",\"session_id\":\"main\",\"text\":\"Hi\"}}\n");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.user\",\"payload\":{\"message_id\":\"s1\",\"session_id\":\"side\",\"text\":\"Elsewhere\"}}\n");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    assert_replied("Noon");
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -997,6 +1084,13 @@ int main(int argc,char **argv) {
     case 59: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
     case 60: a_finished_provisional_reply_named_anothers_later(); break;
     case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
+    case 62: a_side_chats_row_leaves_our_reply(); break;
+    case 63: a_side_chats_newer_row_leaves_ours(); break;
+    case 64: a_third_shown_reply_emptied_after_another_clients_row(); break;
+    case 65: three_foreign_rows_then_the_first_ones_done_before_the_ack(); break;
+    case 66: a_side_chats_reply_isnt_shown(); break;
+    case 67: a_side_row_before_the_ack_leaves_anothers_row(); break;
+    case 68: an_oldest_of_eight_shown_emptied_after_another_clients_row(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1214,3 +1308,24 @@ int main(int argc,char **argv) {
 
     def test_a_foreign_row_then_its_parentless_done_before_the_ack_isnt_shown(self):
         self.run_case(61)
+
+    def test_a_side_chats_user_row_leaves_our_reply(self):
+        self.run_case(62)
+
+    def test_a_side_chats_newer_row_leaves_ours(self):
+        self.run_case(63)
+
+    def test_a_third_shown_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(64)
+
+    def test_three_foreign_rows_then_the_first_ones_done_before_the_ack_isnt_shown(self):
+        self.run_case(65)
+
+    def test_a_side_chats_reply_isnt_shown(self):
+        self.run_case(66)
+
+    def test_a_side_row_before_the_ack_leaves_anothers_row(self):
+        self.run_case(67)
+
+    def test_an_oldest_of_eight_shown_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(68)
