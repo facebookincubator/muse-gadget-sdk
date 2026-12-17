@@ -969,6 +969,34 @@ def test_a_removal_at_the_head_of_an_oversized_control_chunk_still_stops_the_cal
         service.stop()
 
 
+def test_a_removal_while_a_command_s_pairing_is_read_still_stops_the_command(paired, monkeypatch):
+    # The command's last check reads the pairing from disk, which can wait: a removal meanwhile still stops it.
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    reading, removed = threading.Event(), threading.Event()
+    pairing_is = config.pairing_is
+
+    def slow_pairing_is(owner):
+        if threading.current_thread() is not service._thread and not reading.is_set():
+            reading.set()
+            assert removed.wait(5)
+        return pairing_is(owner)
+
+    monkeypatch.setattr(config, "pairing_is", slow_pairing_is)
+    try:
+        call = Channel(paired.socket)
+        call.send({"type": "invoke", "message": {"method": "link.invoke", "id": "inv-1", "command": "lamp.on"}})
+        assert reading.wait(5)
+        assert revoke(paired.socket) == {"ok": True}
+        removed.set()
+        time.sleep(0.5)
+        assert service.commands == []
+        call.close()
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

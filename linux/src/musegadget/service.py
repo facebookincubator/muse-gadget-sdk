@@ -362,7 +362,8 @@ class Service:
     def _acts_for(self, owner: object) -> bool:
         """Whether anything may still act for that pairing owner: its pairing is the saved one, and the Muse hasn't
         removed the device on a voice call's connection."""
-        return not self._removed(owner) and config.pairing_is(owner)
+        # The removal is checked again after the pairing's read, which can wait (the disk): one meanwhile counts.
+        return not self._removed(owner) and config.pairing_is(owner) and not self._removed(owner)
 
     def _removed(self, owner: object) -> bool:
         # By equality, as pairing_is() compares: a pairing id is whatever pairing.json holds.
@@ -800,7 +801,7 @@ class Service:
         async def run(message: dict) -> None:
             # A command still waiting for a slot when the call goes never starts (one already running finishes).
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
-                                        slots=self._invoke_slots, guard=lambda: not gone() and self._acts_for(owner))
+                                        slots=self._invoke_slots, guard=lambda: not gone() and self._acts_for(owner) and not gone())
             if reply is None and gone() and message.get("id") and self._acts_for(owner):
                 # Not started because the call went: it's still this service's to answer (the call never does).
                 reply = {"method": "link.result", "id": message["id"], "ok": False, "error": CALL_GONE_ERROR}
