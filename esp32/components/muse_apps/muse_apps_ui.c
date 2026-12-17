@@ -41,7 +41,6 @@
 #include "muse_link.h"
 #include "src/core/lv_obj_private.h"         /* an object's style list, for STYLES_PER_OBJECT */
 #include "src/core/lv_obj_style_private.h"
-#include "src/image/lv_image_decoder_private.h"   /* a decoder's name, for file_decoders_out */
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
@@ -1622,11 +1621,12 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
         return GADGET_ERR_NO_MEMORY;
     }
     /* Bounded before it inflates: the scanlines the header declares and
-     * nothing else (lodepng checks a picture's size only once it has
-     * inflated it, and grows its buffer by half again as it goes). No text
-     * chunks, a colour profile of 64 KB at most. A file whose image data
-     * inflates past that is refused there, before the app's budget is asked
-     * for any of it. */
+     * nothing else (lodepng itself checks a picture's size only once it has
+     * inflated all of it). lodepng stops after the deflate block or symbol
+     * that passes the limit, its buffer grown by half, so a file whose image
+     * data inflates past its scanlines is refused having taken at most about
+     * half again those and one 64 KB block, whatever its data. No text
+     * chunks, a colour profile of 64 KB at most. */
     unsigned hw = w, hh = h;
     uint64_t rows = png_scanlines(w, h, bpp, adam7);
     if (!bpp || rows > SIZE_MAX / 2) {
@@ -3328,28 +3328,10 @@ static void root_restore(const ui_t *ui, lv_obj_t *root)
     lv_obj_scroll_to(root, 0, 0, LV_ANIM_OFF);
 }
 
-/* An app's pictures are pixels decode() made, never files for LVGL to decode. LVGL's own PNG and JPEG decoders,
- * which LV_USE_LODEPNG and LV_USE_TJPGD also register, take any image whose data starts with a PNG or JPEG
- * signature for a file, whatever its colour format, and decode those bytes unchecked: an image or a canvas whose
- * first pixels spell one would be decoded as a file. Taken out before an app draws anything (the view's lock held;
- * nothing to do once they are gone). */
-static void file_decoders_out(void)
-{
-    lv_image_decoder_t *d = lv_image_decoder_get_next(NULL);
-    while (d) {
-        lv_image_decoder_t *next = lv_image_decoder_get_next(d);
-        if (d->name && (!strcmp(d->name, "LODEPNG") || !strcmp(d->name, "TJPGD"))) {
-            lv_image_decoder_delete(d);
-        }
-        d = next;
-    }
-}
-
 void muse_apps_ui_start(void)
 {
     ui_t *ui = muse_apps_calloc(1, sizeof(ui_t));
     muse_app_view_lock();
-    file_decoders_out();
     s_session++;
     s_ui = ui;
     lv_obj_t *root = muse_app_view_root();

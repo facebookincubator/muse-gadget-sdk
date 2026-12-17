@@ -882,6 +882,23 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
     }
 }
 
+/* Every picture the UI shows is pixels, never a file for LVGL to decode: an app's (muse_apps_ui.c) and
+ * display.draw_url's are decoded first, each within its header's bounds. LVGL's own PNG and JPEG decoders, which
+ * LV_USE_LODEPNG and LV_USE_TJPGD also register (the apps firmware has the first), take any image whose data starts
+ * with a PNG or JPEG signature for a file, whatever its colour format, and decode those bytes unchecked: a picture
+ * whose first pixels spell one would be decoded as a file. Taken out before anything is drawn. */
+static void file_decoders_out(void)
+{
+    lv_image_decoder_t *d = lv_image_decoder_get_next(NULL);
+    while (d) {
+        lv_image_decoder_t *next = lv_image_decoder_get_next(d);
+        if (d->name && (!strcmp(d->name, "LODEPNG") || !strcmp(d->name, "TJPGD"))) {
+            lv_image_decoder_delete(d);
+        }
+        d = next;
+    }
+}
+
 static void muse_image_init(void)
 {
     s_muse_src.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -896,6 +913,7 @@ static void muse_image_init(void)
         s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
         assert(s_strips[i]);
     }
+    file_decoders_out();
     lv_image_decoder_t *dec = lv_image_decoder_create();
     assert(dec);
     lv_image_decoder_set_info_cb(dec, muse_dec_info);

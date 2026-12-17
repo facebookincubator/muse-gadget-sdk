@@ -241,8 +241,8 @@ declares (its width, height, colour type, depth and interlacing),
 before anything is decoded: keep both when changing `decode_png`. An app's
 image is pixels `decode` made, never a file for LVGL: LVGL's own PNG decoder,
 which `CONFIG_LV_USE_LODEPNG` also registers, takes any image whose pixels
-start with a file signature for a file, so `muse_apps_ui_start` takes it out
-(`file_decoders_out`). `ui_image_load`
+start with a file signature for a file, so the UI takes it out when it starts
+(`file_decoders_out` in `components/muse/muse_ui.c`). `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 

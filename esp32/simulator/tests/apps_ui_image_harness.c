@@ -14,10 +14,9 @@
  * limitations under the License.
  */
 
-/* An app's pictures (components/muse_apps/muse_apps_ui.c) against this LVGL with its PNG decoder, as the apps
- * firmware builds it (CONFIG_LV_USE_LODEPNG): a PNG is decoded within its header's bounds (pictures whose image
- * data inflates past the rows the header declares are refused before more is inflated), and an image whose
- * pixels start with a PNG file's bytes is drawn as its pixels, not decoded as a file.
+/* An app's PNG pictures (components/muse_apps/muse_apps_ui.c) with LVGL's lodepng, as the apps firmware builds it
+ * (CONFIG_LV_USE_LODEPNG): each is decoded within its header's bounds. Pictures show; one whose image data inflates
+ * past the scanlines its header declares is refused, without its decode asking for much more than those.
  */
 #undef NDEBUG
 #include <assert.h>
@@ -26,7 +25,6 @@
 #include <string.h>
 
 #include "../../components/muse_apps/muse_apps_ui.c"
-#include "src/image/lv_image_decoder_private.h"   /* a decoder's name and what it decoded */
 
 /* With the address sanitizer, every block asked for is seen (its allocator's hook). */
 #if defined(__has_feature)
@@ -239,15 +237,17 @@ static unsigned char *png_of(unsigned w, unsigned h, LodePNGColorType type, unsi
     return out;
 }
 
-/* A PNG whose header declares w x h pixels (8-bit `type`) and whose image data inflates to `inflated` bytes, far
- * more than its scanlines. */
-static unsigned char *png_inflating_to(unsigned w, unsigned h, LodePNGColorType type, size_t inflated, size_t *len)
+/* A PNG whose header declares w x h pixels (8-bit `type`) and whose image data inflates to `inflated` bytes, more
+ * than its scanlines, compressed (deflate's Huffman blocks) or stored (its 64 KB blocks of plain bytes). */
+static unsigned char *png_inflating_to(unsigned w, unsigned h, LodePNGColorType type, size_t inflated, bool stored,
+                                       size_t *len)
 {
     unsigned char *zeros = calloc(1, inflated), *z = NULL, *out = NULL;
     size_t zlen = 0, olen = 8;
     assert(zeros);
     LodePNGCompressSettings cs;
     lodepng_compress_settings_init(&cs);
+    cs.btype = stored ? 0 : 2;
     assert(lodepng_zlib_compress(&z, &zlen, zeros, inflated, &cs) == 0);
     free(zeros);
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
@@ -294,7 +294,6 @@ int main(void)
 {
     static uint8_t buf[320 * 24 * 2];
     lv_init();
-    lv_lodepng_init();   /* as lv_init() does in the apps firmware (CONFIG_LV_USE_LODEPNG) */
     lv_display_t *disp = lv_display_create(320, 240);
     lv_display_set_buffers(disp, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flush);
@@ -308,7 +307,6 @@ int main(void)
 #else
     puts("(no address sanitizer: the largest block isn't checked)");
 #endif
-    const size_t limit = (size_t)s_ui->pixel_limit * 4;   /* the most any picture of the app's may take, as RGBA */
     size_t len, largest;
 
     /* Pictures an app sets show: at odd sizes, plain and Adam7, in colour and in grey, a byte or a bit a channel,
@@ -323,39 +321,26 @@ int main(void)
     assert(largest > 0);
 #endif
 
-    /* Ones whose image data inflates past their scanlines are refused, and their decode never asks for a block
-     * bigger than any picture of the app's may take: a 1x1 colour one, and the tall grey one. */
-    size_t inflated[2] = {(size_t)8 << 20, (size_t)tall * 2 * 8};
-    unsigned heights[2] = {1, tall};
-    LodePNGColorType types[2] = {LCT_RGBA, LCT_GREY};
-    for (int i = 0; i < 2; i++) {
-        unsigned char *png = png_inflating_to(1, heights[i], types[i], inflated[i], &len);
+    /* Ones whose image data inflates past their scanlines are refused before much more is inflated: a 1x1 colour
+     * one inflating to 8 MB, the tall grey one to 8 times its scanlines, and a wide colour one in stored blocks just
+     * past them. Their decode asks for no block bigger than the file itself or half again its scanlines and one
+     * deflate block (lodepng stops after the block or symbol that passes the limit, having grown its buffer by
+     * half), whatever the data. */
+    struct { unsigned w, h; LodePNGColorType type; unsigned channels; bool stored; } bad[3] = {
+        {1, 1, LCT_RGBA, 4, false},
+        {1, tall, LCT_GREY, 1, false},
+        {320, s_ui->pixel_limit * 2 / 3 / 320, LCT_RGBA, 4, true},
+    };
+    for (int i = 0; i < 3; i++) {
+        size_t scanlines = (size_t)bad[i].h * (1 + (size_t)bad[i].w * bad[i].channels);
+        size_t inflated = i == 0 ? (size_t)8 << 20 : i == 1 ? scanlines * 8 : scanlines + 2 * 65535;
+        unsigned char *png = png_inflating_to(bad[i].w, bad[i].h, bad[i].type, inflated, bad[i].stored, &len);
         assert(set_watching(img, png, len, &largest) == GADGET_ERR_ARG);
-        assert(largest <= limit);
+        size_t slack = scanlines * 3 / 2 + 65535 + 4096;
+        assert(largest <= (len > slack ? len : slack));
     }
 
-    /* An image whose first pixels are a PNG file's bytes (one with 16-bit channels) is its pixels: no decoder
-     * takes it for a file. */
-    unsigned char *file = png_of(32, 32, LCT_RGBA, 16, false, &len);
-    static uint16_t pixels[64 * 64];
-    assert(len <= sizeof(pixels));
-    memcpy(pixels, file, len);
-    lv_free(file);
-    lv_image_dsc_t dsc = {
-        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = 64, .h = 64, .stride = 128},
-        .data_size = sizeof(pixels),
-        .data = (const uint8_t *)pixels,
-    };
-    lv_image_decoder_dsc_t d;
-    assert(lv_image_decoder_open(&d, &dsc, NULL) == LV_RESULT_OK);
-    assert(d.decoder && (!d.decoder->name || strcmp(d.decoder->name, "LODEPNG")));
-    assert(d.decoded && d.decoded->header.cf == LV_COLOR_FORMAT_RGB565 && d.decoded->header.w == 64);
-    lv_image_decoder_close(&d);
-    lv_obj_t *shown = lv_image_create(s_root);
-    lv_image_set_src(shown, &dsc);
-    lv_refr_now(NULL);
-
     assert(gadget_ui_delete(NULL, img) == 0);
-    puts("apps pictures: decoded within their header's bounds; pixels are never decoded as a file");
+    puts("apps pictures: decoded within their header's bounds");
     return 0;
 }
