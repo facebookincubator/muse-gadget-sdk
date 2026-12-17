@@ -4002,6 +4002,41 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   line). Boards with no battery reading or no USB sense (StickC Plus2, AI
   Passport, S3-Touch-LCD-1.28, and those without `read_power`) hide the
   setting and time out normally.
+- **Stack-Chan's body 5 V** (`board_m5stack_stackchan.c` `body_power_on()`): the
+  body's 12 LEDs run on the CoreS3's 5 V bus (the SY7088 boost on AW9523 P1_7,
+  switched onto the M-Bus 5 V by P0_1). The BSP's AW9523 driver resets the
+  expander on first use with every output low and raises only the pins of
+  the features it is asked for, so the board switches the bus on itself at
+  boot, before the PY32: the boost, a 50 ms settle, eight short pulses of
+  the switch to precharge the body, then the switch closed, with the
+  AXP2101's DCDC under-voltage power-off (REG 23H bits 4:0) held off for
+  the switch-on and put back on after (to its power-on value, not the value
+  read; bits an interrupted switch-on or another firmware left clear go
+  back first, before anything else). The hold-off, the restore, the boost
+  and the switch's close and open are read back (REG 23H, and the AW9523's
+  own output latch for each pin), since a write that reports a failure may
+  still have landed; the pulses go straight to P0 on the board's own handle
+  with a short timeout and by their writes' status (a failed edge opens at
+  once), so the driver's copy holds the switch closed only from the close.
+  Pins are otherwise written through the driver's own register writer from
+  its copy of the outputs, never the other level, and every write but the
+  switch's closing one opens the switch. A failed roll-back or restore is
+  asked again for about a second (plus the writes' own timeouts), the
+  protection first. On ON or OFF the boot goes on as before (the LEDs dark
+  on OFF, and on a battery that is low or not yet read; no body answering
+  switches the bus off again, asked again the same way); on UNKNOWN (the
+  bus not confirmed off, the AXP2101 unreadable, or the protection not
+  confirmed on) nothing that boot drives the body, but the servos are told
+  to let go (the PY32 keeps an earlier boot's servo power across a CoreS3
+  restart). The protection is read and put back before the BSP's expander
+  reset (whose error check can stop the firmware). SAFE mode tells the
+  servos to let go first (UART only), then, before its backlight, switches
+  the bus off (the boost only once the switch reads open) and puts the
+  protection back, logging what it can't reach. The motion task darkens the
+  LEDs at idle's settle whether or not torque was on.
+  `tests/test_stackchan_body_power.py` runs it
+  against fake chips and a fake of the driver, with write and read faults
+  injected and lost writes taking their timeouts.
 
 ## Tests
 
