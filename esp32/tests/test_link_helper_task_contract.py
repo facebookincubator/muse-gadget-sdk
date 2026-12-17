@@ -77,6 +77,21 @@ class HelperTaskContractTest(unittest.TestCase):
             self.assertNotIn("vTaskDelete(", body, f"{name} leaks a WithCaps stack")
             self.assertNotRegex(body, r"\breturn\s*;", f"{name} exits without deleting itself")
 
+    def test_tasks_an_unpaired_peer_can_start_never_self_delete_with_caps(self) -> None:
+        # Self-deletion of a WithCaps task allocates an internal-RAM cleanup task and aborts when it can't. These
+        # start on requests any central can repeat before setup is confirmed (a rejected encrypted record, a
+        # subscribe, get_device_info, a handshake's client_finished), so a burst of them must never reach that:
+        # plain tasks, whose creation just fails when internal RAM is short.
+        ble = _strip_comments(BLE_SERVER_C.read_text())
+        for task, name in (("delayed_disconnect_task", "ble_dc"), ("client_connected_task", "ble_conn"),
+                           ("device_info_task", "devinfo"), ("pairing_client_finished_task", "pair_confirm")):
+            with self.subTest(task=task):
+                self.assertRegex(ble, rf'\bxTaskCreate\(\s*{task}\s*,\s*"{name}"')
+                self.assertNotRegex(ble, rf"helper_task_create\(\s*{task}\b")
+                body = _function_body(ble, f"static void {task}(void *arg) {{")
+                self.assertIn("vTaskDelete(NULL);", body)
+                self.assertNotIn("helper_task_delete(", body)
+
 
 if __name__ == "__main__":
     unittest.main()

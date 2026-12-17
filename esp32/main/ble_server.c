@@ -350,13 +350,13 @@ static void device_info_task(void *arg) {
     if (s_cb.on_get_device_info) s_cb.on_get_device_info();
     atomic_store(&s_device_info_pending, false);
     stack_monitor_record(NULL);
-    helper_task_delete(NULL);
+    vTaskDelete(NULL);
 }
 
 static void client_connected_task(void *arg) {
     if (s_cb.on_client_connected) s_cb.on_client_connected();
     stack_monitor_record(NULL);
-    helper_task_delete(NULL);
+    vTaskDelete(NULL);
 }
 
 static void pairing_client_finished_task(void *arg) {
@@ -365,7 +365,7 @@ static void pairing_client_finished_task(void *arg) {
         s_cb.on_pairing_client_finished(generation);
     }
     stack_monitor_record(NULL);
-    helper_task_delete(NULL);
+    vTaskDelete(NULL);
 }
 
 static void delayed_disconnect_task(void *arg) {
@@ -376,11 +376,11 @@ static void delayed_disconnect_task(void *arg) {
         ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
     }
     stack_monitor_record(NULL);
-    helper_task_delete(NULL);
+    vTaskDelete(NULL);
 }
 
 void ble_server_delayed_disconnect(uint32_t ms) {
-    helper_task_create(delayed_disconnect_task, "ble_dc",
+    xTaskCreate(delayed_disconnect_task, "ble_dc",
                 2048, (void *)(uintptr_t)ms, 4, NULL);
 }
 
@@ -520,7 +520,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         uint32_t generation = is_exact_client_finished(root)
             ? link_pairing_handle_client_finished() : 0;
         if (generation) {
-            if (helper_task_create(pairing_client_finished_task, "pair_confirm", 4096,
+            if (xTaskCreate(pairing_client_finished_task, "pair_confirm", 4096,
                             (void *)(uintptr_t)generation, 5, NULL) != pdPASS) {
                 ESP_LOGE(TAG, "failed to dispatch pairing-confirm callback");
                 ble_server_send_pairing_status("error_pairing_unavailable", generation);
@@ -738,7 +738,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         }
     } else if (strcmp(act, "get_device_info") == 0) {
         if (!atomic_exchange(&s_device_info_pending, true)) {
-            if (helper_task_create(device_info_task, "devinfo", 4096, NULL, 5, NULL) != pdPASS) {
+            if (xTaskCreate(device_info_task, "devinfo", 4096, NULL, 5, NULL) != pdPASS) {
                 atomic_store(&s_device_info_pending, false);
                 ble_server_send_status("error_operation_in_progress");
             }
@@ -1218,7 +1218,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
                 s_subscribed = event->subscribe.cur_notify;
                 ESP_LOGI(TAG, "subscribe notify=%d", s_subscribed);
                 if (s_subscribed) {
-                    helper_task_create(client_connected_task, "ble_conn", 4096, NULL, 5, NULL);
+                    xTaskCreate(client_connected_task, "ble_conn", 4096, NULL, 5, NULL);
                 }
             }
             break;

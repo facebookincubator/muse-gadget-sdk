@@ -28,6 +28,13 @@
  * A task started with helper_task_create() must end with helper_task_delete(),
  * whether it deletes itself (NULL) or another task cancels it: a plain
  * vTaskDelete() frees neither the stack nor the TCB of a task created WithCaps.
+ *
+ * Never for a task a BLE peer can start at will before setup is confirmed
+ * (main/ble_server.c's delayed disconnect, subscribe, get_device_info and
+ * client_finished workers): deleting itself, a WithCaps task has ESP-IDF
+ * create a cleanup task in internal RAM, and aborts when it can't, so a burst
+ * of them could reboot the device. Those stay plain tasks, whose creation just
+ * fails when internal RAM is short.
  */
 
 #include "freertos/FreeRTOS.h"
