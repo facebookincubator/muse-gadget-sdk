@@ -59,7 +59,7 @@
 #if JPEG_PERIPHERAL
 #include "driver/jpeg_decode.h"
 #else
-#include "rom/tjpgd.h"
+#include "rom/tjpgd.h"   /* the ROM's decoder: the only global jd_* an image links (cmake/rom_tjpgd.cmake) */
 #endif
 #if CONFIG_MUSE_GADGET_BLE_SESSION
 #include "mg_ble.h"
