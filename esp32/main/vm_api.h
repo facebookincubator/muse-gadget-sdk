@@ -131,7 +131,8 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
 
 // Exchange a user/session token for a short-lived device token pair.
 // Returns 0 on success, VM_API_ERR_REVOKED on 401, VM_API_ERR_AUTH on 403, or
-// VM_API_ERR_FAILED.
+// VM_API_ERR_FAILED. A redirect is followed only on a 307 or 308, within the
+// origin, as for every request with a body; fetch_vms (a GET) follows any.
 int vm_api_mint_device_token(const char *access_token, const char *device_id,
                              vm_device_tokens_t *out);
 
@@ -143,6 +144,7 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
 // kept, or VM_API_ERR_FAILED (nothing used the token). A request is sent again
 // only after a failure that proves the service never used it: connecting, the
 // TLS handshake, a proxy or writing the request failed, or a 408, 429 or 503.
+// A redirect is followed only on a 307 or 308, within the origin.
 //
 // Pass access_token = NULL to SKIP the access-token leg and go straight to the
 // refresh token. Callers that just had the access token refused should do
