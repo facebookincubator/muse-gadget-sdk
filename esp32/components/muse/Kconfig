@@ -101,6 +101,17 @@ menu "Muse"
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots
             use 256 KiB. No conversation text is written to flash.
 
+    config MUSE_SETTINGS_RESTART_HOOKS
+        bool "The firmware reports the last reset and restarts for Settings"
+        default n
+        help
+            The firmware defines muse_settings_ui_last_reset() (About's
+            "Last reset") and muse_settings_ui_restart() (Developer's
+            Restart), in any of its files, for a record or a restart of its
+            own; there are no defaults, so an image without them fails to
+            link. Off, as on every board here: the chip's reset reason and
+            a planned restart.
+
     choice MUSE_BOARD
         prompt "Board with the full UI"
         default MUSE_BOARD_NONE

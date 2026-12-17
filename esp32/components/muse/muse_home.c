@@ -215,15 +215,22 @@ static bool s_muted;
 static lv_timer_t *s_flash_timer;
 static bool s_flash_on = true;
 
-/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it).
- * Weak: the simulator says per board. */
-__attribute__((weak)) bool muse_home_wifi_build(void)
-{
+/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it). A
+ * program with more than one board in it (the simulator) sets it per board. */
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
-    return false;
+static bool s_wifi_build;
 #else
-    return true;
+static bool s_wifi_build = true;
 #endif
+
+void muse_home_set_wifi_build(bool wifi)
+{
+    s_wifi_build = wifi;
+}
+
+bool muse_home_wifi_build(void)
+{
+    return s_wifi_build;
 }
 
 static void build_battery(lv_obj_t *p, int x, int y)
