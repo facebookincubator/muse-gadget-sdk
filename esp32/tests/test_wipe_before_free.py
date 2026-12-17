@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,13 +79,15 @@ class WipeBeforeFree(unittest.TestCase):
         """The text field's copy (a Wi-Fi password, say), freed after the page took it, holds none of the text."""
         if not sys.platform.startswith('linux'):
             self.skipTest('needs the GNU linker (--wrap=free)')
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        if not shutil.which(cc[0]):
+            self.skipTest(f'no C compiler ({cc[0]})')
         source = SETTINGS.read_text()
         code = function(source, 'static void close_text(void)\n{') + function(source, 'static void on_text_ready(')
         with tempfile.TemporaryDirectory() as directory:
             d = Path(directory)
             (d / 'harness.c').write_text(HARNESS.replace('@CODE@', code))
             # Optimized as the firmware is, and unsanitized: a sanitizer's memset keeps the dead store.
-            cc = shlex.split(os.environ.get('CC', 'cc'))
             build = subprocess.run([*cc, '-O2', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
                                     '-I', str(ROOT / 'simulator/compat'), str(d / 'harness.c'),
                                     '-Wl,--wrap=free', '-o', str(d / 'harness')], capture_output=True, text=True)

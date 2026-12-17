@@ -91,7 +91,7 @@ void muse_passcode_init(void)
         muse_pass_init(&s_p, got == MUSE_PASS_LOAD_OK ? &rec : NULL, now_ms());
     }
     s_inited = true;
-    memset(&rec, 0, sizeof(rec));
+    mbedtls_platform_zeroize(&rec, sizeof(rec));
     ESP_LOGI(TAG, "passcode %s", s_p.unreadable ? "unreadable: locked at boot until a reset"
                                  : s_p.rec.on   ? "on: locked at boot"
                                                 : "off");
