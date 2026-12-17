@@ -1109,6 +1109,48 @@ static void a_side_chats_row_leaves_our_reply() {
     numbered("delta.message_done", "r", "", 7, "text", "");
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
+static void chat_event(const char *chat, const char *kind, const char *id, int seq, const char *text) {
+    char line[256];
+    snprintf(line, sizeof(line), R"({"type":"event","event":"%s","seq":%d,"payload":{"message_id":"%s","session_id":"%s","text":"%s"}})",
+             kind, seq, id, chat, text);
+    cJSON *j = cJSON_Parse(line);
+    on_event(j);
+    cJSON_Delete(j);
+}
+/* A side chat's reply, after its own user row: not ours, whatever it names. */
+static void a_side_chats_reply_isnt_ours() {
+    unacked();
+    ack_note();
+    user_row_in("main", "note", 977);
+    user_row_in("side", "s1", 978);
+    chat_event("side", "delta.message_start", "r2", 5, "");
+    chat_event("side", "delta.text_append", "r2", 6, "Wrong chat");
+    chat_event("side", "delta.message_done", "r2", 7, "");
+    assert(find_msg("r2") < 0 && !s_turn.nmsgs);
+}
+/* The same before the ack: held, then gone once the ack names our chat. */
+static void a_side_chats_reply_before_the_ack_isnt_ours() {
+    unacked();
+    user_row_in("main", "note", 977);
+    user_row_in("side", "s1", 978);
+    chat_event("side", "delta.message_start", "r2", 5, "");
+    chat_event("side", "delta.text_append", "r2", 6, "Wrong chat");
+    chat_event("side", "delta.message_done", "r2", 7, "");
+    ack_note();
+    assert(find_msg("r2") < 0);
+}
+/* Before the ack: another client's row on our chat, then a side chat's: the other client's answer naming no request is
+ * still its own. */
+static void a_side_row_before_the_ack_leaves_anothers_row() {
+    unacked();
+    user_row_in("main", "phone", 981);
+    user_row_in("side", "s1", 982);
+    numbered("delta.message_start", "a", "", 5, "text", "");
+    numbered("delta.text_append", "a", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "a", "", 7, "text", "");
+    ack_note();
+    assert(find_msg("a") < 0);
+}
 /* Before the ack: our row, a side chat's row, then our reply naming no request: ours once the ack names our chat. */
 static void a_side_chats_row_before_the_ack_leaves_our_reply() {
     unacked();
@@ -2304,6 +2346,9 @@ int main(int argc, char **argv) {
     case 136: a_side_chats_row_leaves_our_reply(); break;
     case 137: a_side_chats_newer_row_leaves_ours(); break;
     case 138: a_side_chats_row_before_the_ack_leaves_our_reply(); break;
+    case 139: a_side_chats_reply_isnt_ours(); break;
+    case 140: a_side_chats_reply_before_the_ack_isnt_ours(); break;
+    case 141: a_side_row_before_the_ack_leaves_anothers_row(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2667,6 +2712,15 @@ int main(int argc, char **argv) {
 
     def test_a_side_chats_row_before_the_ack_leaves_our_reply(self):
         self.run_case(138)
+
+    def test_a_side_chats_reply_isnt_ours(self):
+        self.run_case(139)
+
+    def test_a_side_chats_reply_before_the_ack_isnt_ours(self):
+        self.run_case(140)
+
+    def test_a_side_row_before_the_ack_leaves_anothers_row(self):
+        self.run_case(141)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)
