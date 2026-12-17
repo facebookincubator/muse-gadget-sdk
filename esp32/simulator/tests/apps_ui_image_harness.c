@@ -216,10 +216,11 @@ static int32_t make(int32_t type)
     return h;
 }
 
-/* A PNG of w x h pixels (RGBA, `depth` bits a channel, Adam7 or not) with every pixel set. */
-static unsigned char *png_of(unsigned w, unsigned h, unsigned depth, bool interlaced, size_t *len)
+/* A PNG of w x h pixels (colour type, `depth` bits a channel, Adam7 or not) with every pixel set. */
+static unsigned char *png_of(unsigned w, unsigned h, LodePNGColorType type, unsigned depth, bool adam7, size_t *len)
 {
-    size_t bytes = (size_t)w * h * 4 * (depth / 8);
+    LodePNGColorMode mode = lodepng_color_mode_make(type, depth);
+    size_t bytes = ((size_t)w * lodepng_get_bpp(&mode) + 7) / 8 * h;
     unsigned char *pixels = malloc(bytes);
     assert(pixels);
     for (size_t i = 0; i < bytes; i++) {
@@ -227,10 +228,10 @@ static unsigned char *png_of(unsigned w, unsigned h, unsigned depth, bool interl
     }
     LodePNGState st;
     lodepng_state_init(&st);
-    st.info_raw.colortype = st.info_png.color.colortype = LCT_RGBA;
+    st.info_raw.colortype = st.info_png.color.colortype = type;
     st.info_raw.bitdepth = st.info_png.color.bitdepth = depth;
     st.encoder.auto_convert = 0;
-    st.info_png.interlace_method = interlaced ? 1 : 0;
+    st.info_png.interlace_method = adam7 ? 1 : 0;
     unsigned char *out = NULL;
     assert(lodepng_encode(&out, len, pixels, w, h, &st) == 0 && out);
     lodepng_state_cleanup(&st);
@@ -238,9 +239,9 @@ static unsigned char *png_of(unsigned w, unsigned h, unsigned depth, bool interl
     return out;
 }
 
-/* A 1x1 RGBA PNG whose image data inflates to `inflated` bytes: a valid header, then far more data than its one
- * row. */
-static unsigned char *png_inflating_to(size_t inflated, size_t *len)
+/* A PNG whose header declares w x h pixels (8-bit `type`) and whose image data inflates to `inflated` bytes, far
+ * more than its scanlines. */
+static unsigned char *png_inflating_to(unsigned w, unsigned h, LodePNGColorType type, size_t inflated, size_t *len)
 {
     unsigned char *zeros = calloc(1, inflated), *z = NULL, *out = NULL;
     size_t zlen = 0, olen = 8;
@@ -250,7 +251,7 @@ static unsigned char *png_inflating_to(size_t inflated, size_t *len)
     assert(lodepng_zlib_compress(&z, &zlen, zeros, inflated, &cs) == 0);
     free(zeros);
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-    static const unsigned char ihdr[13] = {0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0};   /* 1x1, 8-bit RGBA */
+    const unsigned char ihdr[13] = {w >> 24, w >> 16, w >> 8, w, h >> 24, h >> 16, h >> 8, h, 8, type, 0, 0, 0};
     out = lv_malloc(olen);
     assert(out);
     memcpy(out, sig, sizeof(sig));
@@ -260,6 +261,33 @@ static unsigned char *png_inflating_to(size_t inflated, size_t *len)
     lv_free(z);
     *len = olen;
     return out;
+}
+
+/* Sets a picture on the image: its result, and the largest block asked for while it decoded (0 without the
+ * address sanitizer). */
+static int32_t set_watching(int32_t img, unsigned char *png, size_t len, size_t *largest)
+{
+#ifdef HARNESS_ASAN
+    s_largest = 0;
+    s_watch = true;
+#endif
+    int32_t err = gadget_ui_image_set(NULL, img, png, (uint32_t)len);
+#ifdef HARNESS_ASAN
+    s_watch = false;
+    *largest = s_largest;
+#else
+    *largest = 0;
+#endif
+    lv_free(png);
+    return err;
+}
+
+static int32_t show(int32_t img, unsigned w, unsigned h, LodePNGColorType type, unsigned depth, bool adam7,
+                    size_t *largest)
+{
+    size_t len;
+    unsigned char *png = png_of(w, h, type, depth, adam7, &len);
+    return set_watching(img, png, len, largest);
 }
 
 int main(void)
@@ -275,36 +303,40 @@ int main(void)
     lv_obj_set_size(s_root, 320, 240);
     muse_apps_ui_start();
 
-    /* Pictures an app sets show: plain and Adam7, at an odd size. */
-    int32_t img = make(GADGET_W_IMAGE);
-    size_t len;
-    unsigned char *plain = png_of(37, 23, 8, false, &len);
-    assert(gadget_ui_image_set(NULL, img, plain, (uint32_t)len) == 0);
-    lv_free(plain);
-    unsigned char *adam7 = png_of(37, 23, 8, true, &len);
-    assert(gadget_ui_image_set(NULL, img, adam7, (uint32_t)len) == 0);
-    lv_free(adam7);
-
-    /* One whose image data inflates far past its one row is refused, and the decode never asks for a block
-     * bigger than any picture of the app's may take. */
-    unsigned char *big = png_inflating_to((size_t)8 << 20, &len);
 #ifdef HARNESS_ASAN
-    __sanitizer_install_malloc_and_free_hooks(on_malloc, on_free);
-    s_largest = 0;
-    s_watch = true;
-#endif
-    assert(gadget_ui_image_set(NULL, img, big, (uint32_t)len) == GADGET_ERR_ARG);
-#ifdef HARNESS_ASAN
-    s_watch = false;
-    assert(s_largest <= (size_t)s_ui->pixel_limit * 4);
+    assert(__sanitizer_install_malloc_and_free_hooks(on_malloc, on_free));
 #else
     puts("(no address sanitizer: the largest block isn't checked)");
 #endif
-    lv_free(big);
+    const size_t limit = (size_t)s_ui->pixel_limit * 4;   /* the most any picture of the app's may take, as RGBA */
+    size_t len, largest;
+
+    /* Pictures an app sets show: at odd sizes, plain and Adam7, in colour and in grey, a byte or a bit a channel,
+     * and one as tall and narrow as the app's pixels allow. */
+    int32_t img = make(GADGET_W_IMAGE);
+    assert(show(img, 37, 23, LCT_RGBA, 8, false, &largest) == 0);
+    assert(show(img, 37, 23, LCT_RGBA, 8, true, &largest) == 0);
+    assert(show(img, 13, 7, LCT_GREY, 1, true, &largest) == 0);
+    unsigned tall = s_ui->pixel_limit * 3 / 4;
+    assert(show(img, 1, tall, LCT_GREY, 8, false, &largest) == 0);
+#ifdef HARNESS_ASAN
+    assert(largest > 0);
+#endif
+
+    /* Ones whose image data inflates past their scanlines are refused, and their decode never asks for a block
+     * bigger than any picture of the app's may take: a 1x1 colour one, and the tall grey one. */
+    size_t inflated[2] = {(size_t)8 << 20, (size_t)tall * 2 * 8};
+    unsigned heights[2] = {1, tall};
+    LodePNGColorType types[2] = {LCT_RGBA, LCT_GREY};
+    for (int i = 0; i < 2; i++) {
+        unsigned char *png = png_inflating_to(1, heights[i], types[i], inflated[i], &len);
+        assert(set_watching(img, png, len, &largest) == GADGET_ERR_ARG);
+        assert(largest <= limit);
+    }
 
     /* An image whose first pixels are a PNG file's bytes (one with 16-bit channels) is its pixels: no decoder
      * takes it for a file. */
-    unsigned char *file = png_of(32, 32, 16, false, &len);
+    unsigned char *file = png_of(32, 32, LCT_RGBA, 16, false, &len);
     static uint16_t pixels[64 * 64];
     assert(len <= sizeof(pixels));
     memcpy(pixels, file, len);

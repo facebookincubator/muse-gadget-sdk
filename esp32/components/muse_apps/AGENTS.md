@@ -236,7 +236,8 @@ compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
 `cmake/lvgl_component.cmake` doesn't see): a fix the build applies to LVGL's
 TJpgDec must cover this copy too. Decoded images and canvases share a
 pixel limit equal to the screen's pixel count. A PNG is checked against it
-from its header, and its inflate is capped at the rows that header declares,
+from its header, and its inflate is capped at the scanlines that header
+declares (its width, height, colour type, depth and interlacing),
 before anything is decoded: keep both when changing `decode_png`. An app's
 image is pixels `decode` made, never a file for LVGL: LVGL's own PNG decoder,
 which `CONFIG_LV_USE_LODEPNG` also registers, takes any image whose pixels

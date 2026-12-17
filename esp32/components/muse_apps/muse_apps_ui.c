@@ -1584,6 +1584,25 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 }
 
 #if LV_USE_LODEPNG
+/* What a PNG's image data inflates to: its scanlines, each a filter byte and ceil(w * bpp / 8) bytes, in each of
+ * Adam7's seven passes when it's interlaced. */
+static uint64_t png_scanlines(unsigned w, unsigned h, unsigned bpp, bool adam7)
+{
+    if (!adam7) {
+        return (uint64_t)h * (1 + ((uint64_t)w * bpp + 7) / 8);
+    }
+    static const uint8_t IX[7] = {0, 4, 0, 2, 0, 1, 0}, IY[7] = {0, 0, 4, 0, 2, 0, 1};
+    static const uint8_t DX[7] = {8, 8, 4, 4, 2, 2, 1}, DY[7] = {8, 8, 8, 4, 4, 2, 2};
+    uint64_t total = 0;
+    for (int i = 0; i < 7; i++) {
+        uint64_t pw = ((uint64_t)w + DX[i] - IX[i] - 1) / DX[i], ph = ((uint64_t)h + DY[i] - IY[i] - 1) / DY[i];
+        if (pw && ph) {
+            total += ph * (1 + (pw * bpp + 7) / 8);
+        }
+    }
+    return total;
+}
+
 static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, image_t **out)
 {
     unsigned w = 0, h = 0;
@@ -1593,6 +1612,8 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     /* LVGL's lodepng unfilters into a buffer of 4 bytes a pixel before it
      * converts: 16-bit channels (up to 8 bytes a pixel) would overrun it. */
     unsigned depth = st.info_png.color.bitdepth;
+    unsigned bpp = lodepng_get_bpp(&st.info_png.color);
+    bool adam7 = st.info_png.interlace_method != 0;
     lodepng_state_cleanup(&st);
     if (err || !w || !h || w > 0xFFFF || h > 0xFFFF || depth > 8) {
         return GADGET_ERR_ARG;
@@ -1600,15 +1621,16 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     if ((uint64_t)w * h > max_pixels) {
         return GADGET_ERR_NO_MEMORY;
     }
-    /* Bounded before it inflates: the rows the header declares (Adam7's
-     * seven passes add at most a pixel and a filter byte to each of their
-     * ~2h rows) and nothing else. No text chunks, a colour profile of 64 KB
-     * at most. A file whose image data inflates past that is refused there,
-     * before the app's budget is asked for any of it. */
+    /* Bounded before it inflates: the scanlines the header declares and
+     * nothing else (lodepng checks a picture's size only once it has
+     * inflated it, and grows its buffer by half again as it goes). No text
+     * chunks, a colour profile of 64 KB at most. A file whose image data
+     * inflates past that is refused there, before the app's budget is asked
+     * for any of it. */
     unsigned hw = w, hh = h;
-    uint64_t rows = (uint64_t)w * h * 4 + (uint64_t)h * 16 + 256;
-    if (rows > SIZE_MAX / 2) {
-        return GADGET_ERR_NO_MEMORY;
+    uint64_t rows = png_scanlines(w, h, bpp, adam7);
+    if (!bpp || rows > SIZE_MAX / 2) {
+        return GADGET_ERR_ARG;
     }
     lodepng_state_init(&st);
     st.info_raw.colortype = LCT_RGBA;
