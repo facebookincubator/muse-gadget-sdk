@@ -216,7 +216,9 @@ static void session_tokens_release(void) {}
 static void ble_server_send_pairing_status(const char *s, uint32_t g) { (void)s; (void)g; }
 static void stop_setup_ble(const char *why) { (void)why; }
 static bool owner_data_restart_owed(void) { return false; }
-static void owner_data_sweep_before_answer(void) {}
+static bool owner_data_sweep_before_answer(void) { return true; }
+/* app.c's sweep before auth_ok and its failure path (test_link_gadget_setup.py runs it): no owner change here. */
+static bool sweep_before_answer(uint32_t g) { (void)g; return !owner_data_restart_owed() || owner_data_sweep_before_answer(); }
 static void vTaskDelay(int ticks) { (void)ticks; }
 static void restart_after_setup_reset(void) {}
 
@@ -275,6 +277,7 @@ static void wifi_commit(bool reprovisioning, uint32_t session_generation) {
     bool joined = true;
     bool vm_checked = false;
 @WIFI_COMMIT@
+done:   /* the path's own exit (on_provision) */
     (void)wifi_before;
     (void)joined;
 }

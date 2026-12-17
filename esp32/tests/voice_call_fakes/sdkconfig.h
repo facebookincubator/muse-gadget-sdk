@@ -22,4 +22,7 @@
 #define CONFIG_MUSE_REALTIME_VOICE_APP_ID "hatch-web"
 #define CONFIG_MUSE_REALTIME_VOICE_IDLE_S 45
 #define CONFIG_MUSE_REALTIME_VOICE_MAX_S 900
+#ifndef CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS   /* (a test may build it off) */
+#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS 1   /* (the harness defines the hooks: muse_voice_call_harness.cpp) */
+#endif
 #endif

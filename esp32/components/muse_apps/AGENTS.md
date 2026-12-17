@@ -221,9 +221,21 @@ remove. Secondary steps down; primary opens on release. A primary long
 press asks to remove if secondary exists to cancel; holding on to 2 s
 closes instead. Keyboards use arrows, Enter and Esc.
 
-The apps overlay enables LVGL PNG/JPEG decoders (`CONFIG_LV_USE_LODEPNG`,
-`CONFIG_LV_USE_TJPGD`; no progressive JPEG). Decoded images and canvases
-share a pixel limit equal to the screen's pixel count. `ui_image_load`
+The apps overlay enables LVGL's PNG decoder (`CONFIG_LV_USE_LODEPNG`). JPEG
+(no progressive) goes through LVGL's TJpgDec compiled into this component
+under private names (`muse_apps_tjpgd.c`: `muse_apps_jd_*`). LVGL's own
+copy (`CONFIG_LV_USE_TJPGD`) stays off: its global `jd_prepare`/`jd_decomp`
+take another `JDEC` layout than the ROM's that the face, `display.draw_url`
+and the Watcher's camera decode with (`rom/tjpgd.h`), and on the ESP32, S3
+and C3 they replace the ROM's for every caller. `cmake/rom_tjpgd.cmake`
+refuses it beside any `rom/tjpgd.h` caller and checks each linked image on
+a chip with the ROM decoder (it catches another copy where the ROM linker
+script only `PROVIDE`s the decoder: ESP32, S3, C3), from `main`'s CMake, so
+products are checked too. `muse_apps_tjpgd.c`
+compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
+`cmake/lvgl_component.cmake` doesn't see): a fix the build applies to LVGL's
+TJpgDec must cover this copy too. Decoded images and canvases share a
+pixel limit equal to the screen's pixel count. `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 
@@ -311,9 +323,10 @@ via USB. `--vm PATH` runs a VM app; `--install PATH`/`--install-file APP`
 install, with `--id`, `--name`, `--icon`, `--color` overrides. `--run ID`,
 `--remove ID`, `--list`, `--launcher` and `--key` drive the remaining app
 controls. `--files`, `--file-put PATH`, `--file-upload FILE` (USB up to
-256 KB), `--file-remove NAME` drive files. `--put PATH APP` writes to the
-VM with gadget credentials (`POST /fs/upload`), only in an app's folder
-(`workspace/gadgets/apps/<name>/`). `--stop`, `--status`, `--logs`, `--api`
+256 KB), `--file-remove NAME` drive files. `--put PATH FILE` writes an app,
+or any file it reads (a sound, an image), to the VM with gadget credentials
+(`POST /fs/upload`), only in an app's folder (`workspace/gadgets/apps/<name>/`):
+an app goes in as `app.wasm`, another file under its own name. `--stop`, `--status`, `--logs`, `--api`
 (`--out api.capabilities.json` for `build.py --capabilities`), `--lvgl-api`
 (`--out lvgl.capabilities.json`, beside a standalone `build.py`) and `--event TYPE,A,B` support
 bench checks. `include/muse_apps.h` lists console lines, including

@@ -47,7 +47,7 @@ void muse_hatch_report_vm(const char *vm_id)
 
 bool muse_hatch_configured(void)
 {
-    return muse_settings_hatch_token_len() > 0 || muse_link_hatch_linked();
+    return muse_settings_device_token_len() > 0 || muse_link_hatch_linked();
 }
 
 void muse_hatch_test(void)

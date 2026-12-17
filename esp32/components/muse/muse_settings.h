@@ -53,7 +53,7 @@ typedef enum {
     MUSE_SETTING_SLEEP,
     MUSE_SETTING_WIFI,          /* on/off or credentials */
     MUSE_SETTING_BLE,
-    MUSE_SETTING_HATCH,
+    MUSE_SETTING_SERVER,
     MUSE_SETTING_VOICE_NOTES,
 #if CONFIG_MUSE_AVATAR_SYNC
     MUSE_SETTING_AVATAR,
@@ -102,7 +102,7 @@ esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
 /* Called on the writer's task each time the hand-set token is written or erased
- * (muse_settings_set_hatch_token, muse_settings_forget_owner), whether or not
+ * (muse_settings_set_device_token, muse_settings_forget_owner), whether or not
  * the store took it: the musegadgets glue reads set up again, so a gadget with
  * only a hand-set token is set up there too. stored: a token was stored or
  * replaced, or a write may have been half taken (a new owner's token: proofs
@@ -113,7 +113,7 @@ void muse_settings_set_token_observer(void (*cb)(bool stored));
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
 int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
-int muse_settings_brightness(void);     /* 10..100 */
+int muse_settings_brightness(void);     /* muse_settings_brightness_min()..100 */
 int muse_settings_sleep_s(void);        /* 0 = never */
 #if CONFIG_MUSE_MOTION_GESTURES
 bool muse_settings_lift_wake(void);
@@ -152,10 +152,10 @@ void muse_settings_set_photo_notes(bool on);
 #endif
 
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1]);
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
-size_t muse_settings_hatch_token_len(void);
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]);
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]);
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]);
+size_t muse_settings_device_token_len(void);
 /* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
  * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
  * still need the passkey bond). */
@@ -183,8 +183,21 @@ bool muse_settings_volume_is_ram(void);
 int muse_settings_saved_speaker_volume(void);
 void muse_settings_set_mic_gain(int db);
 void muse_settings_set_brightness(int pct);
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* The lowest brightness a person can choose: what the device set (1..100, before muse_settings_init()), else 10. */
+int muse_settings_brightness_min(void);
+void muse_settings_set_brightness_min(int pct);
+#else
+/* The lowest brightness a person can choose (CONFIG_MUSE_BRIGHTNESS_FLOOR lets the device set its own). */
+static inline int muse_settings_brightness_min(void) { return 10; }
+#endif
 void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
+/* Display > Rotation: how far the watch is turned clockwise, in quarters (0-3);
+ * the board applies it at boot (muse_board_t.set_rotation), so a change takes a restart. */
+int muse_settings_rotation(void);
+/* Not ESP_OK: the store doesn't hold it; muse_settings_rotation() reads back what it does hold. */
+esp_err_t muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
 /* The vibration motor's buzz at the talk threshold; a client's
@@ -211,13 +224,16 @@ void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 void muse_settings_set_wakeword_on(bool on);
+/* The wake word setting as saved, read back from flash: what the next boot
+ * does (an off that couldn't be saved reads as still on). */
+bool muse_settings_wakeword_saved(void);
 #endif
 /* A network name is remembered first among the saved ones and joined now;
  * an empty ssid forgets every saved network. */
 void muse_settings_set_wifi(const char *ssid, const char *pass);
 /* False, changing nothing, for a server this build doesn't allow
  * (muse_server_hosts.h); empty means the default. */
-bool muse_settings_set_hatch_host(const char *host);
-void muse_settings_set_hatch_vm(const char *vm);
+bool muse_settings_set_server_host(const char *host);
+void muse_settings_set_vm_id(const char *vm);
 /* append=true adds to the stored token (for chunked BLE writes). */
-esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
+esp_err_t muse_settings_set_device_token(const char *token, bool append);

@@ -545,7 +545,50 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     return true;
 }
 
-void led_status_draw_done(void) {
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// The daily wake's view of the panel: whether the refresh after the rows
+// works, and how many images it was told about.
+static bool g_refresh_fails, g_refresh_skipped;
+static int g_shown, g_wake_drawn;
+
+void daily_wake_drawn(void);   // the fake below
+
+int led_status_take_shown(bool counts) {
+    int shown = g_shown;
+    g_shown = 0;
+    if (shown > 0 && counts) daily_wake_drawn();   // as epaper_status.c marks it, under the panel's lock
+    return shown;
+}
+
+void daily_wake_drawn(void) {
+    ++g_wake_drawn;
+}
+
+// The image the panel showed is gone (a broken download's rows over it).
+static int g_wake_gone;
+
+void daily_wake_image_gone(void) {
+    ++g_wake_gone;
+}
+
+// The after-command minute restarts while the download still holds its slot,
+// so the board stays up to send the result.
+static int g_wake_commands;
+
+void daily_wake_command(void) {
+    CHECK(!image_fetch_claim(), "the after-command minute restarted after the download slot opened");
+    ++g_wake_commands;
+}
+#endif
+
+static bool g_draw_ok = true;   // what the screen's refresh does
+
+bool led_status_draw_done(void) {
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    if ((g_rows_drawn || g_jpeg_pixels) && !g_refresh_skipped) g_shown = g_refresh_fails ? -1 : 1;
+    if (g_refresh_fails) return false;   // as the panel's draw_done() reports it
+#endif
+    return g_draw_ok;
 }
 
 static int g_gray_begins, g_gray_refreshes, g_status_restores;
@@ -559,6 +602,9 @@ void led_status_draw_gray_begin(void) {
 bool led_status_draw_gray_done(int levels) {
     CHECK(levels == 16 && g_rows_drawn == 4, "expected a complete 16-gray image");
     ++g_gray_refreshes;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    g_shown = g_gray_ok ? 1 : -1;   // as the panel's draw_done() reports it
+#endif
     return g_gray_ok;
 }
 
@@ -801,6 +847,67 @@ static void test_vm_file_is_drawn(void) {
     CHECK(!g_cancels, "a finished request needs no cancel");
     CHECK(g_opens == 0, "no HTTP for a VM file");
 }
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// Only a whole image the panel shows ends the daily wake's wait; a refresh
+// that fails is reported, so Muse sends it again.
+static void test_daily_wake_draws(void) {
+    reset_server();
+    reset_vm(5 * ROW_BYTES);
+    g_wake_drawn = 0;
+    g_wake_commands = 0;
+    fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_result.ok && g_wake_drawn == 1, "a whole image: %s, %d", g_result.message, g_wake_drawn);
+
+    // The rows of a transfer that broke off show, but aren't the image.
+    reset_server();
+    reset_vm(2500 * ROW_BYTES);
+    g_drop_at = 20000;   // during the second range
+    g_wake_drawn = 0;
+    g_wake_gone = 0;
+    g_wake_commands = 0;
+    fetch_vm("big.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(!g_result.ok && g_rows_drawn > 0, "a broken transfer: %s, %d rows", g_result.message, g_rows_drawn);
+    CHECK(g_wake_drawn == 0, "a broken transfer ended the wait");
+    // ...and its rows went up over the last image: that one no longer counts.
+    CHECK(g_wake_gone == 1, "a broken transfer's rows left the last image counted (%d)", g_wake_gone);
+
+    // A whole download the panel failed to show.
+    reset_server();
+    reset_vm(5 * ROW_BYTES);
+    g_refresh_fails = true;
+    g_wake_drawn = 0;
+    g_wake_commands = 0;
+    fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    g_refresh_fails = false;
+    expect_failure("refresh failed");
+    CHECK(strcmp(g_result.code, "display_failed") == 0, "code %s", g_result.code);
+    CHECK(g_wake_drawn == 0, "a failed refresh ended the wait");
+
+    // The status screen took the panel back before the refresh.
+    reset_server();
+    reset_vm(5 * ROW_BYTES);
+    g_refresh_skipped = true;
+    g_wake_drawn = 0;
+    g_wake_commands = 0;
+    fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    g_refresh_skipped = false;
+    expect_failure("image replaced before it showed");
+    CHECK(g_wake_drawn == 0, "a skipped refresh ended the wait");
+
+    // An empty file draws nothing, and that is no failure.
+    reset_server();
+    reset_vm(0);
+    g_wake_commands = 0;
+    fetch_vm("empty.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_result.ok && g_wake_drawn == 0, "empty file: %s", g_result.message);
+}
+#endif
 
 static void test_vm_missing_file(void) {
     reset_server();
@@ -1096,8 +1203,25 @@ static void test_gray_refresh_result(void) {
     }
 }
 
+// A colour image whose e-paper refresh fails says so, and the status comes back;
+// after a download that broke off too (i == 2), which stays its error.
+static void test_refresh_result(void) {
+    for (int i = 0; i < 3; ++i) {
+        reset_server();
+        add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES + (i == 2)});
+        g_status_restores = 0;
+        g_draw_ok = i == 0;
+        fetch("https://host/img");
+        CHECK(g_result.ok == (i == 0), "wrong result for case %d", i);
+        CHECK(g_status_restores == (i != 0), "case %d: status restored %d times", i, g_status_restores);
+        if (i) CHECK((strcmp(g_result.code, "display_failed") == 0) == (i == 1), "case %d: code %s", i, g_result.code);
+    }
+    g_draw_ok = true;
+}
+
 int main(void) {
     test_gray_refresh_result();
+    test_refresh_result();
     test_a_url_that_isnt_https_is_refused();
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();
@@ -1108,6 +1232,9 @@ int main(void) {
     test_jpeg_without_sof0_is_refused();
     test_jpeg_block_larger_than_the_buffer_is_refused();
     test_vm_file_is_drawn();
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    test_daily_wake_draws();
+#endif
     test_vm_missing_file();
     test_vm_large_file_is_read_in_ranges();
     test_vm_file_of_whole_ranges_ends_on_416();

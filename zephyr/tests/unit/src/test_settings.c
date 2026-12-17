@@ -21,6 +21,7 @@
 
 #include "fakes.h"
 #include "mg_settings.h"
+#include "mg_setup_store.h"
 
 static void *setup(void)
 {
@@ -257,6 +258,39 @@ ZTEST(settings, test_format_remembered)
 
 	zassert_equal(mg_settings_apply(defaults, sizeof(defaults), &bad), 0);
 	zassert_equal(mg_settings_apply(q0, sizeof(q0), &bad), 0);
+}
+
+/* While a re-setup's erase of the last owner's settings is owed (one a boot
+ * couldn't finish), the new owner's settings aren't saved: that erase would
+ * take them later. Saved once it's done. */
+ZTEST(settings, test_not_saved_while_owner_erase_owed)
+{
+	static const uint8_t k[MG_SETUP_K_LEN];
+	const uint8_t on[] = {mg_setting_parameter_audio_queue_enabled, 1};
+	const uint8_t off[] = {mg_setting_parameter_audio_queue_enabled, 0};
+	uint8_t bad;
+
+	if (mg_setup_store_complete()) {
+		zassert_ok(mg_setup_store_erase());
+	}
+	(void)settings_delete("mg/cfg"); /* nothing stored: a load gives the defaults */
+	zassert_ok(mg_setup_store_commit("first", 5, "one", 3, k));
+	zassert_ok(mg_setup_store_commit("second", 6, "two", 3, k)); /* again: an owner change */
+	zassert_true(mg_setup_store_owner_due());
+	zassert_equal(mg_settings_apply(on, sizeof(on), &bad), 0); /* set up: saved at once */
+	mg_settings_reset();
+	zassert_equal(mg_settings_load(), 0);
+	zassert_equal(mg_settings_get()->audio_queue_enabled, 0, "saved while the erase was owed");
+
+	zassert_ok(mg_setup_store_owner_gone());
+	zassert_equal(mg_settings_apply(on, sizeof(on), &bad), 0);
+	mg_settings_reset();
+	zassert_equal(mg_settings_load(), 0);
+	zassert_equal(mg_settings_get()->audio_queue_enabled, 1, "not saved once the erase was done");
+
+	/* Back to defaults, not set up, for the other suites. */
+	zassert_equal(mg_settings_apply(off, sizeof(off), &bad), 0);
+	zassert_ok(mg_setup_store_erase());
 }
 
 ZTEST_SUITE(settings, NULL, setup, before, NULL, NULL);

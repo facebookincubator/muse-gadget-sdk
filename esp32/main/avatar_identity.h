@@ -68,8 +68,11 @@ static inline bool avatar_identity_json_ok(const char *json, size_t len) {
     return !quoted && !depth;
 }
 struct cJSON;
-/* A {"light": URL, "dark": URL} object's light URL, else its dark one; only a
- * URL avatar_identity_url_ok accepts. NULL when neither is. */
+/* A {"light": URL, "dark": URL} object's dark URL, else its light one (as the
+ * avatar face picks); only a URL avatar_identity_url_ok accepts. NULL when
+ * neither is. avatar_identity_parse picks the still the same way, except with
+ * CONFIG_MUSE_AVATAR_WHITE_MATTE, light first: the matte makes its white
+ * background transparent. */
 const char *avatar_identity_pick_url(const struct cJSON *urls, size_t cap);
 /* A strong ETag safe to keep and send back: "..." of visible ASCII without
  * quotes or backslashes inside, short enough for avatar_identity_t. A weak

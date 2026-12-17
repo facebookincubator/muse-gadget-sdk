@@ -39,6 +39,7 @@
 
 #include "diagnostic_log.h"
 #include "identity.h"
+#include "reset_reason.h"
 #include "wifi_mgr.h"
 
 #define BUG_REPORT_SCHEMA_VERSION 1
@@ -86,28 +87,6 @@ static void *log_buffer_alloc(size_t len) {
 #else
     return malloc(len);
 #endif
-}
-
-static const char *reset_reason_name(esp_reset_reason_t reason) {
-    switch (reason) {
-        case ESP_RST_POWERON: return "power_on";
-        case ESP_RST_EXT: return "external";
-        case ESP_RST_SW: return "software";
-        case ESP_RST_PANIC: return "panic";
-        case ESP_RST_INT_WDT: return "interrupt_watchdog";
-        case ESP_RST_TASK_WDT: return "task_watchdog";
-        case ESP_RST_WDT: return "watchdog";
-        case ESP_RST_DEEPSLEEP: return "deep_sleep";
-        case ESP_RST_BROWNOUT: return "brownout";
-        case ESP_RST_SDIO: return "sdio";
-        case ESP_RST_USB: return "usb";
-        case ESP_RST_JTAG: return "jtag";
-        case ESP_RST_EFUSE: return "efuse";
-        case ESP_RST_PWR_GLITCH: return "power_glitch";
-        case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
-        case ESP_RST_UNKNOWN:
-        default: return "unknown";
-    }
 }
 
 static const char *ota_state_name(esp_ota_img_states_t state) {

@@ -58,9 +58,26 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - On low battery (≤ 20% or ≤ 3500 mV on battery power), servo torque is released and base LEDs turn off automatically.
 - While the screen is asleep (or the robot is powering off), torque is released and the LEDs are off, and nothing is written to the servos or LEDs until it wakes.
 
-### 3. Base RGB LED Ring (12x WS2812C)
+### 3. RGB LEDs (12x WS2812C, two rows of 6)
+- **Power:** the LEDs run on the CoreS3's 5 V bus. At boot the board switches it on the way M5Stack's own firmware
+  does: the CoreS3's boost (`BOOST_EN`, AW9523 P1_7) first, then its switch onto the M-Bus 5 V (`BUS_OUT_EN`, P0_1),
+  precharged with eight short pulses. The AXP2101's DCDC under-voltage power-off is held off meanwhile and, unlike
+  M5Stack's script, put back on after (to its power-on value, whatever an interrupted switch-on or another firmware
+  left). The hold-off, the restore, the boost and the switch's close and open are read back from the chips; the
+  pulses go by their writes' status. Without the bus on, the PY32 takes the colours but the LEDs stay dark. The bus
+  then stays on for the whole boot, on battery and with the screen dark too (its standby draw hasn't been measured),
+  as with M5Stack's firmware; with no body answering, it goes off again.
+- **When it fails:** if the bus can't be switched on, the LEDs stay dark and the firmware carries on without them
+  (on USB the head still moves with the bus off; not checked on battery alone). If the body's power can't be
+  confirmed (the AXP2101 unreadable in three reads, or the bus not confirmed off or the protection not confirmed on
+  after about a second of retries), the servos are told to let go and nothing else drives the body until the next
+  boot (the LEDs stay as they were); the firmware goes on starting the screen and voice. In SAFE mode the servos are
+  told to let go, the bus is switched off (the boost only once the switch reads open), and the protection goes back
+  on if it was left off.
+- **Dark when it should be:** with the LEDs powered, they go dark at idle's settle even when torque was already
+  off, and stay dark through a boot on a low battery or before the first battery reading.
 - **Idle:** Off to conserve battery (saves ~80 mA).
-- **Listening:** Glowing soft cyan/blue pulsing ring.
+- **Listening:** Glowing soft cyan/blue pulsing.
 - **Thinking:** Gentle purple/magenta shimmering glow.
 - **Speaking:** Responsive turquoise glow modulated by voice amplitude.
 

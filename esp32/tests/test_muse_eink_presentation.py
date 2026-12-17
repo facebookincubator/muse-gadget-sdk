@@ -107,7 +107,7 @@ class MuseEinkWifiOwnershipTest(_CompiledFixture):
             "wifi_drawing_pipeline.inc": section(ui, "int line_height(", "static void dot("),
             "wifi_page.inc": section(settings, "static void page_wifi(", "static void page_proxy("),
             "wifi_draw.inc": section(ui, "static void draw(", "static void set_page("),
-            "wifi_tick.inc": section(settings, "static bool is_saved(", "static void tick_hatch("),
+            "wifi_tick.inc": section(settings, "static bool is_saved(", "static void tick_muse("),
             "wifi_input.inc": section(ui, "static void handle_touch(", "static void ui_task("),
             "status_types.inc": section((ROOT / "components/muse/muse_settings.h").read_text(), "#define MUSE_SSID_MAX", "#define MUSE_MIC_GAIN_MAX")
                 + section((ROOT / "components/muse/muse_ble.h").read_text(), "typedef enum {", "struct ble_gatt_svc_def;")
@@ -116,11 +116,11 @@ class MuseEinkWifiOwnershipTest(_CompiledFixture):
                 + section((ROOT / "components/muse/muse_battery.h").read_text(), "typedef struct {", "void muse_battery_init("),
             "status_globals.inc": section(settings, "/* Muse. */", "/* Sound. */")
                 + section(settings, "/* Battery. */", "/* Text entry. */"),
-            "status_tick.inc": section(settings, "static void tick_hatch(", "static void tick_sound(")
+            "status_tick.inc": section(settings, "static void tick_muse(", "static void tick_sound(")
                 + section(settings, "static void set_pm(", "static void tick_proxy("),
-            "status_page.inc": section(settings, "static void page_hatch(", "static void page_sound(")
+            "status_page.inc": section(settings, "static void page_muse(", "static void page_sound(")
                 + section(settings, "static void page_battery(", "static void page_power("),
-            "status_actions.inc": section(settings, "    case ACT_HATCH_RESET:", "    case ACT_HATCH_HOST:")
+            "status_actions.inc": section(settings, "    case ACT_MUSE_RESET:", "    case ACT_MUSE_HOST:")
                 + section(settings, "    case ACT_BLE_FORGET:", "    case ACT_SPK_SW:")
                 + section(settings, "    case ACT_BATT_RESET:", "    case ACT_POWER_OFF:"),
             "wifi_actions.inc": section(settings, "    case ACT_WIFI_AP:", "    case ACT_WIFI_PROXY:"),

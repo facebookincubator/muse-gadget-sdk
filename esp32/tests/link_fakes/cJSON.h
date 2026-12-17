@@ -56,6 +56,7 @@ cJSON *cJSON_CreateArray(void);
 cJSON *cJSON_CreateString(const char *string);
 int cJSON_AddItemToArray(cJSON *array, cJSON *item);
 void cJSON_DeleteItemFromArray(cJSON *array, int which);
+void cJSON_DeleteItemFromObject(cJSON *object, const char *string);
 cJSON *cJSON_AddItemToObject(cJSON *object, const char *name, cJSON *item);
 cJSON *cJSON_AddStringToObject(cJSON *object, const char *name, const char *string);
 cJSON *cJSON_AddBoolToObject(cJSON *object, const char *name, int boolean);

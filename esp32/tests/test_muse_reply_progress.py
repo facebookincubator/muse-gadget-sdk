@@ -35,7 +35,7 @@ class ReplyProgress(unittest.TestCase):
 #define CAPTION_LEN(t) strlen(t)
 enum {TTS_NONE,TTS_QUEUED,TTS_ACTIVE,TTS_FINISHED};
 struct msg_t { size_t len; int tts; uint32_t pcm_start,pcm_frames,pcm_end; };
-static struct { int nmsgs; msg_t msgs[3]; char *texts; } s_turn;
+static struct { int nmsgs; msg_t msgs[3]; char *texts; bool taken_back; } s_turn;
 static size_t caption_at;
 static bool muse_hatch_caption_at(const char *,size_t at,char *,size_t) {caption_at=at;return true;}
 ''' + functions + r'''
@@ -82,6 +82,9 @@ int main() {
  assert(muse_turn_progress(12*MIC_RATE,&message)==1);
  s_turn.nmsgs=0;
  assert(muse_turn_progress(0,&message)==0 && message==-1);
+ assert(!muse_hatch_turn_caption(0,page,sizeof(page)));   /* nothing to show: the caption stays */
+ s_turn.taken_back=true;   /* the reply shown was taken back: nothing in its place */
+ assert(muse_hatch_turn_caption(0,page,sizeof(page)) && !page[0]);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

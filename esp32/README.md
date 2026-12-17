@@ -326,12 +326,13 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-S3-ePaper-1.54G | Status on a 1.54" e-paper, four colours, push-to-talk | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | Status on a 7.5" e-paper, black and white images | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | Status on a 7.3" e-paper, six-colour images | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1002, daily wake | The same, on battery: deep sleep outside a morning window (`docs/power/reterminal-e1002-daily-wake.md`) | `tools/board.sh reterminal-e1002-daily build` |
 | Seeed reTerminal E1003 | Status on a 10.3" e-paper, black and white images | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | 3.97" portrait e-paper UI on FreeInk, touch, PDM voice notes, battery, SD and SHT40 | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
-| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk, opt-in "Hey Muse" wake word; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
@@ -510,7 +511,11 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
-The wake word (off by default; no board overlay enables it) runs its model
+On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
+and listening is turned on over USB: the web flasher's Device settings, or
+`wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
+
+The wake word (off by default; on the full UI no board overlay enables it) runs its model
 with the ExecuTorch runtime and ESP-NN delegate
 and TensorFlow Lite Micro's microfrontend, which come from the ESP
 Component Registry only into builds with `MUSE_WAKEWORD_ENABLE`;
@@ -565,12 +570,15 @@ speaker don't have it, and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
+- When you hang up, the "Call ended" message clears within ten seconds.
+  A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the
   connection drops mid-call, the gadget ends that call on Muse when it
   reconnects (not after a power loss or restart: Muse ends it a minute or so
-  later).
+  later, unless the platform keeps it with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL`).
 - On the Voice PE, the mute switch hangs up, and nothing the mic picked up
   after it went on is sent.
 - Muse doesn't say hello unless you turn that on
@@ -705,10 +713,12 @@ their upstream licenses:
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
-- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c),
-  LVGL 9.6.0's image-transform row walks, kept verbatim as the fixture for
-  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
-  retains LVGL's notice.
+- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c)
+  and [`image_area_9.6.0.c`](tests/vectors/lvgl/image_area_9.6.0.c), LVGL
+  9.6.0's image-transform row walks and `lv_image_buf_get_transformed_area`,
+  kept verbatim as the fixtures for
+  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), are MIT
+  and retain LVGL's notice.
 - [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
   [`snapshot_9.6.0.c`](tests/vectors/lvgl/snapshot_9.6.0.c) and
   [`display_9.6.0.c`](tests/vectors/lvgl/display_9.6.0.c), LVGL 9.6.0's
@@ -783,9 +793,13 @@ their upstream licenses:
   Espressif's copyright, as the file's header says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
-  the font embedding exception), Noto Sans SC (SIL OFL 1.1) and Montserrat
-  Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat Medium
-  and SemiBold (SIL OFL 1.1); see its README.
+  the font embedding exception; see
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
+  Sans SC (SIL OFL 1.1; see
+  [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
+  Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
+  Medium and SemiBold (SIL OFL 1.1; see
+  [`LICENSE-montserrat.txt`](components/muse/fonts/LICENSE-montserrat.txt)); see its README.
 - [`components/muse/fonts/muse_font_emoji_16.c`](components/muse/fonts/muse_font_emoji_16.c),
   the captions' emoji (`CONFIG_MUSE_EMOJI`), are 190 Twemoji v16.0.1 graphics
   by Twitter, Inc, jdecked and other contributors, scaled to 16 px: CC-BY 4.0.
@@ -794,7 +808,8 @@ their upstream licenses:
 - [`main/fonts/epaper_154g_caption_font.h`](main/fonts/epaper_154g_caption_font.h),
   the Waveshare 1.54G's reply font, is a subset of GNU Unifont 16.0.04 (SIL OFL
   1.1, or GPL-2.0+ with the font embedding exception); see
-  [`main/fonts/README.md`](main/fonts/README.md).
+  [`main/fonts/README.md`](main/fonts/README.md) and
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt).
 - [`components/muse/eink/fonts/`](components/muse/eink/fonts/), the e-ink UI's
   fonts, are subsets of Montserrat (SIL OFL 1.1), unscii (public domain) and
   Font Awesome 5 Free (SIL OFL 1.1); see its README.

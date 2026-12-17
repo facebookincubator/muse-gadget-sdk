@@ -393,6 +393,38 @@ def test_decoder_rejects_oversize_messages():
         MessageDecoder().feed(struct.pack("<I", 1 << 30))
 
 
+def test_decoder_returns_the_messages_before_a_bad_length_then_refuses():
+    decoder = MessageDecoder()
+    assert decoder.feed(encode_message({"a": 1}) + struct.pack("<I", 1 << 30) + encode_message({"b": 2})) == [{"a": 1}]
+    with pytest.raises(ValueError):
+        decoder.check()
+    with pytest.raises(ValueError):
+        decoder.feed(encode_message({"c": 3}))
+
+
+@pytest.mark.parametrize("event", ["link.unpaired", "node.unpaired"])
+def test_a_removal_followed_by_a_bad_frame_in_the_same_chunk_still_unpairs(event):
+    # The removal is complete before the length that breaks the control stream: it counts.
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        await vm.send_frame(ServiceFrame.body_chunk(vm.stream_id, BodyChunk(
+            data=encode_message({"type": "evt", "event": event}) + struct.pack("<I", 0xFFFFFFFF))))
+        assert await asyncio.wait_for(task, 2) is Outcome.UNPAIRED
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
+def test_a_bad_frame_after_other_messages_still_ends_the_session():
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        await vm.send_frame(ServiceFrame.body_chunk(vm.stream_id, BodyChunk(
+            data=encode_message({"type": "evt", "event": "something.else"}) + struct.pack("<I", 0xFFFFFFFF))))
+        with pytest.raises(ValueError):
+            await asyncio.wait_for(task, 2)
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
 def test_decoder_drops_messages_that_are_not_utf8():
     garbage = b'{"a":"\xff"}'
     data = struct.pack("<I", len(garbage)) + garbage + encode_message({"b": 2})
@@ -1618,3 +1650,49 @@ def test_a_pairing_gone_while_the_connection_opens_sends_no_upgrade(monkeypatch)
         assert requests == []
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status, outcome", [
+    (502, Outcome.UNREACHABLE), (503, Outcome.UNREACHABLE), (504, Outcome.UNREACHABLE),
+    (401, Outcome.AUTH_REJECTED), (403, Outcome.FORBIDDEN),
+])
+def test_a_refused_upgrade_says_whether_the_vm_could_be_reached(monkeypatch, status, outcome):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from musegadget import link_client
+
+    async def connect(url, **options):
+        raise InvalidStatus(Response(status, "", Headers()))
+
+    monkeypatch.setattr(link_client, "_connect_within_origin", lambda: connect)
+
+    async def scenario():
+        session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok",
+                              device=DEVICE, run_command=lambda *args: {"ok": True, "payload": {}})
+        return await session.run(asyncio.Event())
+
+    assert asyncio.run(scenario()) is outcome
+
+
+def test_another_refused_upgrade_still_fails_the_session(monkeypatch):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from musegadget import link_client
+
+    for status in (404, 500, 501, 505):   # another 5xx is the edge's own trouble: no wake fixes it
+        async def connect(url, status=status, **options):
+            raise InvalidStatus(Response(status, "", Headers()))
+
+        monkeypatch.setattr(link_client, "_connect_within_origin", lambda connect=connect: connect)
+
+        async def scenario():
+            session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok",
+                                  device=DEVICE, run_command=lambda *args: {"ok": True, "payload": {}})
+            return await session.run(asyncio.Event())
+
+        with pytest.raises(InvalidStatus):
+            asyncio.run(scenario())

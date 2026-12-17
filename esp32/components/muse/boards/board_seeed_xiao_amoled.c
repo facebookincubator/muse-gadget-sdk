@@ -72,6 +72,7 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_heap_caps.h"
@@ -185,6 +186,8 @@ _Static_assert(LCD_ROTATION != 90 || LCD_H_RES == LCD_V_RES, "a quarter turn nee
 #define EXP_OUTPUTS (EXP_LCD_RST | EXP_TP_RST | EXP_PA_EN | EXP_SD_EN | EXP_AUDIO_EN | EXP_LCD_VCI_EN | \
                      EXP_LCD_VBAT | EXP_ADC_EN | EXP_IMU_CS | EXP_LCD_VCI)
 #define EXP_LCD_RAILS (EXP_LCD_VCI | EXP_LCD_VBAT | EXP_LCD_VCI_EN)
+#define EXP_INPUTS ((uint16_t)~EXP_OUTPUTS)
+#define EXP_KEYS (EXP_KEY_ENTER | EXP_KEY_BACK)
 
 #define DEBOUNCE_SAMPLES 3
 #define WAIT_DEBOUNCE_MS 10        /* wait_buttons() mid-debounce: the awake poll */
@@ -344,11 +347,23 @@ static void on_exp_int(void *arg)
     portYIELD_FROM_ISR(woken);
 }
 
-/* Wakes on ENTER: any expander input pulls INT low, so a stray one sleeps again. */
-static void sleep_until_enter(void)
+/*
+ * The expander's inputs as the chip went to sleep, kept through deep sleep.
+ * The PCA9535 lets INT go again once an input changes back, so a key pressed
+ * and let go before init() reads the expander leaves every input as it was.
+ */
+static RTC_DATA_ATTR uint16_t s_slept_in;
+static RTC_DATA_ATTR bool s_slept_in_read;
+
+/* Deep sleep until an expander input changes; init() sleeps again unless a key did it. A read that fails is tried
+ * once more; still unread, init() can't tell a key from the rest, so a wake turns it on. */
+static void sleep_until_key(void)
 {
     uint16_t in;
-    exp_read(&in);  /* clears the interrupt */
+    s_slept_in_read = exp_read(&in) == ESP_OK || exp_read(&in) == ESP_OK;   /* also lets INT go */
+    if (s_slept_in_read) {
+        s_slept_in = in;
+    }
     rtc_gpio_pullup_en(EXP_INT);
     rtc_gpio_pulldown_dis(EXP_INT);
     esp_sleep_enable_ext0_wakeup(EXP_INT, 0);
@@ -375,15 +390,27 @@ static esp_err_t init(void)
     /* Everything off and both resets held, the IMU on I2C; then the outputs. */
     s_exp_out = EXP_IMU_CS | EXP_AUDIO_EN;
     ESP_RETURN_ON_ERROR(exp_write(EXP_REG_OUTPUT, s_exp_out), TAG, "expander outputs");
-    ESP_RETURN_ON_ERROR(exp_write(EXP_REG_CONFIG, (uint16_t)~EXP_OUTPUTS), TAG, "expander config");
+    ESP_RETURN_ON_ERROR(exp_write(EXP_REG_CONFIG, EXP_INPUTS), TAG, "expander config");
     uint16_t in;
     ESP_RETURN_ON_ERROR(exp_read(&in), TAG, "expander inputs");
-    if ((esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT0)) && (in & EXP_KEY_ENTER)) {
-        sleep_until_enter();   /* powered off, and another input woke us */
+    /* Woken from power off: a key still down, or one pressed and let go
+     * already (every input as it slept), turns it on; an input that changed
+     * and stays so (SD detect) sleeps again. Any input changed and changed
+     * back before this read (an SD card in and straight out) looks like a
+     * key that was let go: it turns it on too. So does any wake when the
+     * inputs as it slept weren't read (one stray SD card wake beats a key
+     * tap that does nothing). */
+    if (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT0)) {
+        const bool key_down = ~in & EXP_KEYS;
+        const uint16_t moved = s_slept_in_read ? (in ^ s_slept_in) & EXP_INPUTS : 0;
+        if (!key_down && moved) {
+            ESP_LOGI(TAG, "woken by expander inputs 0x%04x, not a key: sleeping again", moved);
+            sleep_until_key();
+        }
     }
     ESP_LOGI(TAG, "expander inputs 0x%04x", in);
     /* A key held through boot (the one that woke it) isn't a press. */
-    s_keys = ~in & (EXP_KEY_ENTER | EXP_KEY_BACK);
+    s_keys = ~in & EXP_KEYS;
 
     /* The panel's power-on order: IOVCC (always on), VCI, then VBAT, then the
      * reset let go (datasheet 9.2). Touch comes out of reset with it. */
@@ -761,7 +788,7 @@ static unsigned poll_buttons(void)
     if (exp_read(&in) != ESP_OK) {
         return 0;
     }
-    uint16_t raw = ~in & (EXP_KEY_ENTER | EXP_KEY_BACK);
+    uint16_t raw = ~in & EXP_KEYS;
     if (raw == s_keys) {
         s_key_stable = 0;
         return 0;
@@ -848,8 +875,8 @@ static esp_err_t read_power(muse_power_t *out)
 
 /*
  * No power latch: the slide switch cuts the battery. Off here is the panel's
- * rails, the amp and the divider off, then deep sleep until ENTER is pressed
- * (the expander's INT, checked again in init()).
+ * rails, the amp and the divider off, then deep sleep until ENTER or BACK is
+ * pressed (the expander's INT, checked again in init()).
  */
 static esp_err_t power_off(void)
 {
@@ -865,12 +892,13 @@ static esp_err_t power_off(void)
         return err;
     }
     tp_sleep();
+    /* Both keys up first (a BACK hold gets here): one let go once asleep would wake it. */
     uint16_t in;
-    while (exp_read(&in) == ESP_OK && !(in & EXP_KEY_ENTER)) {
+    while (exp_read(&in) == ESP_OK && (~in & EXP_KEYS)) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     vTaskDelay(pdMS_TO_TICKS(100));
-    sleep_until_enter();
+    sleep_until_key();
     return ESP_FAIL;
 }
 

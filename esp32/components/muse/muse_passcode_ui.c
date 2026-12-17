@@ -353,7 +353,7 @@ static void ensure_timer(void)
     }
 }
 
-static void close_screen(void)
+static void teardown_screen(void)
 {
     if (s_screen) {
         if (s_dots_box) lv_anim_delete(s_dots_box, NULL);
@@ -379,6 +379,14 @@ static void close_screen(void)
 #endif
 }
 
+/* The keypad, wait or forgot screen goes: the cards are checked at once, so a touch that goes down after it isn't
+ * taken for one held from before. */
+static void close_screen(void)
+{
+    teardown_screen();
+    muse_ui_cards_changed();
+}
+
 static void finish(bool changed)
 {
     void (*done)(bool) = s_done;
@@ -391,7 +399,7 @@ static void finish(bool changed)
 
 static lv_obj_t *new_screen(void)
 {
-    close_screen();
+    teardown_screen();   /* the next screen's mode checks the cards */
     lv_obj_t *p = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(p);
     lv_obj_set_size(p, s_g.w, s_g.h);
@@ -419,6 +427,7 @@ static void build_keypad(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_KEYPAD;
+    muse_ui_cards_changed();
     static const lv_event_code_t EV[] = { LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST };
     for (size_t i = 0; i < sizeof(EV) / sizeof(EV[0]); i++) {
         lv_obj_add_event_cb(p, on_pad, EV[i], NULL);
@@ -651,6 +660,14 @@ static void on_pad(lv_event_t *e)
         if (s_ignore_stroke || !s_st.down) return;
         n = muse_pass_stroke_move(&s_st, &s_g, pt.x, pt.y, ev);
         trail_add(pt.x, pt.y);
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        /* The touch was taken away, never lifted (a card over the keypad, muse_ui.c's drop_held_touch): no tap, so
+         * no Cancel or delete. */
+        if (s_ignore_stroke || !s_st.down) return;
+        s_st.down = false;
+        s_st.under = -1;
+        s_trail_due = true;
+        s_t_trail = now_ms();
     } else {
         if (s_ignore_stroke || !s_st.down) return;
         n = muse_pass_stroke_up(&s_st, &s_g, pt.x, pt.y, ev);
@@ -707,6 +724,7 @@ static void open_wait(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_WAIT;
+    muse_ui_cards_changed();
     int lb = (int)lround(0.11 * s_g.s);
     double ly = round(0.25 * s_g.h);
     icon_at(p, MUSE_ICON_LOCK, lb, COLOR_DIM, s_g.cx, ly);
@@ -768,6 +786,7 @@ static void open_forgot(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_FORGOT;
+    muse_ui_cards_changed();
     lv_obj_add_event_cb(p, on_forgot_gesture, LV_EVENT_GESTURE, NULL);
     muse_settings_ui_geom_t G;
     muse_settings_ui_geom(&G);

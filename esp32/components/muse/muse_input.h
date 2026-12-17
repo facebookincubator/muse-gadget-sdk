@@ -42,6 +42,8 @@ typedef enum {
     MUSE_PTT_DOWN,
     MUSE_PTT_UP,
     MUSE_PTT_END_CALL,   /* StopWatch speaker (blue) press in a call; never a talk-button release */
+    MUSE_PTT_CALL,       /* start a hands-free call now, whatever the board's press gestures (a device's own wake
+                          * word, say): epoch muse_input_call_epoch(); ignored during a call, and without live calls */
 } muse_ptt_t;
 
 typedef struct {
@@ -50,6 +52,10 @@ typedef struct {
     uint32_t epoch;   /* a dropped call edge invalidates this and all older gestures */
     uint32_t mark;    /* DOWN: its pending-call mark (muse_input_clear_call_pending), or 0 */
     int64_t at_us;    /* when the edge was seen (esp_timer): the hold threshold counts from the press */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    bool touch;   /* DOWN: from the screen or a touch pad, where a press may turn out a swipe (never a hands-free
+                   * start, muse_voice_call_handsfree()) */
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     bool synthetic;   /* posted by the wake word glue, not a finger: an
                        * intentional hold, ended by endpointing, and a real
@@ -107,6 +113,13 @@ bool muse_input_console_post(const char *line);
 /* From any task: the screen on now (and its idle timer reset), as a press
  * would, for something the user must see (a Live call's subtitles). */
 void muse_input_wake(const char *why);
+
+/* Asks for a hands-free call now (MUSE_PTT_CALL of the current epoch: a device's own wake word, say), from any task,
+ * and wakes the screen and a resting voice task for it. False, asking nothing, in a build without live calls, if the
+ * input queue had no room, or on a locked gadget (the keypad opens with "Unlock to call", as for a call press). Asked
+ * while Wi-Fi naps, the call waits up to 10 s for Muse to be in reach (esp32/AGENTS.md). */
+bool muse_input_call(void);
+
 /* An update over Bluetooth asks for its confirm press: wake the screen (to the keypad with "Unlock to update"
  * when locked). Any task. */
 void muse_input_update_wake(bool locked);

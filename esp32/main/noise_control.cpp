@@ -53,6 +53,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
+#include "reset_reason.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -61,6 +62,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "daily_wake.h"
 #include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
@@ -261,6 +263,7 @@ static char s_wifi_ssid[33];
 static noise_ctrl_status_cb s_status_cb = nullptr;
 static noise_ctrl_command_cb s_command_cb = nullptr;
 static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = nullptr;
 
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
@@ -2130,6 +2133,25 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
     cJSON_AddStringToObject(*metadata, key, value);
 }
 
+// params.boot: how this run started and how long it has been up, sent again
+// on every reconnect (protocols/ERROR_REPORT.md, How every run started).
+// Muse tells runs apart with it, so a reset that sends no error report (losing
+// power, a restart) still shows up. Only with CONFIG_HOMEHUB_ERROR_REPORT,
+// the switch for crash reporting as a whole.
+static void add_register_boot(cJSON *params) {
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    cJSON *boot = cJSON_CreateObject();
+    if (!boot) return;
+    if (!cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()))
+        || !cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000))
+        || !cJSON_AddItemToObject(params, "boot", boot)) {
+        cJSON_Delete(boot);
+    }
+#else
+    (void)params;
+#endif
+}
+
 static char *build_register_json(void) {
     // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
     // device, so none goes out (the caller logs it).
@@ -2567,12 +2589,28 @@ static char *build_register_json(void) {
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
     char *json = nullptr;
+    int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
         json = (char *)malloc(size);
         if (!json) break;
         if (!cJSON_PrintPreallocated(root, json, size, false)) {
             free(json);
             json = nullptr;
+        } else {
+            json_size = size;
+        }
+    }
+    // boot goes only in the buffer the registration takes without it, so it
+    // never costs one more memory to build, hold or send than it would without
+    // boot: the registration goes without it otherwise.
+    if (json) {
+        add_register_boot(params);
+        if (cJSON_GetObjectItem(params, "boot") && !cJSON_PrintPreallocated(root, json, json_size, false)) {
+            cJSON_DeleteItemFromObject(params, "boot");
+            if (!cJSON_PrintPreallocated(root, json, json_size, false)) {   // it printed just now
+                free(json);
+                json = nullptr;
+            }
         }
     }
     cJSON_Delete(root);
@@ -2865,6 +2903,9 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_command();   // every command, built-in ones too (daily_wake.h)
+#endif
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {
@@ -3427,9 +3468,11 @@ static bool dispatch_inbound_frame(const DecodedServiceFrame &frame, identity_fe
             copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
             ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
                      (int)frame.reset.code, reason);
+            // The reason is the server's text: shown in device.health,
+            // never saved to NVS with the connectivity history.
             char why[TUNNEL_FAILURE_MAX];
             snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
-                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                     (int)frame.reset.code, reason[0] ? LINK_EVENTS_RAM_ONLY ": " : "", reason);
             noise_tunnel_on_server_drop(why);
         } else {
             ESP_LOGW(TAG, "server reset stream %lld",
@@ -3636,6 +3679,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
                                 : "WebSocket upgrade failed");
+        // The edge has no route to the VM: suspended, most likely, and only
+        // a wake brings it back. The app sends one; this session backs off as
+        // for any failure.
+        noise_ctrl_vm_unreachable_cb on_unreachable = s_vm_unreachable_cb;
+        if (upgrade == NOISE_UPGRADE_VM_UNREACHABLE && on_unreachable) {
+            on_unreachable();
+        }
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -5359,6 +5409,10 @@ extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
     s_status_cb = on_status;
 }
 
+extern "C" void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb) {
+    s_vm_unreachable_cb = cb;
+}
+
 extern "C" void noise_ctrl_set_agent_name_cb(noise_ctrl_agent_name_cb cb) {
     s_agent_name_cb = cb;
 }
@@ -5444,7 +5498,6 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     return true;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5453,7 +5506,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;

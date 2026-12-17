@@ -33,6 +33,9 @@ commands it lists.
   through the gadget's network tunnel.
 - If it lists `ble.*` commands, it can scan for and talk to nearby Bluetooth
   LE devices: one at a time, and only devices the user means.
+- If it lists `wakeword.disable`, it can listen for "Hey Muse" hands-free.
+  Only someone at the device turns that on, over USB (the web flasher's
+  Device settings); Muse can only turn it off, with `wakeword.disable`.
 
 ## Status light
 
@@ -40,10 +43,12 @@ The LED ring (Voice PE and reSpeaker XVF3800) or RGB LED (reSpeaker Lite).
 
 | Colour | Meaning |
 |---|---|
-| Green | Connected |
+| Green, then dark | Connected |
+| Faint blue | Connected and listening for "Hey Muse" |
+| Blue, amber, purple or green, moving | A voice note and its reply |
 | Yellow, blinking | Reconnecting |
 | Red, blinking | Error |
-| Any other colour | It needs setup in the Muse app |
+| Orange, purple, or steady or breathing blue | It needs setup in the Muse app |
 
 ## Recovery
 
@@ -54,4 +59,5 @@ The LED ring (Voice PE and reSpeaker XVF3800) or RGB LED (reSpeaker Lite).
 
 - It has no screen, and no shell or files Muse can reach: it does only what
   its commands offer.
-- Commands work only while it's connected (green, on boards with a light).
+- Commands work only while it's connected (green, then dark or faint blue, on
+  boards with a light).

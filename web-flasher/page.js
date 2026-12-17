@@ -23,7 +23,7 @@ import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
 import { createTokenMemory } from "./token-memory.js";
 import { readGadgetVersion } from "./version-read.js";
-import { DeviceSettingsSession, SETTINGS, statusRows } from "./device-settings.js";
+import { DeviceSettingsSession, SETTINGS, brightnessMin, settingValue, statusRows } from "./device-settings.js";
 import {
   LocalizedError, hasString, initLanguage, language, message, render, renderRich, setLanguage, t, translatePage,
 } from "./i18n.js";
@@ -95,11 +95,43 @@ const showStatus = (el, text, kind = "") => {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A board list or build commit that hasn't come in by then fails like a missing one.
+const STARTUP_WAIT_MS = 20000;
+const errorText = (e) => e?.message || e?.name || String(e);
+
+// build.json only names the footer's commit, so startup doesn't wait for it.
+let buildState = "loading";   // then "loaded" or "unknown"
+const showUnknownBuild = () => {
+  if (buildState === "unknown") $("commit").textContent = t("footer.built.unknown");
+};
+redraws.push(showUnknownBuild);
+const loadBuild = async () => {
+  const r = await fetch("build.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const commit = (await r.json())?.commit;
+  if (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/i.test(commit)) throw new Error("no commit id");
+  return commit;
+};
+loadBuild().then(
+  (commit) => {
+    buildState = "loaded";
+    log.add("page", `built from ${commit}`);
+    const link = $("commit");
+    link.href += `/commit/${commit}`;
+    link.textContent = commit.slice(0, 7);
+  },
+  (e) => {
+    buildState = "unknown";
+    log.add("page", `built from an unknown commit (build.json: ${errorText(e)})`);
+    showUnknownBuild();
+  },
+);
+
 // Without a board list the page can't install, but the token step, Check
 // version and Device settings still run: with no port filter and no
 // board-specific write pacing.
 const loadBoards = async () => {
-  const r = await fetch("boards.json", { cache: "no-cache" });
+  const r = await fetch("boards.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const list = await r.json();
   const named = (value) => typeof value === "string" && value !== "";
@@ -108,14 +140,10 @@ const loadBoards = async () => {
   }
   return list;
 };
-const [boards, build] = await Promise.all([
-  loadBoards().catch((e) => {
-    log.add("page", `boards.json failed to load (${e.message})`);
-    return [];
-  }),
-  fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
-]);
-log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
+const boards = await loadBoards().catch((e) => {
+  log.add("page", `boards.json failed to load (${errorText(e)})`);
+  return [];
+});
 for (const { board, name } of boards) {
   select.add(new Option(name, board));
 }
@@ -173,8 +201,8 @@ const update = async () => {
 };
 // A board's note is "note.<board>" in i18n.js, if it has one.
 const showBoardNote = () => {
-  const key = `note.${board?.board}`;
-  renderRich($("board-note"), board && hasString(key) ? t(key) : "");
+  const key = board ? `note.${board.board}` : null;
+  renderRich($("board-note"), key && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
 const selectBoard = async () => {
@@ -262,14 +290,29 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
   log.add("token", `sending the SDK token (${fingerprint(value)})`);
   tokenSending = true;
   renderSettings();
+  const failed = (e) => showStatus(statusEl, says.failed?.(e) ?? e, "error");
+  let stored = false;
+  const storedIt = () => {
+    if (!stored) {
+      stored = true;
+      memory.sent(value);
+      log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
+      showRemember();
+    }
+    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+  };
+  let retries = 0;
   try {
     await sendSdkToken(port, value, {
-      onWriteTimeout: (error) => showStatus(statusEl, error, "error"),
+      // Said at once; the port controls stay off until the send ends.
+      onAnswered: (error) => (error ? failed(error) : storedIt()),
+      onWriteTimeout: (error) => (stored ? showStatus(statusEl, error, "error") : failed(error)),
+      onReadError: failed,
+      onReadRetry: (e) => {
+        if (++retries <= 3) log.add("token", `read error, reading on: ${e?.name}${e?.message ? ` (${e.message})` : ""}`);
+      },
     });
-    memory.sent(value);
-    log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
-    showRemember();
-    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+    storedIt();
   } catch (e) {
     log.add("token", `failed: ${e.message}`);
     const shown = hintOtherPort && e?.i18n?.key === "token.noAnswer"
@@ -277,27 +320,32 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
       : e;
     showStatus(statusEl, says.failed?.(e) ?? shown, "error");
   } finally {
+    const more = retries - 3;
+    if (more > 0) log.add("token", `${more} more read error${more === 1 ? "" : "s"}, read on the same way`);
     tokenSending = false;
     renderSettings();
   }
 };
 
-// Reads the gadget's version; resolves to { version, source } or null.
+// Reads the gadget's version; resolves to { version, source } or null, and
+// onFailed(error) hears why this read failed, if it did (a failed read at once,
+// though a stuck write may keep the port a while longer).
 // A read that opens the port holds it: the installer, the token step and
 // Device settings wait for it.
 let versionReading = false;
-const readVersion = async (port, what, options = {}) => {
+const readVersion = async (port, what, { onFailed, ...options } = {}) => {
   const holds = options.open !== false;
   if (holds) {
     versionReading = true;
     renderSettings();
   }
   try {
-    const found = await readGadgetVersion(port, { ...options, onLine: (line) => log.add("gadget", line) });
+    const found = await readGadgetVersion(port, { ...options, onReadError: onFailed, onLine: (line) => log.add("gadget", line) });
     log.add("version", found ? `${what}: ${found.version} (${found.source === "answer" ? "asked" : "boot log"})` : `${what}: the gadget didn't say`);
     return found;
   } catch (e) {
     log.add("version", `${what}: ${e.message}`);
+    onFailed?.(e);
     return null;
   } finally {
     if (holds) {
@@ -331,9 +379,69 @@ const releasePort = (port) => {
   for (const hold of portHolds) if (hold.port === port) portHolds.delete(hold);
   renderControls();
 };
-// Each picked port's last close(), which can still be settling after Web Serial
-// has cleared both its streams.
+// The hold of a pick whose port hasn't been asked to open yet: only that next open is the
+// pick's, so only its failure (which gets no dialog) gives the hold back.
+const awaitingOpen = new WeakMap();
+// Each picked port's last close() as { closing, pending }: it can still be settling after Web
+// Serial has cleared both streams, and a second close() meanwhile fails at once.
 const lastClose = new WeakMap();
+// What `promise` resolves to, or undefined once `ms` have passed.
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms); })])
+    .finally(() => clearTimeout(timer));
+};
+// Ports whose aborted version read got stuck on a write the gadget didn't take, each to its
+// quarantine: no picker hands them out until a close of the port succeeds or it's unplugged.
+const stuckPorts = new WeakMap();
+const quarantine = (port, readDone) => {
+  const q = {};
+  stuckPorts.set(port, q);
+  log.add("install", `the version read is stuck writing to ${portName(port)}; that port stays out of use until it closes or is unplugged`);
+  // An unplugged port can come back as the same object, opened by something else: from then on
+  // this quarantine neither closes nor frees it.
+  const live = () => stuckPorts.get(port) === q;
+  const release = () => {
+    if (!live()) return;
+    stuckPorts.delete(port);
+    port.removeEventListener?.("disconnect", release);
+    log.add("install", `${portName(port)} is free again`);
+  };
+  port.addEventListener?.("disconnect", release);
+  readDone.then(() => live() && portClosed(port, live)).then(async (closed) => {
+    const last = lastClose.get(port);
+    if (!closed && live() && last?.pending) closed = await last.closing.then(() => live() && !(port.readable || port.writable), () => false);
+    if (closed) release();
+  }).catch(() => {});
+};
+// Each port's unplugs, counted from when an install run first connects to it: a run keeps its port out
+// of use only while the connection it had is still there, since an unplugged port can come back as the
+// same object, opened by something else.
+const unplugs = new WeakMap();
+const pickedAt = new WeakMap();   // a port's unplugs when the installer last picked it
+const unplugsOf = (port) => {
+  if (!unplugs.has(port)) {
+    unplugs.set(port, 0);
+    port.addEventListener?.("disconnect", () => unplugs.set(port, unplugs.get(port) + 1));
+  }
+  return unplugs.get(port);
+};
+// Stops the version read the dialog's connection started. A write the gadget doesn't take outlives
+// the abort, so the read gets 2 s, then its port is kept out of use, if the wait is still `wanted()`
+// and the port hasn't been unplugged since the run connected; resolves to whether the read ended.
+const oldReadStopped = async (s, wanted = () => true) => {
+  if (!s.oldRead) return true;
+  s.oldRead.abort.abort();
+  if (!stuckPorts.has(s.port) && await within(s.oldRead.done.then(() => true), 2000)) return true;
+  if (!stuckPorts.has(s.port) && wanted() && unplugsOf(s.port) === s.unplugs) quarantine(s.port, s.oldRead.done);
+  return false;
+};
+// Dialogs the user or the page has started closing: nothing installs from them.
+const closingDialogs = new WeakSet();
+// The run's pending Install click, if any: a newer screen in its dialog (Back) drops it.
+const dropAttempt = (dialog) => {
+  if (installRun?.dialog === dialog) installRun.attempt = null;
+};
 // While the gadget mustn't be touched, leaving the page asks first.
 let busy = false;
 window.addEventListener("beforeunload", (e) => {
@@ -385,7 +493,7 @@ if (pacing) {
         } else {
           installRun = {
             dialog, board, manifest, port: dialog.port, started: false, erased: false, writeStarted: false,
-            installed: false, oldVersion: null,
+            installed: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
@@ -400,15 +508,37 @@ if (pacing) {
             .then((found) => (s.oldVersion = found?.version ?? null)),
         };
       },
-      // The install takes the port: stop the read first.
-      beforeInstall: async () => {
+      // The install takes the port: stop the read first, then install only if this Install click is
+      // still the run's one pending click, on the same screen of a dialog that is still up. A read
+      // that won't stop means the install couldn't take the port either, and so does an unplug since
+      // the dialog connected: close the dialog. A click dropped meanwhile (Back) leaves the dialog as
+      // the user left it.
+      beforeInstall: async (dialog) => {
         const s = installRun;
-        if (!s) return;
+        if (!s) return !closingDialogs.has(dialog);
+        if (s.dialog !== dialog || s.attempt || closingDialogs.has(dialog)) return false;
+        const attempt = (s.attempt = {});
+        const stopped = await oldReadStopped(s, () => s.attempt === attempt);
+        const current = s.attempt === attempt;
+        if (current) s.attempt = null;
+        if (!current || installRun !== s) return false;
+        if (!stopped || unplugsOf(s.port) !== s.unplugs) {
+          if (!closingDialogs.has(dialog)) {
+            closingDialogs.add(dialog);
+            dialog._closeDialog?.();
+          }
+          return false;
+        }
+        if (closingDialogs.has(dialog)) return false;
         s.started = true;
         busy = true;
-        s.oldRead?.abort.abort();
-        await s.oldRead?.done;
         log.add("install", "install confirmed");
+        return true;
+      },
+      onDialogState: dropAttempt,
+      onClosing: (dialog) => {
+        closingDialogs.add(dialog);
+        dropAttempt(dialog);
       },
       onState: (state) => {
         // Every install state carries the manifest the dialog installs: the
@@ -437,6 +567,12 @@ if (pacing) {
   const requestPort = navigator.serial.requestPort.bind(navigator.serial);
   pickPort = requestPort;
   navigator.serial.requestPort = async (...args) => {
+    // The "No port selected" dialog loads after the cancel, so its Try Again can come while
+    // Connect & install is off: then it gets no port, which the button takes as no pick.
+    if ($("install-activate").disabled) {
+      log.add("install", "Try Again while Connect & install is off: no port asked for");
+      return null;
+    }
     const hold = takeHold();
     let port;
     try {
@@ -445,20 +581,35 @@ if (pacing) {
       releaseHold(hold);
       throw e;
     }
+    if (stuckPorts.has(port)) {
+      releaseHold(hold);
+      showStatus($("install-status"), message("port.stuck"), "error");
+      return null;
+    }
+    awaitingOpen.set(port, hold);
+    pickedAt.set(port, unplugsOf(port));   // an unplug before the dialog connects counts too
     if (!lastClose.has(port)) {
       lastClose.set(port, null);
       const { open, close } = port;
       port.open = async (...options) => {
+        const hold = awaitingOpen.get(port);
+        awaitingOpen.delete(port);
         try {
           return await open.apply(port, options);
         } catch (e) {
-          releasePort(port);
+          if (hold) releaseHold(hold);
           throw e;
         }
       };
       port.close = (...options) => {
+        const pending = lastClose.get(port)?.pending;
         const closing = close.apply(port, options);
-        lastClose.set(port, closing);
+        if (!pending) {
+          const last = { closing, pending: true };
+          const settled = () => { last.pending = false; };
+          closing.then(settled, settled);
+          lastClose.set(port, last);
+        }
         return closing;
       };
     }
@@ -466,12 +617,19 @@ if (pacing) {
   };
 }
 
-// Waits until the port's streams are gone and its last close() has settled,
-// closing it here if ESP Web Tools didn't.
-const portClosed = async (port) => {
-  for (let i = 0; i < 20 && (port.readable || port.writable); i++) await sleep(100);
-  if (port.readable || port.writable) await port.close().catch(() => {});
-  await Promise.race([lastClose.get(port)?.catch(() => {}), sleep(2000)]);
+// A best-effort wait for the port to close, about 4 s (longer when a throttled tab's timers run late):
+// up to 2 s for its streams to go, then it closes the port unless a close is pending, the rest for the
+// close; once `live()` is false it leaves the port alone. Resolves to whether a close succeeded.
+const portClosed = async (port, live = () => true) => {
+  const start = performance.now();
+  const open = () => Boolean(port.readable || port.writable);
+  while (live() && open() && performance.now() - start < 2000) await sleep(100);
+  if (!live()) return false;
+  const last = lastClose.get(port);
+  const closing = last?.pending || !open() ? last?.closing : port.close();
+  if (!closing) return !open();
+  const closed = closing.then(() => live() && !open(), () => false);
+  return (await within(closed, Math.max(0, start + 4000 - performance.now()))) === true;
 };
 
 // After an install the installer closes, and the page reads the version
@@ -479,28 +637,42 @@ const portClosed = async (port) => {
 // end says what state the gadget is in.
 const afterInstall = async (s) => {
   const status = $("install-status");
-  s.oldRead?.abort.abort();
-  await s.oldRead?.done;
-  await portClosed(s.port);
+  const stopped = () => stopMessage({
+    erased: s.erased, writeStarted: s.writeStarted, cancelled: !s.started, oldVersion: s.oldVersion,
+  });
+  if (!(await oldReadStopped(s))) {
+    busy = false;
+    showStatus(status, [stopped(), message("port.stuck")], "error");
+    return;
+  }
+  const closed = await portClosed(s.port);
 
   if (!s.installed) {
     busy = false;
-    const stopped = stopMessage({
-      erased: s.erased, writeStarted: s.writeStarted, cancelled: !s.started, oldVersion: s.oldVersion,
-    });
-    showStatus(status, stopped, s.started || s.erased ? "error" : "");
+    showStatus(status, stopped(), s.started || s.erased ? "error" : "");
+    return;
+  }
+  // The port is still the installer's: the read-back can't open it.
+  if (!closed) {
+    busy = false;
+    showStatus(status, message("install.portNotClosed"), "error");
     return;
   }
 
   showStatus(status, [message("install.checking"), ...transferLines(s.board)]);
   const expected = s.manifest?.version ?? null;
   let stalled = false;
+  let failed = false;
   const found = await readVersion(s.port, "after", {
     onWriteTimeout: (error) => { stalled = true; showStatus(status, error, "error"); },
+    onFailed: (error) => {
+      failed = true;
+      if (!stalled) showStatus(status, message("install.noVersionBecause", { error: error.reason ?? error }), "error");
+    },
   });
   busy = false;
   if (!found) {
-    if (!stalled) showStatus(status, message("install.noVersion"), "error");
+    if (!stalled && !failed) showStatus(status, message("install.noVersion"), "error");
     return;
   }
   const { version } = found;
@@ -543,7 +715,10 @@ document.addEventListener("closed", async (e) => {
 
 const askForPort = async (statusEl) => {
   try {
-    return await pickPort();
+    const port = await pickPort();
+    if (!stuckPorts.has(port)) return port;
+    showStatus(statusEl, message("port.stuck"), "error");
+    return null;
   } catch (e) {
     // Cancelling the picker says nothing; any other rejection is shown in statusEl.
     if (e?.name !== "NotFoundError") {
@@ -571,12 +746,17 @@ $("check-version").addEventListener("click", async () => {
   const status = $("token-status");
   showStatus(status, message("version.asking"));
   let stalled = false;
+  let failed = false;
   const found = await readVersion(port, "check", {
     onWriteTimeout: (error) => { stalled = true; showStatus(status, error, "error"); },
+    onFailed: (error) => {
+      failed = true;
+      if (!stalled) showStatus(status, error, "error");
+    },
   });
   const expected = manifest?.version;
   if (!found) {
-    if (!stalled) showStatus(status, message("version.none"), "error");
+    if (!stalled && !failed) showStatus(status, message("version.none"), "error");
     return;
   }
   if (!board) {
@@ -594,6 +774,7 @@ $("check-version").addEventListener("click", async () => {
 });
 
 $("save-log").addEventListener("click", () => {
+  if (buildState === "loading") log.add("page", "build.json still loading, so the commit isn't known yet");
   log.add("page", "log saved");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([log.text()], { type: "text/plain" }));
@@ -602,10 +783,13 @@ $("save-log").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 
-// Device settings: reads ">status" and changes the five settings
-// device-settings.js allows, each confirmed by the gadget and read back.
-const SETTING_KEYS = Object.keys(SETTINGS);
+// Device settings: reads ">status" and changes the settings
+// device-settings.js allows that the gadget reports, each confirmed by the
+// gadget and read back.
 const field = (key) => $(`set-${key}`);
+// The settings this page has a control for: an older index.html (cached) has
+// no Wake word row.
+const SETTING_KEYS = Object.keys(SETTINGS).filter((key) => field(key));
 let settings = null;   // the open DeviceSettingsSession
 let confirmed = null;  // the gadget's last status
 let settingsBusy = false;
@@ -613,35 +797,40 @@ let settingsClosing = null;   // close() of the last session, until it finishes
 const draft = () =>
   Object.fromEntries(SETTING_KEYS.map((key) => [
     key,
-    key === "speaker" ? field(key).checked : field(key).value === "" ? NaN : Number(field(key).value),
+    SETTINGS[key].boolean ? field(key).checked : field(key).value === "" ? NaN : Number(field(key).value),
   ]));
+const reported = (key) => settingValue(confirmed, key) !== undefined;
 const edits = () => {
   if (!confirmed) return [];
   const values = draft();
-  return SETTING_KEYS.filter((key) => values[key] !== confirmed.device[key]);
+  return SETTING_KEYS.filter((key) => reported(key) && values[key] !== settingValue(confirmed, key));
 };
 const renderSettings = () => {
   const online = Boolean(settings?.online);
   const changed = edits();
+  // One install at a time, and no other port action until the page is done with its port (the
+  // read-back and token send follow the dialog). installRun also covers a dialog whose port
+  // skipped the picker hook.
+  const installing = portHolds.size > 0 || Boolean(installRun);
   $("settings-connect").textContent = t(online ? "settings.disconnect" : "settings.connect");
-  $("settings-connect").disabled = settingsBusy || !pacing || Boolean(settingsClosing) || versionReading || tokenSending;
+  $("settings-connect").disabled =
+    settingsBusy || !pacing || Boolean(settingsClosing) || versionReading || tokenSending || installing;
   // While the card holds a port, or is still giving one back, the
   // installer and the token step can't open it: they stay off until then.
   // (Closing first on their click wouldn't do: the port picker needs the
   // click's user activation, and closing can take a moment.)
   const holding = Boolean(settings || settingsClosing);
-  // One install at a time, and the board stays put while the installer, a token send or
-  // a version read uses a port; installRun also covers a dialog whose port skipped the picker hook.
-  const installing = portHolds.size > 0 || Boolean(installRun);
+  // The board stays put while the installer, a token send or a version read uses a port.
   select.disabled = installing || tokenSending || versionReading;
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
-  $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !customElements.get("ewt-install-dialog");
+  const dialogDefined = Boolean(customElements.get("ewt-install-dialog"));
+  $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !dialogDefined;
   const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
-  if (dialogNote) dialogNote.hidden = !dialogFailed || Boolean(customElements.get("ewt-install-dialog"));
-  $("send-token").disabled = !pacing || holding || tokenSending;
+  if (dialogNote) dialogNote.hidden = !dialogFailed || dialogDefined;
+  $("send-token").disabled = !pacing || holding || tokenSending || installing;
   // Check version opens a port too, and while a version read holds one
   // the installer and the token step wait as well.
-  $("check-version").disabled = !pacing || holding || tokenSending || versionReading;
+  $("check-version").disabled = !pacing || holding || tokenSending || versionReading || installing;
   if (versionReading) $("install-activate").disabled = $("send-token").disabled = true;
   $("settings-holds-port").hidden = $("settings-holds-token").hidden = !holding;
   $("settings-reload").hidden = !online;
@@ -677,9 +866,16 @@ const renderSettings = () => {
 const showSettings = (status) => {
   confirmed = status;
   if (status) {
+    field("brightness").min = brightnessMin(status);   // the gadget's own floor, if it has one
     for (const key of SETTING_KEYS) {
-      if (key === "speaker") field(key).checked = status.device[key];
-      else field(key).value = status.device[key];
+      // Only the settings this board reports: the rest are hidden and left
+      // out of the form's checks.
+      const shown = reported(key);
+      field(key).disabled = !shown;
+      for (const el of [$(`control-${key}`), $(`label-${key}`)]) if (el) el.hidden = !shown;   // an older page has neither
+      if (!shown) continue;
+      if (SETTINGS[key].boolean) field(key).checked = settingValue(status, key);
+      else field(key).value = settingValue(status, key);
     }
   }
   renderSettings();
@@ -801,9 +997,3 @@ window.addEventListener("pagehide", () => settings?.close().catch(() => {}));
 redraws.push(renderSettings);
 renderControls = renderSettings;
 renderSettings();
-
-if (build?.commit) {
-  const link = $("commit");
-  link.href += `/commit/${build.commit}`;
-  link.textContent = build.commit.slice(0, 7);
-}

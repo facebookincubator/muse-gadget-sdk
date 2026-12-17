@@ -222,15 +222,73 @@ typedef struct {
     bool full_duplex;
     int64_t tail_us;
     int64_t audible_until_us;
+    int64_t converge_us, hold_until_us;
 } muse_vc_gate_t;
 
 void muse_vc_gate_init(muse_vc_gate_t *g, bool full_duplex, int64_t tail_us);
+/* Full duplex with an echo canceller that converges after quiet: the mic stays shut for converge_us from when
+ * audible audio starts after MUSE_VC_GATE_QUIET_US of quiet (a new reply; a sentence's pause is the same one), or
+ * until a shorter reply has played (plus the tail), then opens while Muse talks. A barge-in flush opens it at once.
+ * 0 (the default): never shut. */
+#define MUSE_VC_GATE_QUIET_US 3000000
+void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us);
 /* n samples (16 kHz) handed to the speaker at now_us with queued_us of audio
  * still ahead of them. */
 void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64_t now_us, int64_t queued_us);
 /* Playback was dropped (barge-in): only the tail of what already sounded remains. */
 void muse_vc_gate_flush(muse_vc_gate_t *g, int64_t now_us);
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us);
+/* Muse is audibly talking (what played, plus the tail): the call shows SPEAKING, half or full duplex. */
+bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us);
+
+/* ---- Full duplex: a talker over Muse ----
+ * While Muse talks, an echo canceller's residue of its voice follows its syllables: frame rms near the room's floor
+ * between them, and on them up to a near talker's level, which the server's voice detector can take for the caller
+ * and cancel the reply on. So the residue is predicted from what played: the speaker's energy over the last
+ * MUSE_VC_TALK_PLAY_N frames (the speaker's and the canceller's lag inside that window) plus the coupling, learned
+ * while the gate holds the mic at the call's first reply (the mean of mic level minus that, while Muse is loud, plus
+ * MUSE_VC_TALK_COUPLE_PAD_DB), then adjusted slowly on frames nobody talks over, for the rest of the call. A frame
+ * MUSE_VC_TALK_OVER_DB over both the prediction and the room's floor is "over". The uplink has two states, never
+ * toggled per frame (a talker chopped frame by frame never reaches the server's voice detector): attenuated until
+ * MUSE_VC_TALK_ON_FRAMES of the last 10 frames are over (a talker, ~200 ms), then in full, unbroken, until Muse stops
+ * (muse_vc_talk_quiet: a pause, or the reply's end) or a second passes with no frame over (and at least
+ * MUSE_VC_TALK_MIN_US in full). A barge-in's flush (muse_vc_talk_barge) puts it in full at once: the caller is
+ * talking, and the reply is gone. */
+#define MUSE_VC_TALK_OVER_DB 6.0f
+#define MUSE_VC_TALK_COUPLE_PAD_DB 3.0f
+#define MUSE_VC_TALK_ON_FRAMES 8
+#define MUSE_VC_TALK_OFF_US 1000000
+#define MUSE_VC_TALK_MIN_US 500000
+#define MUSE_VC_TALK_PLAY_N 12   /* 240 ms of 20 ms speaker frames */
+typedef struct {
+    bool init, coupled;
+    float floor_db, coupling_db;
+    double learn_sum;
+    int learn_n;
+    unsigned over_hist;   /* the last frames' "over", newest in bit 0 */
+    bool full;
+    int64_t full_since_us, last_over_us;
+    float play_pw[MUSE_VC_TALK_PLAY_N];   /* each speaker frame's mean power (full scale 1) */
+    unsigned play_i;
+    /* what the gate saw since the last muse_vc_talk_stats_take (for the log) */
+    int st_frames, st_passed;
+    double st_mic, st_pred;
+    float st_over_max;
+} muse_vc_talk_t;
+void muse_vc_talk_reset(muse_vc_talk_t *t);
+/* One speaker frame's rms dBFS (-100: silence), as it's written. */
+void muse_vc_talk_play(muse_vc_talk_t *t, float play_db);
+/* Muse stopped (a pause, the reply's end): the uplink goes back to attenuated for its next words. */
+void muse_vc_talk_quiet(muse_vc_talk_t *t);
+/* A barge-in flushed the reply: the uplink in full from now, through what's still audible of it, until Muse stops. */
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us);
+/* One mic frame's rms dBFS while Muse is audible: true while it passes (a talker), false while attenuated. learning:
+ * the gate still holds the mic (the call's first reply): the frame only teaches the floor and the coupling. */
+bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning);
+/* Frames judged since the last take, how many passed, the mean mic and predicted levels, the most a frame stood over
+ * the prediction; resets them. False when no frame was judged. */
+bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,
+                             float *coupling_db);
 
 /* ---- Push-to-talk reply gate ----
  *
@@ -344,6 +402,9 @@ void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g);
 /* What to do with an audio event's PCM. HOLD: keep it until the wait ends:
  * then it plays if muse_vc_reply_gate_playing, else it's dropped. */
 bool muse_vc_hands_free_audio(muse_vc_reply_gate_t *g, muse_vc_span_t id, bool audible);
+/* Hands-free, after a device barge-in: the provider reply this audio names (none: nothing) is the cancelled one's;
+ * it never plays, then or later. */
+void muse_vc_gate_retire(muse_vc_reply_gate_t *g, muse_vc_span_t id);
 muse_vc_gate_verdict_t muse_vc_reply_gate_audio(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);
 /* Speech start, turn start, input suppression, response.created. */
 void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);
@@ -465,6 +526,9 @@ void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_v
 void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us);
 uint32_t muse_vc_call_head(muse_vc_call_t *c, int status, int64_t now_us);
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us);
+/* Whether ev ends the caller's speech on `item`: its speech stop or suppression, or a turn for it; for unnamed speech
+ * (""), any stop or suppression, as muse_vc_call_event takes them. */
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item);
 /* A live call where Muse still has work open: a caller turn that hasn't
  * settled. Muse waiting on the caller (a boundary settlement with delegated
  * work open, such as a spoken approval, until the next turn) isn't working. */
@@ -486,10 +550,17 @@ uint32_t muse_vc_call_lost(muse_vc_call_t *c, int64_t now_us);
 uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
 
 /* The admission record line (newline-terminated). device_id may be empty. It
- * names no device class: the wearable one drops speech Muse takes as not
+ * names no device class unless muse_vc_set_admission_kind() set one: the wearable one drops speech Muse takes as not
  * addressed to it, such as a call's opening sentences (#344). Without a
  * screen it adds "screen":false; with one it leaves the key out. */
 bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
+/* The kind of Muse client the admission record names, and the caller's IANA
+ * time zone, for a platform whose calls join as another kind of client. Both
+ * unset by default: the record names no kind and no zone, as above. Set them once,
+ * before the first call; NULL or "" unsets one. False, and nothing changed,
+ * for a kind outside [a-z0-9-] or over 31 bytes, or a zone outside
+ * [A-Za-z0-9_+/-] or over 63 bytes. */
+bool muse_vc_set_admission_kind(const char *kind, const char *timezone);
 /* The capability offer that follows the admission record: the gadget ends the
  * call on a session_control stop (it drains playback, then sends end-call), so
  * Muse may end a call that way when the caller says goodbye, instead of a
@@ -500,6 +571,16 @@ bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting
  * (now_us - start_us) before it, and always ends at least 1 ms after its start. */
 bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap);
 const char *muse_vc_end_caption(muse_vc_end_t why);
+/* A call whose end isn't confirmed, as a platform keeps it across a restart
+ * (no secrets): {"call_id","started_ms","thread_id"?}. */
+#define MUSE_VC_SAVED_MAX 256
+bool muse_vc_saved_record(const char *call_id, int64_t started_wall_ms, const char *thread_id, char *out, size_t cap);
+/* That record's end-call body, ending at ended_wall_ms, and its call id. False
+ * (call_id "") for anything else, a started_ms over MUSE_VC_SAVED_MS_DIGITS
+ * digits included. */
+#define MUSE_VC_SAVED_MS_DIGITS 15   /* past the year 30000, far from overflowing */
+bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, char call_id[MUSE_VC_CALL_ID_MAX],
+                            char *out, size_t cap);
 
 /* ---- Time and ids ---- */
 

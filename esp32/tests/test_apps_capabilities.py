@@ -305,6 +305,29 @@ int main(void) {
         self.assertEqual(set(result['payload']), {'api', 'parts', 'bytes', 'functions', 'written'})
         self.assertEqual(result['payload']['functions'], len(json.loads(API_TEXT)['functions']))
 
+    def test_usb_tool_puts_an_app_or_a_data_file_where_it_belongs(self):
+        tool = self.load_usb_tool()
+        board = mock.MagicMock()
+        board.__enter__.return_value = board
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('pfft.raw', 'hello.wasm'):
+                (Path(tmp) / name).write_bytes(b'\0\1')
+            cases = [
+                (['workspace/gadgets/apps/whoopie', 'pfft.raw'], 'workspace/gadgets/apps/whoopie/pfft.raw'),
+                (['workspace/gadgets/apps/whoopie/', 'pfft.raw'], 'workspace/gadgets/apps/whoopie/pfft.raw'),
+                (['workspace/gadgets/apps/whoopie/sounds/pfft.raw', 'pfft.raw'], 'workspace/gadgets/apps/whoopie/sounds/pfft.raw'),
+                (['workspace/gadgets/apps/hello', 'hello.wasm'], 'workspace/gadgets/apps/hello/app.wasm'),
+                (['workspace/gadgets/apps/hello/other.wasm', 'hello.wasm'], 'workspace/gadgets/apps/hello/other.wasm'),
+            ]
+            for (path, local), want in cases:
+                sent = []
+                send = lambda board, data, put=None, **kw: sent.append((data, put)) or {'ok': True}
+                with mock.patch.object(tool, 'Board', return_value=board), mock.patch.object(tool, 'send', send), \
+                        mock.patch.object(sys, 'argv', ['app.py', '--port', 'x', '--put', path, str(Path(tmp) / local)]), \
+                        mock.patch('builtins.print'):
+                    self.assertEqual(tool.main(), 0)
+                self.assertEqual(sent, [(b'\0\1', want)], (path, local))
+
     def test_usb_tool_rejects_malformed_api_without_writing(self):
         tool = self.load_usb_tool()
         with tempfile.TemporaryDirectory() as tmp:
