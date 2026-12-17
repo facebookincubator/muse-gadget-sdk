@@ -218,9 +218,9 @@ static owner_result_t owner_key_read(uint8_t out[32]) {
 #endif
         ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);
     }
-    if(ok) {muse_settings_hatch_host(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
-    if(ok) {muse_settings_hatch_vm(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
-    if(ok) {muse_settings_hatch_token(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_server_host(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_vm_id(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_device_token(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
     if(ok) {
         value[0]=0;config_get_str("avatar_vm",value,OWNER_TEXT_MAX);
         ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);

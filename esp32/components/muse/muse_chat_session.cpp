@@ -1185,8 +1185,8 @@ static bool resolve_vm(char *err, size_t err_cap)
         return true;
     }
     char want[MUSE_VM_MAX + 1];
-    muse_settings_hatch_vm(want);
-    if (!muse_settings_hatch_token_len()) {
+    muse_settings_vm_id(want);
+    if (!muse_settings_device_token_len()) {
         /* No token of our own: use the device's Muse account and device key,
          * when it has one, on the server the device was provisioned with. The
          * Muse server setting never receives the device's bearer. */
@@ -1217,9 +1217,9 @@ static bool resolve_vm(char *err, size_t err_cap)
     }
     /* Muse's own token goes to Muse's own server setting. */
     char host[MUSE_HOST_MAX + 1];
-    muse_settings_hatch_host(host);
+    muse_settings_server_host(host);
     strlcpy(s_host, host[0] ? host : "hatch.metaaivm.com", sizeof(s_host));
-    muse_settings_hatch_token(token);
+    muse_settings_device_token(token);
     int rc = muse_hatch_api_find_vm(token, want, &s_vm);
     if (rc == 0) {
         ESP_LOGI(TAG, "VM %s (%s)", s_vm.vm_id, s_vm.vm_name);
@@ -4889,7 +4889,7 @@ extern "C" void muse_session_call_wake(void)
 extern "C" bool muse_session_call_register(uint32_t gen)
 {
     const muse_call_register_platform_t *p = muse_call_register_platform();
-    if (!p || !p->message || muse_settings_hatch_token_len()) {
+    if (!p || !p->message || muse_settings_device_token_len()) {
         return false;   /* (a Muse token of the person's own: not Link's account, so not its device) */
     }
     if (s_cr.gen != gen) {

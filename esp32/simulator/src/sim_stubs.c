@@ -145,12 +145,12 @@ bool muse_settings_developer(void) { return s.developer; }
 void muse_settings_set_developer(bool on) { s.developer = on; sim_stubs_settings_writes++; printf("@developer %s\n", on ? "on" : "off"); }
 muse_talk_mode_t muse_settings_talk_mode(void) { return s.talk; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { s.talk = mode; sim_stubs_settings_writes++; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
-size_t muse_settings_hatch_token_len(void) { return 0; }
-bool muse_settings_set_hatch_host(const char *host) { (void)host; return true; }
-void muse_settings_set_hatch_vm(const char *vm) { (void)vm; }
-esp_err_t muse_settings_set_hatch_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+size_t muse_settings_device_token_len(void) { return 0; }
+bool muse_settings_set_server_host(const char *host) { (void)host; return true; }
+void muse_settings_set_vm_id(const char *vm) { (void)vm; }
+esp_err_t muse_settings_set_device_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
 void muse_settings_set_wifi(const char *ssid, const char *pass) { (void)ssid; (void)pass; }
 
 /* ---- audio, battery, voice ---- */

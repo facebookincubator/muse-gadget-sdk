@@ -89,14 +89,14 @@ static std::string g_device_host = "device-host.example";  // device's provision
 static bool g_device_found = true;
 static int g_device_calls;
 
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) {
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) {
     strlcpy(out, g_muse_host.c_str(), MUSE_HOST_MAX + 1);
 }
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) {
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]) {
     strlcpy(out, g_muse_token.c_str(), MUSE_TOKEN_MAX + 1);
 }
-size_t muse_settings_hatch_token_len(void) { return g_muse_token.size(); }
+size_t muse_settings_device_token_len(void) { return g_muse_token.size(); }
 bool muse_link_hatch_linked(void) { return true; }
 
 // Stands in for app_hatch_vm_credentials(): device's bearer plus its host.
@@ -223,10 +223,10 @@ class MuseChatHostTest(unittest.TestCase):
 
     def test_the_muse_server_setting_is_read_only_for_a_muse_token(self) -> None:
         chat = CHAT.read_text()
-        self.assertEqual(chat.count("muse_settings_hatch_host("), 1)
+        self.assertEqual(chat.count("muse_settings_server_host("), 1)
         resolve = body(chat, "static bool resolve_vm(char *err, size_t err_cap)")
         own = resolve[resolve.index("char *token = static_cast<char *>(malloc(MUSE_TOKEN_MAX + 1));"):]
-        self.assertIn("muse_settings_hatch_host(host);", own)
+        self.assertIn("muse_settings_server_host(host);", own)
         connect = body(chat, "static bool ensure_connected(void)")
         self.assertNotIn("s_host", connect)
         dial = body(chat, "static bool connect_once(char *err, size_t err_cap, int *http_status)")
