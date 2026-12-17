@@ -1653,6 +1653,7 @@ static bool voice_render(void) {
         for (int i = 0; i < RING_LEDS; i++) {
             if (wake_on || (i == 0 && RING_LEDS > 1)) px[i] = COLOR_BLUE;
         }
+        cue_covered();   /* before the frame that takes the light from a confirm cue */
         ring_show(px);
         led_wait(VOICE_FRAME_MS);
         return true;
