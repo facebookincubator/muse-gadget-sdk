@@ -297,8 +297,6 @@ static char *str_dup(const cJSON *item) {
     return strdup(item->valuestring);
 }
 
-// keep_method: a redirect is followed only when it keeps the method and body (307, 308), as the Linux client follows
-// a wake's or a token refresh's.
 // esp_http_client_perform()'s failures from before the server had the whole request: connecting (the TLS handshake
 // and a proxy's tunnel included) and writing it. After those it may have been used: a read that timed out, a
 // connection closed, an answer cut short.
@@ -307,9 +305,11 @@ static bool request_never_whole(esp_err_t err) {
            || err == ESP_ERR_HTTP_CONNECTING;
 }
 
+// A redirect within the origin is followed only when it keeps the method and body: a GET follows any, every other
+// request (mint, refresh, wake) only a 307 or 308, as the Linux client does. A 301, 302 or 303 there isn't followed.
 static int http_json_redirects(const char *url, esp_http_client_method_t method,
                                const char *auth_header, const char *body,
-                               resp_buf_t *resp, int *status_out, bool keep_method) {
+                               resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
     *resp = (resp_buf_t){.retry_after_delta = -1, .unsent = true};   // until a request goes
     *status_out = 0;
@@ -387,7 +387,8 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
         // A 3xx whose body didn't all arrive is still a redirect: not followed;
         // nor one there's no time left in the budget to follow.
         if (err != ESP_OK || hops == MAX_REDIRECTS || budget_left_ms() < MIN_REQUEST_MS
-            || (keep_method && *status_out != 307 && *status_out != 308) || !redirect_within_origin(client)) {
+            || (method != HTTP_METHOD_GET && *status_out != 307 && *status_out != 308)
+            || !redirect_within_origin(client)) {
             unfollowed = true;
             break;
         }
@@ -427,7 +428,7 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
 static int http_json(const char *url, esp_http_client_method_t method,
                      const char *auth_header, const char *body,
                      resp_buf_t *resp, int *status_out) {
-    return http_json_redirects(url, method, auth_header, body, resp, status_out, false);
+    return http_json_redirects(url, method, auth_header, body, resp, status_out);
 }
 
 static bool http_status_retryable(int status) {
@@ -701,7 +702,7 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
 
     resp_buf_t resp = {0};
     int status = 0;
-    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status, true);
+    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status);
     free(resp.buf);
     free_auth_header(auth_header);
     cJSON_free(body);

@@ -1403,6 +1403,39 @@ static void test_wake_follows_only_method_keeping_redirects(void) {
     }
 }
 
+// Any request with a body (mint, refresh, wake) follows a redirect only when it keeps the method and body (307,
+// 308), as the Linux client does: a 301, 302 or 303 isn't followed, and the token goes nowhere else. A GET
+// (fetch_vms) follows all of them within the origin.
+static void test_only_gets_follow_method_changing_redirects(void) {
+    static const int changed[] = {301, 302, 303};
+    vm_device_tokens_t tokens = {0};
+    for (size_t i = 0; i < 3; i++) {
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/device_token/mint/v2");
+        fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+        CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED && g_request_count == 1,
+              "mint followed a %d (%d requests)", changed[i], g_request_count);
+        vm_device_tokens_free(&tokens);
+
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/device_token/refresh/v2");
+        fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+        CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED
+                  && g_request_count == 1,
+              "refresh followed a %d (%d requests)", changed[i], g_request_count);
+        vm_device_tokens_free(&tokens);
+
+        fake_reset();
+        vm_info_t vms[VM_API_MAX_VMS] = {0};
+        fake_queue_redirect(changed[i], "https://api.muse.ai/v2/fetch_vms");
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+        int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+        CHECK(count == 1 && g_request_count == 2, "fetch_vms didn't follow a %d (count=%d requests=%d)", changed[i],
+              count, g_request_count);
+        vm_list_free(vms, count);
+    }
+}
+
 // A delta Retry-After is read whole, however long: 39 zeros then 3600 is an hour.
 static void test_wake_long_delta_retry_after(void) {
     fake_queue_response(429, "");
@@ -1706,6 +1739,7 @@ int main(void) {
     RUN_TEST(test_wake_answer_with_a_cut_short_body_still_counts);
     RUN_TEST(test_wake_long_delta_retry_after);
     RUN_TEST(test_wake_follows_only_method_keeping_redirects);
+    RUN_TEST(test_only_gets_follow_method_changing_redirects);
     RUN_TEST(test_a_budget_bounds_the_wake);
     RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
