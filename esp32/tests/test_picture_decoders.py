@@ -86,10 +86,18 @@ def chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def png(w: int, h: int, colour: int, raw: bytes, interlace: int = 0, extra: bytes = b"") -> bytes:
+def png(w: int, h: int, colour: int, raw: bytes, interlace: int = 0, extra: bytes = b"", level: int = 9) -> bytes:
     head = struct.pack(">IIBBBBB", w, h, 8, colour, 0, 0, interlace)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + extra + chunk(b"IDAT", zlib.compress(raw, 9)) +
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + extra + chunk(b"IDAT", zlib.compress(raw, level)) +
             chunk(b"IEND", b""))
+
+
+CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def scanlines(w: int, h: int, colour: int) -> int:
+    """What an 8-bit, non-interlaced PNG's image data inflates to: a filter byte and its pixels' bytes a row."""
+    return h * (1 + w * CHANNELS[colour])
 
 
 def rgba(w: int, h: int) -> list[list[tuple[int, int, int, int]]]:
@@ -144,6 +152,7 @@ class Harness:
         image += re.search(r"^#define IMAGE_HEAD .*$", ui, re.M).group(0) + "\n"
         (d / "decode_png.inc").write_text("\n\n".join([
             image, function(ui, "static image_t *image_new("), function(ui, "static inline uint16_t rgb565("),
+            *([function(ui, "static uint64_t png_scanlines(")] if "static uint64_t png_scanlines(" in ui else []),
             function(ui, "static int32_t decode_png(")]) + "\n")
         muse = MUSE_UI.read_text()
         out = ("static void lvgl_file_decoders_out(void) {}   /* none in muse_ui.c: LVGL's decoders stay */"
@@ -212,6 +221,26 @@ class PngInflate(unittest.TestCase):
         self.assertEqual(got["pixels"], [])
         self.assertLess(got["peak"], BOUNDED, "LVGL's heap held %d bytes for a 1x1 PNG" % got["peak"])
 
+    def test_the_inflate_stops_at_the_header_s_own_scanlines(self) -> None:
+        """A tall, narrow grey PNG was allowed 4 bytes a pixel and 16 a row (10 times its scanlines) before it was
+        refused. Whatever the colour type and however its data is coded (deflate's stored blocks too), a refused
+        PNG takes no more than its own image data and 1.5 x (its scanlines + one 64 KB block) (lodepng stops after
+        the block that passes the cap, its buffer grown by half each time it fills), plus LVGL's own few KB."""
+        tall = 0xFFFF
+        for name, (w, h, colour, inflated, level) in {
+            "tall grey, 8 times its scanlines": (1, tall, 0, scanlines(1, tall, 0) * 8, 9),
+            "tall grey and alpha, 4 times": (1, tall // 2, 4, scanlines(1, tall // 2, 4) * 4, 9),
+            "wide RGBA, stored blocks just past": (466, 300, 6, scanlines(466, 300, 6) + 2 * 65535, 0),
+            "tall grey, stored, 4 times": (1, tall, 0, scanlines(1, tall, 0) * 4, 0),
+        }.items():
+            with self.subTest(name):
+                data = png(w, h, colour, b"\0" * inflated, level=level)
+                got = Harness.decode(data)
+                self.assertNotEqual(got["rc"], 0)
+                self.assertEqual(got["pixels"], [])
+                bound = len(data) + (scanlines(w, h, colour) + 65535) * 3 // 2 + 64 * 1024
+                self.assertLess(got["peak"], bound, "LVGL's heap held %d bytes" % got["peak"])
+
     def test_pngs_within_their_rows_decode_as_before(self) -> None:
         for name, (w, h, colour, interlace, pick) in {
             "RGBA": (16, 16, 6, 0, lambda p: p),
@@ -220,6 +249,8 @@ class PngInflate(unittest.TestCase):
             "Adam7 RGBA, odd sizes": (37, 23, 6, 1, lambda p: p),
             "Adam7 RGBA, one pixel": (1, 1, 6, 1, lambda p: p),
             "Adam7 RGB, a screen's width": (466, 9, 2, 1, lambda p: p[:3]),
+            "Adam7 grey and alpha, tall": (3, 301, 4, 1, lambda p: (p[0], p[3])),
+            "grey and alpha, as tall as a PNG goes": (1, 0xFFFF, 4, 0, lambda p: (p[0], p[3])),
         }.items():
             with self.subTest(name):
                 pixels = rgba(w, h)

@@ -398,7 +398,7 @@ class WasmAppsTest(unittest.TestCase):
         cap = png.index("st.decoder.zlibsettings.max_output_size = (size_t)rows;")
         self.assertLess(png.index("(uint64_t)w * h > max_pixels"), cap)
         self.assertLess(cap, png.index("lodepng_decode("))
-        self.assertIn("uint64_t rows = (uint64_t)w * h * 4 + (uint64_t)h * 16 + 256;", png)
+        self.assertIn("uint64_t rows = png_scanlines(w, h, bpp, adam7);", png)
         self.assertIn("st.decoder.read_text_chunks = 0;", png)
         self.assertIn("st.decoder.max_icc_size = 64 * 1024;", png)
         self.assertIn("w != hw || h != hh", png)
