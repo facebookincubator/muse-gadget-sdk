@@ -79,7 +79,7 @@ TMP_SUFFIX = ".tmp"
 # What a copy of the tree for a firmware build leaves out: builds, downloads, and
 # your avatar (the candidate goes there instead).
 COPY_IGNORE = ("build", "build-*", "managed_components", "dependencies.lock", "sdkconfig", "sdkconfig.old",
-               "__pycache__", ".git", "tmp", ".cache")
+               "gen_bmgr_codes", "__pycache__", ".git", "tmp", ".cache")
 # The directories beside esp32/ that its firmware build reads (mgcommands.h, the shared session and
 # setup code, the codecs and the video decoders), copied beside the copy. tests/test_avatar_install.py
 # checks that every path outside esp32/ the build files name is in one of them.

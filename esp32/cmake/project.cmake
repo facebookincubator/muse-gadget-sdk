@@ -29,6 +29,11 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL GADGET_SOURCE_DIR)
     )
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/bmgr.cmake")
+if(MUSE_BMGR_GENERATED)
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/bmgr_dependencies")
+endif()
+
 # ESP-Mosaico: Espressif's ESP-Iris and the app side of its retained Vibe Mode
 # firmware, from an esp-mosaico-utils checkout (tools/muse/board.sh passes it).
 if(MOSAICO_UTILS)
@@ -52,6 +57,7 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/version.cmake")
 muse_version_setup()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(MUSE_BMGR_GENERATED "${MUSE_BMGR_GENERATED}")
 
 # Product integration is explicit and per project. Build properties carry it
 # into ESP-IDF's separate early component-requirements expansion as well.

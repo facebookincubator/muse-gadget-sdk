@@ -68,7 +68,7 @@ class WaveshareS3Lcd19(unittest.TestCase):
 
     def test_every_board_is_guarded_by_its_target(self):
         for name, depends in board_choice():
-            if name == 'MUSE_BOARD_NONE':
+            if name in ('MUSE_BOARD_NONE', 'MUSE_BOARD_BMGR_GENERIC'):
                 continue
             with self.subTest(board=name):
                 self.assertEqual(len(depends), 1, depends)

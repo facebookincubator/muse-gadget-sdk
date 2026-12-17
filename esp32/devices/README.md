@@ -1181,6 +1181,35 @@ to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
 
+### ESP Board Manager
+
+From `esp32`, select a board with a `display_lcd` device, build Muse, then
+flash it and open the serial monitor. The first selection downloads the
+board packages if needed.
+
+```sh
+idf.py bmgr -b esp32_p4_function_ev_board
+idf.py build
+idf.py -p <port> flash monitor
+```
+
+Use `idf.py bmgr -l` to list boards. Add `-c <directory>` to search for
+custom boards or `-a <directory>` to apply board amendments. For ESP32-S31,
+put `--preview` immediately after `idf.py` in each command.
+
+Muse reads the chip target from the generated board configuration and
+loads `devices/sdkconfig.muse-bmgr`. It uses touch, PWM backlight, the BOOT
+button and paired audio input and output devices when available. Each
+checkout holds one generated board at a time. Selecting a different board
+on the same chip resets the active generic build's sdkconfig. When switching
+chip targets, run `idf.py fullclean` before building or use a separate
+`-B <directory>` for selection, build and flash.
+
+If the flash supports only DIO and the board's `sdkconfig.defaults.board`
+does not select it, set DIO in an extra sdkconfig overlay or with
+`idf.py menuconfig`. Boards with less than 16 MB of flash also need an
+override for the flash size and a partition table that fits.
+
 ### CJK captions
 
 Chinese, Japanese and Korean captions are opt-in on every board with the Muse

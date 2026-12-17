@@ -90,3 +90,26 @@ endfunction()
 
     def test_plain_link_does_not_link_option_support(self):
         self.assertEqual(self.sources(), [])
+
+    def test_bmgr_generic_selects_helper_and_board_adapter(self):
+        sources = self.sources(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_BOARD_BMGR=True,
+                               CONFIG_MUSE_BOARD_BMGR_GENERIC=True)
+        self.assertIn('boards/muse_bmgr.c', sources)
+        self.assertIn('boards/board_bmgr.c', sources)
+
+    def test_legacy_sources_exclude_bmgr(self):
+        for board, source in (
+            ('WAVESHARE_S3_175C', 'board_waveshare_s3_175c.c'),
+            ('OSTB_ECHOEAR_2ST', 'board_echoear.c'),
+            ('ESP_VOCAT_1_2', 'board_echoear.c'),
+            ('ESPRESSIF_BOX_3', 'board_espressif_box_3.c'),
+            ('M5STACK_CORES3', 'board_m5stack_cores3.c'),
+            ('M5STACK_CORES3LITE', 'board_m5stack_cores3.c'),
+            ('M5STACK_CARDPUTER_ADV', 'board_m5stack_cardputer_adv.c'),
+            ('ESP_MOSAICO', 'board_esp_mosaico.c'),
+        ):
+            with self.subTest(board=board):
+                sources = self.sources(CONFIG_MUSE_ENABLED=True, **{f'CONFIG_MUSE_BOARD_{board}': True})
+                self.assertIn(f'boards/{source}', sources)
+                self.assertNotIn('boards/muse_bmgr.c', sources)
+                self.assertNotIn('boards/board_bmgr.c', sources)

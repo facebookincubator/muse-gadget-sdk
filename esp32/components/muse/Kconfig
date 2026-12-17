@@ -114,6 +114,9 @@ menu "Muse"
         config MUSE_BOARD_NONE
             bool "None (Home Link without a display)"
 
+        config MUSE_BOARD_BMGR_GENERIC
+            bool "ESP Board Manager board"
+
         config MUSE_BOARD_WAVESHARE_S3_175C
             bool "Waveshare ESP32-S3-Touch-AMOLED-1.75C"
             depends on IDF_TARGET_ESP32S3
@@ -376,10 +379,20 @@ menu "Muse"
         default y if !MUSE_BOARD_NONE
         select HOMEHUB_DAEMON_REQUESTS   # voice notes and chat over Link's session
 
+    config MUSE_BOARD_BMGR
+        bool
+        default y if MUSE_BOARD_BMGR_GENERIC
+
+    config MUSE_BOARD_BMGR_STR
+        string
+        default "y" if MUSE_BOARD_BMGR
+        default "n"
+
     # Always defined, unlike the target-dependent board options, so
     # idf_component.yml rules can select each board's managed components.
     config MUSE_BOARD_ID
         string
+        default "bmgr_generic" if MUSE_BOARD_BMGR_GENERIC
         default "waveshare_s3_175c" if MUSE_BOARD_WAVESHARE_S3_175C
         default "waveshare_s3_175" if MUSE_BOARD_WAVESHARE_S3_175
         default "ostb_echoear_2st" if MUSE_BOARD_OSTB_ECHOEAR_2ST
@@ -467,7 +480,7 @@ menu "Muse"
     # (the Watcher's USB-C goes to a CH342) or the chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || (MUSE_BOARD_BMGR_GENERIC && ESP_CONSOLE_UART) || !SOC_USB_SERIAL_JTAG_SUPPORTED
 
     # A board overlay can raise this for a quiet speaker (the CoreS3 sets
     # 100; the BLE gadget profiles 50). Used only until a volume is saved: a

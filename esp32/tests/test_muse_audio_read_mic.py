@@ -156,6 +156,43 @@ class MuseAudioCodeclessMicTest(unittest.TestCase):
             result = subprocess.run([str(path.with_suffix(""))], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_bmgr_mic_layout_skips_reference_and_unused_slots(self) -> None:
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or not shutil.which(cc[0]):
+            self.skipTest("C compiler unavailable")
+        source = (MUSE / "muse_audio.c").read_text()
+        code = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#define CHANNELS 2
+#define ESP_CODEC_DEV_OK 0
+static struct { int mic_slot; } board = { -1 }, *muse_board = &board;
+static const char *s_mic;
+static int esp_codec_dev_get_data_layout_label(const char *layout, char *label, int size) {
+    snprintf(label, size, "%s", layout);
+    return ESP_CODEC_DEV_OK;
+}
+''' + _function(source, "mic_input_slot") + r'''
+int main(void) {
+    s_mic = "FL,FR,RE,NA";
+    assert(mic_input_slot() == -1);
+    s_mic = "FC,RE";
+    assert(mic_input_slot() == 0);
+    s_mic = "NA,FC";
+    assert(mic_input_slot() == 1);
+    board.mic_slot = 0;
+    assert(mic_input_slot() == 0);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mic.c"
+            path.write_text(code)
+            binary = path.with_suffix("")
+            subprocess.run(cc + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", str(path),
+                                 "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()

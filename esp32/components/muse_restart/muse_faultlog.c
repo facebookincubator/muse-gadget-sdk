@@ -87,6 +87,11 @@ void __real_spi_flash_enable_interrupts_caches_and_other_cpu(void);
 
 void IRAM_ATTR __wrap_spi_flash_disable_interrupts_caches_and_other_cpu(void)
 {
+    char task_buf[FLOG_NAME] = { '-', 0 };
+    if (s_armed) {
+        TaskHandle_t t = xTaskGetCurrentTaskHandle();
+        name_copy(task_buf, t ? pcTaskGetName(t) : "-");
+    }
     __real_spi_flash_disable_interrupts_caches_and_other_cpu();
     /* Caches off, the flash lock held, interrupts off on both cores. */
     if (!s_armed) {
@@ -97,8 +102,7 @@ void IRAM_ATTR __wrap_spi_flash_disable_interrupts_caches_and_other_cpu(void)
     op->t_us = esp_timer_get_time();
     op->dur_us = 0;
     op->core = (uint8_t)esp_cpu_get_core_id();
-    TaskHandle_t t = xTaskGetCurrentTaskHandle();
-    name_copy(op->task, t ? pcTaskGetName(t) : "-");
+    name_copy(op->task, task_buf);
     s_rtc.open = slot + 1;
 }
 
