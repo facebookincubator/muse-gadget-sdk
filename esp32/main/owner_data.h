@@ -96,8 +96,9 @@ bool owner_data_restart_owed(void);
 void owner_data_sweep_at_restart(void);
 /* A re-setup that restarts once a new owner has its answer (auth_ok): what was written back since the forget goes now,
  * before that answer, and the restart doesn't sweep again, so what the new owner's phone writes in the meantime (its
- * clock, its keymap) stays. */
-void owner_data_sweep_before_answer(void);
+ * clock, its keymap) stays. False: not all erased (no forget ran: true). The setup then fails, with no auth_ok: the
+ * restart sweeps again, and would take what the new owner's phone wrote after an answer. */
+bool owner_data_sweep_before_answer(void);
 /* A boot that finishes an owner change a power cut stopped with the gadget unpaired (app.c boot_finish_late()): what a
  * component wrote back after its forget, before the cut, goes as the restart would have taken it, the Wi-Fi driver's
  * and Muse's copies of the networks included (an unpair takes them). False: not all erased. */

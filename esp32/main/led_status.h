@@ -106,6 +106,12 @@ void led_status_set_level(float level);
 // Show the speaker volume (0 to 100) on the ring for a moment, over whatever
 // it shows.
 void led_status_show_volume(int percent);
+// Show for a moment that the wake word was turned on (the whole ring blue)
+// or off (one blue LED at the top), over whatever the ring shows.
+void led_status_show_wake_word(bool on);
+// Whether the board is listening for "Hey Muse" now: while it is, a
+// connected ring shows a faint blue instead of going dark.
+void led_status_set_wake_listening(bool on);
 
 // The bench switch is on for the connected central (bench.out=1, the
 // USB console's or the Nordic UART's): while on, screenless boards' "Bench"

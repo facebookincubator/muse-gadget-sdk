@@ -200,6 +200,8 @@ static void vTaskDelay(int ms) {
 static void wifi_known_init(void) { ++wifi_started; }
 static void identity_init(void) { ++identity_started; }
 static void muse_boot_mark(const char *what) { (void)what; }   // boot timing marks only
+static void link_events_restore(void) {}   // reads the saved connectivity history only (test_link_events.py)
+static bool link_events_make_room(void) { return false; }   // gives a setting the history's room (test_link_events.py)
 // The owner data wipe (test_owner_data.py runs it): resumed before networking.
 static void owner_data_resume(void) { CHECK(!wifi_started && !identity_started); }
 /* The Wi-Fi driver's and Muse's copies: not modelled here (test_link_token_refusal.py checks boot forgets them). */

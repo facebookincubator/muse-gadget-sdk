@@ -44,6 +44,8 @@ set(GADGET_SRCS
     "mg_face_core.c"
     "mg_face_jpeg.c"
     "session_image_core.c"
+    "daily_wake.c"
+    "daily_wake_core.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"
@@ -63,6 +65,7 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
 endif()
 
 set(GADGET_REQUIRES
+    muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash
     network_proxy
     muse_restart
@@ -220,6 +223,12 @@ if(CONFIG_HOMEHUB_VOICE)
         "voice_player.c"
     )
     include("voice_board_select.cmake")
+    if(CONFIG_MUSE_WAKEWORD_ENABLE AND NOT CONFIG_MUSE_ENABLED)
+        # "Hey Muse" on the Link voice path: the runner and session helpers
+        # come from components/muse_wakeword (it registers empty when the
+        # wake word is off, so the requirement below is always safe).
+        list(APPEND GADGET_SRCS "wake_word.c")
+    endif()
 endif()
 
 idf_component_register(
@@ -245,6 +254,11 @@ if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
     target_add_binary_data(${COMPONENT_LIB}
         "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
 endif()
+
+# One global TJpgDec per image, the ROM's, for everything built against
+# rom/tjpgd.h: checked from here, so a product's build is checked too, at
+# configure time and on the linked image (cmake/rom_tjpgd.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
 
 # A peer must not be able to resize an established TCP connection below the
 # output already queued for it: lwIP asserts in its writer and the chip

@@ -54,13 +54,15 @@ class Dictation(unittest.TestCase):
         stream = source[stream_at:source.index('};\n', stream_at) + 3]
         dse_at = source.index('static void dict_stream_end(')
         dse = source[dse_at:source.index('\n}\n', dse_at) + 3]
-        cancel_at = source.index('extern "C" void muse_hatch_turn_cancel(void)')
+        cancel_at = source.index('extern "C" void muse_chat_turn_cancel(void)')
         cancel = source[cancel_at:source.index('\n}\n', cancel_at) + 3]
         wc_at = source.index('static size_t whole_chars(const char *s, size_t n)\n{')
         whole = source[wc_at:source.index('\n}\n', wc_at) + 3]
         resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
         pump_at = source.index('static bool pump_mic(void)')
         pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
+        goes_at = source.index('static bool note_goes_on(void)')
+        goes = source[goes_at:source.index('\n}\n', goes_at) + 3]
         note_at = source.index('static bool record_note(void)')
         note = source[note_at:source.index('\n}\n', note_at) + 3].replace('record_note(', 'real_record_note(')
         cmds_at = source.index('enum cmd_type_t')
@@ -68,7 +70,7 @@ class Dictation(unittest.TestCase):
         cmds = source[cmds_at:source.index('};\n', cmds_end) + 3]
         api_at = source.index('extern "C" bool muse_dictate_begin(void)')
         api = source[api_at:source.index('\n}\n', api_at) + 3]
-        forget_at = source.index('extern "C" void muse_hatch_chat_forget(void)')
+        forget_at = source.index('extern "C" void muse_chat_forget(void)')
         forget = source[forget_at:source.index('\n}\n', forget_at) + 3]
         start_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index('static void dictate_begin(uint32_t gen)'))
         start = source[start_at:source.index('static void handle(const cmd_t &cmd)', start_at)]
@@ -88,11 +90,11 @@ class Dictation(unittest.TestCase):
 ''' + constants + cmds + types + kinds + stream + r'''
 static turn_t s_turn;
 static int heard_events, done_events, fail_events, chats, error_events;
-static void emit(muse_hatch_ev_t type, const char *) {
+static void emit(muse_chat_ev_t type, const char *) {
     if (s_turn.text) return;   /* as the session's: typed turns report to the console */
-    if (type == MUSE_HATCH_EV_HEARD) heard_events++;
-    if (type == MUSE_HATCH_EV_DONE) done_events++;
-    if (type == MUSE_HATCH_EV_ERROR) error_events++;
+    if (type == MUSE_CHAT_EV_HEARD) heard_events++;
+    if (type == MUSE_CHAT_EV_DONE) done_events++;
+    if (type == MUSE_CHAT_EV_ERROR) error_events++;
 }
 static void turn_finish() { s_turn.phase = P_IDLE; s_turn.dict_id = 0; }
 static void turn_fail(const char *) { fail_events++; turn_finish(); }
@@ -104,6 +106,7 @@ static int64_t reset_id;
 static void *find_stream(int64_t id) { return id && id == s_open_dict ? &s_open_dict : nullptr; }
 static bool send_reset(int64_t id) { resets++; reset_id = id; s_open_dict = 0; return true; }
 static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};   /* a note's guard (none in these cases) */
 /* pump_mic's side: the mic's stream buffer, the clock and the request body. */
 static void *s_in;
 static int16_t s_mic[8000];
@@ -123,7 +126,7 @@ static bool send_body(int64_t, const uint8_t *, size_t, bool) {
     if (revoke_in_send) s_gen++;
     return true;
 }
-/* The voice task's side: what muse_dictate_begin() and muse_hatch_chat_forget() queue. */
+/* The voice task's side: what muse_dictate_begin() and muse_chat_forget() queue. */
 static int posted = -1;
 static void xStreamBufferReset(void *) {}
 static void drain_out(void) {}
@@ -164,7 +167,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + resampling + whole + store + lines + dse + read + start + pump + note + api + forget + cancel + r'''
+''' + resampling + whole + store + lines + dse + read + start + pump + goes + note + api + forget + cancel + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -415,7 +418,7 @@ int main(int argc, char **argv) {
         line("{\"type\":\"partial\",\"text\":\"new\"}");
         transcript_is("new", false);
         uint32_t before = s_gen.load();
-        muse_hatch_chat_forget();
+        muse_chat_forget();
         assert(posted == CMD_FORGET && s_gen.load() == before);   /* not renumbered: a running turn's error arrives */
         transcript_is("", false);
         line("{\"type\":\"partial\",\"text\":\"new words\"}");   /* before CMD_FORGET ends it */
@@ -447,7 +450,7 @@ int main(int argc, char **argv) {
         begin(true);
         line("{\"type\":\"partial\",\"text\":\"abc\"}");
         s_turn.end_sent = true;
-        muse_hatch_turn_cancel();
+        muse_chat_turn_cancel();
         assert(posted == CMD_CANCEL);
         on_dictation_end(true);   /* before CMD_CANCEL is handled */
         transcript_is("abc", false);
@@ -497,12 +500,12 @@ int main(int argc, char **argv) {
                   * error; one asked for after it opens */
         s_turn = turn_t{};
         uint32_t asked = s_gen.load();
-        muse_hatch_chat_forget();
+        muse_chat_forget();
         dictate_cmd(asked);
         assert(opened == 0 && error_events == 1);
         s_turn.text = true;   /* the last turn was typed: the error still reaches the caller */
         asked = s_gen.load();
-        muse_hatch_chat_forget();
+        muse_chat_forget();
         dictate_cmd(asked);
         assert(opened == 0 && error_events == 2);
         assert(muse_dictate_begin());

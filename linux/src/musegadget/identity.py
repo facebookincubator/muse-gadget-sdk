@@ -17,8 +17,8 @@
 The identity is a random, locally administered MAC-shaped value generated
 once and kept across upgrades and unpairing. It is not read from a network
 interface, so it works on machines without Wi-Fi and never exposes a real
-hardware address. The derived names follow the Muse Gadget conventions the
-apps expect: the node id and the BLE name end in the same six hex digits.
+hardware address. The node id and the BLE name end in the same six hex
+digits.
 
 Node ids: a new pairing offers ``gadget-xxxxxx`` and stores it with the device
 tokens, which are issued for it. The stored id is the one in use until the
@@ -79,8 +79,9 @@ class Identity:
 
     @property
     def ble_name(self) -> str:
-        # No separator: the apps compare the text after the prefix with the
-        # six hex digits that end the node id.
+        # No separator, as this client has always advertised. The apps also
+        # take "MuseGadget-XXXXXX" (the ESP32 SDK's), and read the node id from
+        # get_device_info, not from the name.
         return BLE_NAME_PREFIX + self.suffix.upper()
 
 

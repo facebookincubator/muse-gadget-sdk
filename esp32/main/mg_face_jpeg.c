@@ -38,7 +38,7 @@
 #include <string.h>
 
 #include "mg_face_core.h"
-#include "rom/tjpgd.h"
+#include "rom/tjpgd.h"   /* the ROM's decoder: the only global jd_* an image links (cmake/rom_tjpgd.cmake) */
 
 /* The work pool TJpgDec's documentation asks for (image_fetch.c's). */
 #define FACE_JPEG_POOL 3100

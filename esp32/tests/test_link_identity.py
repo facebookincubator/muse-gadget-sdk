@@ -35,6 +35,17 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_TOKEN = "mgst_" + "A" * 43
 
 
+def _app_gadget_id(name: str) -> str | None:
+    """A gadget's id in its advertised name, as the Muse apps read it, or None
+    for a name they don't list as a Muse Gadget: a "MuseGadget", "Muse Gadget"
+    or "MG-" prefix in any case, then whatever follows it, less any "-" or " "
+    right after the prefix."""
+    for prefix in ("MuseGadget", "Muse Gadget", "MG-"):
+        if name.lower().startswith(prefix.lower()):
+            return name[len(prefix):].lstrip("- ") or None
+    return None
+
+
 class LinkIdentityHarnessTest(unittest.TestCase):
     def run_harness(self, prefix: str = "MuseGadget", suffix: str = "", expect_name: str | None = None,
                     extra: tuple[str, ...] = (), product: str = "") -> None:
@@ -118,7 +129,18 @@ class LinkIdentityHarnessTest(unittest.TestCase):
         for prefix, suffix, product, extra, name in cases:
             with self.subTest(name=name):
                 self.run_harness(prefix, suffix, name, extra, product)
+                # A name the Muse apps list, ending in the tail it was built from.
+                gadget_id = _app_gadget_id(name)
+                self.assertIsNotNone(gadget_id)
+                self.assertRegex(gadget_id, r"(112233|445566)$")
 
+    def test_the_apps_list_the_name(self) -> None:
+        # An SDK board's name (checked by the harness above): the id the Muse
+        # apps read from it is the node id's digits (gadget-112233).
+        self.assertEqual(_app_gadget_id("MuseGadget-112233"), "112233")
+        self.assertEqual(_app_gadget_id("MuseGadget112233"), "112233")   # the Linux client's form
+        for unlisted in ("Muse-112233", "Gadget-112233", "MuseGadget-"):
+            self.assertIsNone(_app_gadget_id(unlisted))
 
     def test_name_length_is_checked_at_build_time(self) -> None:
         with self.assertRaises(AssertionError) as caught:

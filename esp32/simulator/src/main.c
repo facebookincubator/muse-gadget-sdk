@@ -764,9 +764,11 @@ static bool apply_setting(const char *key, const char *value, bool real_time)
         return true;
     }
     if (!strcmp(key, "options")) {
+        /* Each entry is a question of its own message, as Muse sends them: one folded doesn't swallow the next. */
+        static unsigned questions;
         muse_options_t q = { .selected = -1 };
         snprintf(q.widget_id, sizeof(q.widget_id), "sim-options");
-        snprintf(q.message_id, sizeof(q.message_id), "sim-message");
+        snprintf(q.message_id, sizeof(q.message_id), "sim-message-%u", ++questions);
         snprintf(q.question, sizeof(q.question), "Which lunch would you like?");
         const char *p = value;
         while (*p && q.count < MUSE_OPTIONS_MAX) {

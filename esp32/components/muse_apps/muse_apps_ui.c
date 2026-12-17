@@ -44,8 +44,13 @@
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
-#if LV_USE_TJPGD
-#include "src/libs/tjpgd/tjpgd.h"
+/* JPEG: LVGL's TJpgDec under private names (muse_apps_tjpgd.h), never the global jd_prepare/jd_decomp that the face
+ * and display.draw_url take from the ROM. Not in the simulator, whose LVGL has no JPEG decoder. */
+#ifdef ESP_PLATFORM
+#include "muse_apps_tjpgd.h"
+#define APPS_JPEG 1
+#else
+#define APPS_JPEG 0
 #endif
 /* An image's cached decode and header, keyed by its descriptor: dropped
  * before the descriptor's memory goes (both caches are off on these boards). */
@@ -1640,12 +1645,12 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
 }
 #endif
 
-#if LV_USE_TJPGD
+#if APPS_JPEG
 typedef struct {
     const uint8_t *data;
     size_t len, at;
     uint16_t *px;
-    uint32_t w;
+    uint32_t w, h;
 } jpeg_io_t;
 
 static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
@@ -1664,6 +1669,9 @@ static int jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
 {
     jpeg_io_t *io = jd->device;
     const uint8_t *p = bitmap;   /* B, G, R: LVGL's TJpgDec */
+    if (r->left > r->right || r->top > r->bottom || r->right >= io->w || r->bottom >= io->h) {
+        return 0;   /* a block outside the image: the decode stops (the face's and the camera's clip theirs) */
+    }
     for (unsigned y = r->top; y <= r->bottom; y++) {
         uint16_t *row = io->px + (size_t)y * io->w;
         for (unsigned x = r->left; x <= r->right; x++, p += 3) {
@@ -1680,7 +1688,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         return GADGET_ERR_NO_MEMORY;
     }
     jpeg_io_t io = {.data = data, .len = len};
-    JDEC jd;
+    JDEC jd = {0};
     int32_t result = GADGET_ERR_ARG;
     image_t *img = NULL;
     if (jd_prepare(&jd, jpeg_in, pool, JPEG_POOL, &io) == JDR_OK && jd.width && jd.height) {
@@ -1691,6 +1699,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         } else {
             io.px = (uint16_t *)img->dsc.data;
             io.w = jd.width;
+            io.h = jd.height;
             if (jd_decomp(&jd, jpeg_out, 0) == JDR_OK) {
                 result = 0;
             } else {
@@ -1714,7 +1723,7 @@ static int32_t decode(const uint8_t *data, size_t len, uint32_t max_pixels, imag
         return decode_png(data, len, max_pixels, out);
     }
 #endif
-#if LV_USE_TJPGD
+#if APPS_JPEG
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
         return decode_jpeg(data, len, max_pixels, out);
     }

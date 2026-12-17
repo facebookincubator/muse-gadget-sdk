@@ -28,6 +28,28 @@ def test_names_share_the_suffix():
     assert ident.ble_name == "MuseGadgetABCDEF"
 
 
+def _app_gadget_id(name):
+    """A gadget's id in its advertised name, as the Muse apps read it, or None
+    for a name they don't list as a Muse Gadget: a "MuseGadget", "Muse Gadget"
+    or "MG-" prefix in any case, then whatever follows it, less any "-" or " "
+    right after the prefix."""
+    for prefix in ("MuseGadget", "Muse Gadget", "MG-"):
+        if name.lower().startswith(prefix.lower()):
+            return name[len(prefix):].lstrip("- ") or None
+    return None
+
+
+def test_the_apps_list_the_ble_name():
+    # With or without the hyphen (the ESP32 SDK advertises MuseGadget-XXXXXX),
+    # the apps read the same id, the node id's digits.
+    ident = identity.Identity("02:00:00:ab:cd:ef")
+    assert _app_gadget_id(ident.ble_name) == "ABCDEF"
+    assert _app_gadget_id("MuseGadget-ABCDEF") == _app_gadget_id(ident.ble_name)
+    assert ident.node_id.endswith("-" + _app_gadget_id(ident.ble_name).lower())
+    for unlisted in ("Muse-ABCDEF", "Gadget-ABCDEF", "MuseGadget", "MuseGadget-"):
+        assert _app_gadget_id(unlisted) is None
+
+
 def test_generated_mac_is_locally_administered_unicast():
     mac = identity.generate_mac(lambda n: b"\xff" * n)
     first = int(mac.split(":")[0], 16)

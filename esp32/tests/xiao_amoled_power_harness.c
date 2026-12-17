@@ -186,6 +186,8 @@ static uint16_t inputs_at(int64_t t)
     return v & (uint16_t)~EXP_OUTPUTS;
 }
 static bool int_low_at(int64_t t) { return inputs_at(t) != s_last_read; }
+/* Expander input reads since power_off_at(); from read s_fail_read on, s_fail_reads of them fail (0: none). */
+static int s_reads, s_fail_read, s_fail_reads;
 
 static esp_err_t i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *buf, size_t n, int timeout_ms)
 {
@@ -198,6 +200,9 @@ static esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const 
 {
     (void)timeout_ms;
     assert(dev == EXP_ADDR && wn == 1 && w[0] == EXP_REG_INPUT && rn == 2);
+    if (++s_reads == s_fail_read || (s_fail_read && s_reads > s_fail_read && s_reads < s_fail_read + s_fail_reads)) {
+        return ESP_FAIL;   /* an I2C read that failed: INT isn't let go */
+    }
     s_last_read = inputs_at(s_now_ms);
     const uint16_t v = (uint16_t)((s_out_reg & EXP_OUTPUTS) | s_last_read);
     r[0] = v & 0xff;
@@ -209,6 +214,7 @@ static void carrier(void)
 {
     s_npresses = 0;
     s_sd_changes_at = -1;
+    s_fail_read = s_fail_reads = 0;
 }
 static void press(uint16_t key, int64_t down, int64_t up)
 {
@@ -223,6 +229,7 @@ static void power_off_at(int64_t t)
 {
     s_now_ms = t;
     s_slept_at = -1;
+    s_reads = 0;
     if (setjmp(s_jump) == 0) {
         power_off();
         assert(!"power_off() returned");
@@ -280,6 +287,30 @@ static void a_key_turns_it_on(void)
     assert(!stays_on(1000));
 }
 
+/* The read as it goes to sleep fails once (read 2: after the keys-up check): read again, so a tap still turns it on
+ * and an SD card still doesn't. Failing on: what the inputs were is unknown, so a wake turns it on rather than lose a
+ * tap (an SD card does too). */
+static void a_failed_read_keeps_the_tap(void)
+{
+    for (int fails = 1; fails <= 2; fails++) {
+        carrier();
+        s_fail_read = 2;
+        s_fail_reads = fails;
+        power_off_at(0);
+        s_fail_read = 0;
+        press(EXP_KEY_ENTER, 1000, 1100);
+        int64_t woke = woken_at();
+        assert(woke == 1000 && stays_on(woke));
+        carrier();
+        s_fail_read = 2;
+        s_fail_reads = fails;
+        power_off_at(0);
+        s_fail_read = 0;
+        s_sd_changes_at = 1000;
+        assert(woken_at() == 1000 && stays_on(1000) == (fails == 2));
+    }
+}
+
 /* BACK held to power off, then let go: it stays asleep. */
 static void letting_go_of_back_keeps_it_off(void)
 {
@@ -297,6 +328,8 @@ int main(int argc, char **argv)
     assert(init() == ESP_OK);
     if (!strcmp(argv[1], "key")) {
         a_key_turns_it_on();
+    } else if (!strcmp(argv[1], "failed-read")) {
+        a_failed_read_keeps_the_tap();
     } else {
         assert(!strcmp(argv[1], "back-hold"));
         letting_go_of_back_keeps_it_off();

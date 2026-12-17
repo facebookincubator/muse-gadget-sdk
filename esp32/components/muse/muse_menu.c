@@ -394,8 +394,8 @@ static void status_text(char *buf, size_t n)
 {
     muse_wifi_status_t w;
     muse_wifi_status(&w);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     muse_ble_status_t b;
     muse_ble_status(&b);
     muse_power_t p = muse_state_power();
@@ -409,7 +409,7 @@ static void status_text(char *buf, size_t n)
     snprintf(buf, n, muse_lang_menu("Wi-Fi %s\nIP    %s\nLink  %s\nMuse  %s\nPhone %s\nPower %s\nVer   %s"),
              w.state == MUSE_WIFI_CONNECTED ? w.ssid : muse_lang_menu(w.state == MUSE_WIFI_OFF ? "off" : "offline"),
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "-", muse_lang_menu(muse_link_state_name(muse_link_state())),
-             muse_lang_menu(muse_hatch_state_name(h.state)), phone, batt,
+             muse_lang_menu(muse_chat_state_name(h.state)), phone, batt,
              esp_app_get_description()->version);
     muse_text_to_label(buf, n);   /* network and phone names can have curly quotes */
 }

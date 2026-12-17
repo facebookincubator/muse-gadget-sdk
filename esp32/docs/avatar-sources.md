@@ -85,7 +85,9 @@ without the encoder, tools, or worker threads. See the
 Avatar sync reads the VM's Gadget API on `ServiceType::Gadget`
 (`noise_ctrl_req_open_gadget_api`): `GET /api/gadget/identity`, which needs
 the credential's `gadget.identity.read` scope. It uses `result.avatar.image` (the
-still's `light` URL, else its `dark` one) and `result.updated_ms`, which
+still's `dark` URL, the avatar on black like the screen around it, else its
+`light` one; with `CONFIG_MUSE_AVATAR_WHITE_MATTE`, `light` first, whose white
+background the matte makes transparent) and `result.updated_ms`, which
 changes whenever the identity or any avatar file does, as the revision. When
 the identity also lists `result.avatar.still_renditions`, avatar sync asks for
 the still's WebP copy instead, adding `&size=N&format=webp` to its URL, with N
@@ -285,7 +287,7 @@ clip's `light` and `dark` URLs.
 | Idle | Play the phone's idle clip; use the synced still if no valid decoded frame is available. |
 | Boot | Use a waking clip when supplied; otherwise use personal idle/still. |
 | Working during a voice call | Play a matching working clip when supplied. |
-| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. |
+| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. During a voice call the decoder and pack stay loaded for up to 60 seconds, so a working clip starts at once. |
 | Tap/petting | Apply a short bounce to the same personal image/video; repeated taps restart it. Keep video playback in its current role. |
 | Error/shutdown | Keep the personal image and existing state indicators. No unrelated character is substituted. |
 | Hidden home/sleep | Freeze the last personal frame. Brief Settings visits retain the decoder cursor; longer pauses release the decoder/pack while keeping one RGB frame. |
@@ -404,9 +406,32 @@ the UI render callback. The UI consumes immutable, reference-counted RGB565
 frames; the decoder receives a scratch copy because it unescapes input in place.
 The source frame rate sets the playback timeline. Every predictive H.264 frame
 is decoded; an overdue picture can skip RGB conversion and publication to keep
-the clip at its intended speed. The worker yields between pictures.
-Hidden views freeze playback. Pauses over five seconds, sleep, and sustained
-voice activity release the decoder, compressed pack, and scratch buffer while
+the clip at its intended speed. When decoding falls behind at all (an S3
+decodes about 11 pictures a second during a voice call), at least every third
+picture is still shown and the timeline restarts there, so the clip plays at a
+lower rate instead of freezing; a decoder keeping up shows every picture.
+The worker yields between pictures.
+Loading a pack leaves 512 KiB of PSRAM free, and the decoder starts only with
+room above that for what it still has to allocate: the decoder by its own
+accounting (its pictures, macroblock storage and fixed state), the RGB565
+frames still to come and the scratch copy. A loop end or a clip switch
+budgets only those additional allocations, never the scratch and published
+frame already held, and waits with the pack loaded rather than reloading it
+from flash when room is short. A frame is shown only with room for it above
+the 512 KiB: a reader holding an older one (a console export) skips pictures
+rather than crossing it. Avatar sync, whose allocations keep a 1 MiB
+reserve, asks the clip worker to release the decoder, pack and scratch for
+each attempt, so a looping clip cannot starve it; one RGB frame stays
+published unless an attempt needs its room, when the still shows instead,
+and playback resumes after. A matte retry, a pixel pack load or upload ask
+only when that release makes their room. A pack upload stops a playing clip
+before it stages. A pack that finds too little memory free to load (a voice
+note's recording holds it) is tried again later, as a decoder that can't
+start is; a missing or damaged pack stays off.
+Hidden views freeze playback. Pauses over five seconds (60 seconds during a
+voice call; at once when a video view opens), sleep, and sustained voice
+activity release the decoder,
+compressed pack, and scratch buffer while
 retaining one RGB565 frame (at most 115,200 bytes). It bridges the next warm-up,
 so returning from Settings does not briefly show the differently framed still.
 Source/binding changes and disabling playback make old frames unavailable;

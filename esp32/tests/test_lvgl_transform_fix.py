@@ -256,5 +256,69 @@ class LvglTransformFix(unittest.TestCase):
         self.assertIn("no row walk to rewrite", r.stdout + r.stderr)
 
 
+AREA_VECTOR = ROOT / "tests/vectors/lvgl/image_area_9.6.0.c"
+APPLY_AREA = r'''
+include("${FIX}")
+file(READ "${IN}" code)
+muse_lvgl_image_area_fix_text("${code}" code)
+file(WRITE "${OUT}" "${code}")
+'''
+
+
+class LvglImageAreaFix(unittest.TestCase):
+    """LVGL 9.6.0's lv_image_buf_get_transformed_area transforms the last pixel's own corner (w - 1, h - 1), so an
+    image enlarged without turning ends a source pixel short of its far edge and nothing under its last column and row
+    is drawn. The build's edit takes the outer corner (9.5's) on each enlarged axis of an unturned image only; turned
+    images and shrunk axes keep 9.6.0's corners (the simulator's muse_image_transform test draws all three)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cmake = shutil.which("cmake")
+        if not cls.cmake:
+            raise AssertionError("cmake is needed (the firmware build needs it too)")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="lvgl_image_area_fix_"))
+        (cls.tmp / "apply.cmake").write_text(APPLY_AREA)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def apply(self, src: Path, out: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DIN={src}", f"-DOUT={out}", "-P",
+                               str(self.tmp / "apply.cmake")], capture_output=True, text=True)
+
+    def test_only_an_unturned_enlarged_axis_takes_the_outer_corner(self) -> None:
+        out = self.tmp / "area.c"
+        r = self.apply(AREA_VECTOR, out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        fixed = out.read_text()
+        self.assertIn("bool far_x = angle == 0 && scale_x > LV_SCALE_NONE;", fixed)
+        self.assertIn("bool far_y = angle == 0 && scale_y > LV_SCALE_NONE;", fixed)
+        self.assertIn("{far_x ? w : w - 1, far_y ? h : h - 1},", fixed)
+        self.assertEqual(fixed.count("p[2].x, p[3].x) - (far_x ? 1 : 0);"), 1)
+        self.assertEqual(fixed.count("p[2].y, p[3].y) - (far_y ? 1 : 0);"), 1)
+        self.assertNotIn("{w, h},", fixed)   # never the outer corner whatever the transform
+        # the unscaled, unturned case (w - 1, h - 1 at once) is left as it is
+        self.assertIn("res->x2 = w - 1;", fixed)
+
+    def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:
+        out = self.tmp / "area.c"
+        self.assertEqual(self.apply(AREA_VECTOR, out).returncode, 0)
+        r = self.apply(out, self.tmp / "twice.c")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("corners found 0", " ".join((r.stdout + r.stderr).split()))
+
+    def test_the_build_takes_only_lvgl_960s_file(self) -> None:
+        """The build's entry point checks the whole copy's sha256: the fixture holds the corners but is not 9.6.0's
+        lv_draw_image.c, so it stops the build and writes no copy."""
+        (self.tmp / "file.cmake").write_text(
+            'include("${FIX}")\nmuse_lvgl_image_area_fix_file("${IN}" "${DIR}" out)\n')
+        r = subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DIN={AREA_VECTOR}", f"-DDIR={self.tmp / 'out'}", "-P",
+                            str(self.tmp / "file.cmake")], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("isn't LVGL 9.6.0's file", " ".join((r.stdout + r.stderr).split()))   # CMake wraps messages
+        self.assertFalse((self.tmp / "out" / "lv_draw_image.c").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

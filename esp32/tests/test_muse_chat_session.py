@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """Exercise production PSRAM reply handlers and turn completion with host-side event sinks."""
+import json
 import os
 import re
 from pathlib import Path
@@ -53,7 +54,7 @@ class ChatSession(unittest.TestCase):
         lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
         frames = source.index('static uint32_t reply_frames(')
         lookup += source[frames:source.index('\n}\n', frames) + 3]
-        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        caption = source.index('extern "C" bool muse_chat_turn_caption(')
         lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
@@ -82,7 +83,7 @@ static pending_t s_pending;
 static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
-static int64_t s_last_seq, s_last_row_seq, s_marks[4];
+static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
 static void *psram_alloc(size_t n) { return malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
@@ -100,20 +101,20 @@ static char done_text[EV_TEXT], console_type[32], console_fields[128];
 enum mark_t { M_TEXT, M_DONE, M_SENT };
 static void mark(mark_t) {}
 static int64_t now_us() { return clock_us; }
-static void emit(muse_hatch_ev_t type, const char *text) {
+static void emit(muse_chat_ev_t type, const char *text) {
     if (s_turn.text) return;
-    if (type == MUSE_HATCH_EV_REPLY) {
+    if (type == MUSE_CHAT_EV_REPLY) {
         captions++;
         strlcpy(last_caption, text ? text : "", sizeof(last_caption));
     }
-    if (type == MUSE_HATCH_EV_DONE) {
+    if (type == MUSE_CHAT_EV_DONE) {
         done_events++;
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
 static int console_finals;
 static char console_final[64];   /* the last "final" line's text */
-void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
+void muse_chat_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
     if (!strcmp(type, "final")) {
@@ -126,8 +127,8 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
     else console_fields[0] = '\0';
     va_end(args);
 }
-void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
-bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
+void muse_chat_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+bool muse_chat_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
@@ -141,7 +142,7 @@ static void turn_fail(const char *text) {
     turn_finish();
 }
 static bool ensure_connected() { return true; }
-bool muse_hatch_configured() { return true; }
+bool muse_chat_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 static void on_dictation_end(bool) {}
 static void log_marks() {}
@@ -798,6 +799,363 @@ static void late_rows_by_their_own_order_and_content() {
     assert(s_turn.nmsgs == 3 && !strcmp(s_turn.msgs[0].id, "late") && s_turn.msgs[0].done);
     assert(s_turn.msgs[0].len == 6 && s_turn.msgs[1].done && !strcmp(s_turn.msgs[2].id, "outer"));
 }
+/* The user's own row is numbered with the rows, so its number can be far above the live events'. */
+static void user_row_leaves_the_reply_deltas() {
+    begin();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "reply", "note", 5, "text", "");
+    numbered("delta.text_append", "reply", "", 6, "text", "Noon");
+    numbered("delta.message_done", "reply", "", 7, "text", "");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+    numbered("delta.text_append", "reply", "", 7, "text", "!");
+    assert(s_turn.msgs[0].len == 4);   /* a repeated live event is still dropped */
+}
+/* While this gadget's note waits, another client's message is saved (its user row) and Muse streams the
+ * answer to it: streamed pieces name no request, so they aren't this turn's reply. */
+static void another_clients_reply_while_waiting() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    numbered("message.assistant", "r", "phone", 980, "content", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+}
+/* The ack of our message (on_chat_ack's), on the chat "main". */
+static void ack_note() {
+    cJSON *obj = cJSON_Parse(R"({"message_id":"note","reply_to_message_id":"parent","session_id":"main"})");
+    take_ack(obj);
+    cJSON_Delete(obj);
+}
+static void unacked() {
+    begin();
+    s_turn.acked = false;
+    s_turn.user_ids[0][0] = s_turn.user_ids[1][0] = '\0';
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+}
+/* Another client's row and its answer's start before our ack, its text after: not this turn's reply. */
+static void another_clients_start_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    ack_note();
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* A reply declined after another client's row is still ours when its finished row names our message. */
+static void a_declined_reply_named_ours_later() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* Every reply that started before the ack after another client's row goes at the ack, with the rest of it. */
+static void every_foreign_start_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "a", "", 5, "text", "");
+    numbered("delta.message_start", "b", "", 6, "text", "");
+    ack_note();
+    numbered("delta.text_append", "a", "", 7, "text", "Phone answer");
+    numbered("delta.text_append", "b", "", 8, "text", "Also the phone's");
+    assert(s_turn.nmsgs == 0);
+}
+/* Muse's main-chat pieces name the reply itself: after another client's row, the finished row naming our
+ * message still makes it ours. */
+static void self_named_pieces_after_another_clients_row() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* A reply that started before the ack after another client's row goes at the ack, but its finished row naming
+ * our message after the ack still makes it ours. */
+static void a_start_dropped_at_the_ack_named_ours_after_it() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* A reply declined after another client's row stays declined when our row comes next. */
+static void a_declined_reply_stays_declined_after_our_row() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.message_start", "q", "", 6, "text", "");
+    numbered("message.user", "note", "", 982, "content", "What time is it?");
+    numbered("delta.text_append", "r", "", 7, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    numbered("delta.text_append", "q", "", 9, "text", "Another");
+    assert(s_turn.nmsgs == 0);
+}
+/* Our reply started before the ack after another client's row, and its finished row named our message: kept. */
+static void a_start_named_ours_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* Our own user row and the reply's start can come before the ack names our message: its pieces wait for the ack,
+ * then are the reply (linux/tests/test_send_and_wait.py, the answer before the ack). */
+static void own_user_row_before_the_ack() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "r", 7, "text", " now");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done && s_turn.msgs[0].len == 8);
+}
+/* Another client's reply naming its own message, streaming before the ack: nothing shows, then or after. */
+static void another_clients_named_reply_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "phone", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* Another client's reply row still streaming before the ack, then its text: nothing shows, then or after. */
+static void another_clients_unfinished_row_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","seq":982,"payload":{"message_id":"r","reply_to_message_id":"phone","display_text_ready":false,"content":""}})");
+    on_event(line);
+    cJSON_Delete(line);
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    assert(s_turn.nmsgs == 0);
+}
+/* Another client's row while our note is still recorded: its answer after our ack isn't ours. */
+static void another_clients_row_while_recording() {
+    unacked();
+    s_turn.phase = P_LISTEN;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    s_turn.phase = P_WAIT_REPLY;
+    ack_note();
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* Our reply's finished row comes before the ack, after pieces that were held: its text once. */
+static void a_finished_row_before_the_ack_after_held_text() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 978, "content", "Noon");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+}
+/* Our reply's finished row before the ack carries no text: the pieces held before it are its text. */
+static void a_textless_finished_row_before_the_ack_after_held_text() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("delta.text_append", "r", "note", 6, "text", "No");
+    numbered("delta.text_append", "r", "note", 7, "text", "on");
+    numbered("message.assistant", "r", "note", 978, "activity_code", "");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+    assert(s_turn.msgs[0].tts != TTS_NONE);   /* shown, at its pace */
+}
+/* Before the ack: our reply's pieces, its row with a draft, then its row emptied: the replay ends emptied. */
+static void a_held_reply_emptied_before_the_ack() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("message.assistant", "r", "note", 0, "display_text", "Draft");
+    numbered("message.assistant", "r", "note", 0, "display_text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].emptied && !s_turn.msgs[0].len);
+}
+/* After the ack: another client's row, then ours, then a reply naming no request (taken for ours) whose finished row
+ * names the other client's message: it isn't ours after all, and what it showed goes. */
+static void a_provisional_reply_named_anothers_later() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].len);
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].foreign && !s_turn.msgs[0].len);
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    assert(s_turn.nmsgs == 1 && !s_turn.msgs[0].len);
+}
+/* The same with the reply's done first and its pacing under way: once that's over, the turn still waits for the
+ * note's own reply. */
+static void a_provisional_reply_paced_then_named_anothers() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    s_turn.msgs[0].tts = TTS_ACTIVE;   /* its caption pacing under way */
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    s_turn.agent_busy = false;
+    clock_us += 60 * 1000000LL;
+    s_turn.chat_us = s_turn.last_event_us = s_turn.last_content_us = clock_us - 10 * 1000000LL;
+    check_turn();
+    assert(s_turn.phase == P_WAIT_REPLY && !done_events);
+}
+/* A typed turn: the reply after another client's, taken for ours first, has its own index on the console. */
+static void a_typed_reply_after_a_rejected_one_keeps_its_own_index() {
+    begin(true);
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    numbered("message.assistant", "r2", "note", 979, "content", "Noon");
+    assert(s_turn.nmsgs == 2 && !strcmp(s_turn.msgs[1].id, "r2") && s_turn.msgs[1].done);   /* index 1, not 0 again */
+}
+/* A typed turn: another client's finished row with no text before the ack, then ours: each keeps its own index on the
+ * console, the other's never given to ours. */
+static void a_foreign_textless_row_before_the_ack_keeps_its_index() {
+    unacked();
+    s_turn.text = true;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("message.assistant", "r", "phone", 982, "activity_code", "");
+    ack_note();
+    numbered("message.assistant", "r2", "note", 983, "content", "Noon");
+    assert(s_turn.nmsgs == 2 && !strcmp(s_turn.msgs[1].id, "r2") && s_turn.msgs[1].done);   /* index 1, not 0 again */
+}
+/* A reply rejected as another's after it was taken for ours: a message naming it as its request isn't ours either. */
+static void a_reply_to_a_rejected_reply_isnt_ours() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    numbered("delta.message_start", "c", "r", 6, "text", "");
+    numbered("delta.text_append", "c", "r", 7, "text", "More for the phone");
+    numbered("message.assistant", "c", "r", 979, "content", "More for the phone");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].foreign);
+}
+/* A reply rejected as another's, then the busy turn lets go: a later message naming it isn't this request's reply. */
+static void a_rejected_reply_isnt_a_late_replys_request() {
+    pending_clear();
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    status("working");
+    clock_us += DETACH_US + 1;
+    check_turn();
+    assert(s_turn.detached);
+    for (int i = 0; i < s_turn.nmsgs; i++) s_turn.msgs[i].tts = TTS_FINISHED;   /* the notice said */
+    status("working");
+    clock_us += SETTLE_US + 1;
+    check_turn();
+    assert(s_turn.phase == P_IDLE && s_pending.active && !pending_played("r") && !pending_emptied("r"));
+}
+/* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
+static void a_reply_bound_before_a_user_row_goes_on() {
+    unacked();
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("delta.text_append", "r", "note", 6, "text", "Hel");
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.text_append", "r", "note", 7, "text", "lo");
+    numbered("message.assistant", "r", "note", 978, "content", "Hello");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 5);
+}
+/* Another client's streamed reply and its finished row with no text, both before the ack: nothing of it shows. */
+static void another_clients_textless_finished_row_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("message.assistant", "r", "phone", 982, "activity_code", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+}
+/* More of our reply's pieces before the ack than are held: none binds half-finished, and its finished row shows it. */
+static void more_pieces_before_the_ack_than_held() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    for (int i = 0; i < 15; i++) numbered("delta.text_append", "r", "note", 6 + i, "text", "x");
+    numbered("delta.message_done", "r", "note", 21, "text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+    numbered("message.assistant", "r", "note", 978, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+}
+/* Before the ack: another client's row, its reply, then our row. The held reply is judged by the row it followed. */
+static void a_held_reply_judged_by_the_row_it_followed() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("message.user", "note", "", 982, "content", "What time is it?");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+}
+/* Another client's reply streaming before the ack shows nothing, then or after. */
+static void another_clients_text_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* A replay of our user row after another client's isn't the newest row: that client's answer stays its own. */
+static void replayed_own_row_after_another_clients() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* A late reply's row keeps the number it took when it started, so a newer user row can come first. */
+static void late_row_after_a_newer_user_row() {
+    detach();
+    s_incoming = false;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("message.assistant", "late", "note", 980, "content", "Answer");
+    assert(s_incoming.exchange(false) && cJSON_GetArraySize(s_pending.replies) == 1);
+    incoming_play(s_turn.gen + 1);
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "late") && s_turn.msgs[0].done);
+}
 static void canonical_reply(const char *id, const char *parent, const char *text) {
     cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{
         "content":"","transcript":{"messages":[
@@ -1212,8 +1570,8 @@ static void emptied_message_isnt_played() {
     event("message.assistant", "late", "note", "Real answer");
     assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
 }
-/* A transcript copy cut short at TEXT_MAX gives way to the row's whole content. */
-static void cut_short_transcript_gives_way_to_content() {
+/* A transcript longer than TEXT_MAX is read whole (its row's content is the same text). */
+static void long_transcript_is_read_whole() {
     static char whole[TEXT_MAX + 500];
     memset(whole, 'a', sizeof(whole) - 1);
     whole[sizeof(whole) - 1] = '\0';
@@ -1278,9 +1636,8 @@ static void question_in_the_same_words_from_a_title_stays() {
     muse_options_t q;
     assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
 }
-/* A transcript copy cut short mid-character (fewer than TEXT_MAX - 1 bytes) still gives way to whole content; one that
- * fits whole stays, longer content or not. */
-static void transcript_cut_short_mid_character_gives_way() {
+/* A transcript of four-byte characters longer than TEXT_MAX is read whole; one that fits stays, longer content or not. */
+static void long_transcript_of_four_byte_characters_is_read_whole() {
     static char whole[TEXT_MAX + 400];
     size_t n = 0;
     while (n + 4 < sizeof(whole)) { memcpy(whole + n, "\xf0\x9f\x98\x80", 4); n += 4; }
@@ -1346,9 +1703,9 @@ static void caption_lookup_shows_nothing_once_taken_back() {
     begin();
     streamed("reply", "Draft answer");
     char page[64] = "stale";
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && page[0]);
     row("message.assistant", "reply", R"("display_text":"")");
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && !page[0]);
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1386,6 +1743,193 @@ static void unreadable_transcript_entry_keeps_the_reply() {
     row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
         R"("content":"Draft answer"}]})");
     assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+}
+/* A transcript row longer than a message holds is read whole (the message keeps what it holds), never replaced by the
+ * payload's content, which can carry what the row keeps out (commentary). */
+static void a_long_transcript_row_is_read_not_replaced_by_content() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    size_t n = TEXT_MAX + 64;
+    char *text = static_cast<char *>(malloc(n + 1));
+    memset(text, 'A', n);
+    text[n] = '\0';
+    size_t cap = 2 * n + 512;
+    char *json = static_cast<char *>(malloc(cap));
+    snprintf(json, cap, R"({"type":"event","event":"delta.message_done","payload":{"message_id":"reply",)"
+             R"("reply_to_message_id":"note","transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+             R"("content":[{"type":"text","text":"%s"}]}]},"content":"A hidden aside. %s"}})", text, text);
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    const char *kept = s_turn.texts;
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len);
+    assert(!strncmp(kept, "AAAA", 4) && !strstr(kept, "hidden"));
+    free(json);
+    free(text);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, in a spoken turn: prints
+ * each message's text and whether it's done. */
+static void reply_text_vector() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    static char line[16384];
+    while (fgets(line, sizeof(line), stdin)) {
+        cJSON *event = cJSON_Parse(line);
+        assert(event);
+        on_event(event);
+        cJSON_Delete(event);
+    }
+    cJSON *replies = cJSON_CreateArray();
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        cJSON *reply = cJSON_CreateObject();
+        cJSON_AddStringToObject(reply, "text", s_turn.texts + i * TEXT_MAX);
+        cJSON_AddBoolToObject(reply, "done", s_turn.msgs[i].done);
+        cJSON_AddItemToArray(replies, reply);
+    }
+    char *json = cJSON_PrintUnformatted(replies);
+    printf("REPLIES %s\n", json);
+    cJSON_free(json);
+    cJSON_Delete(replies);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row naming the picker's message by its canonical id ("assistant-msg-<id>") empties it: the question from its text
+ * goes. */
+static void canonical_row_clears_a_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":""}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A picker's answer chosen, then its message's row naming it by the canonical id with the same widget: one message,
+ * one question, and the answer stays. */
+static void canonical_row_keeps_a_pickers_answer() {
+    muse_options_clear();
+    begin();
+    streamed("pick", "Pick one?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1));
+    uint32_t generation = q.generation;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && q.generation == generation && q.status == MUSE_OPTIONS_QUEUED && q.selected == 1);
+}
+/* A live done repeating the picker's widget after its message is done (an empty transcript string) leaves the
+ * question shown. */
+static void stale_done_repeating_the_widget_keeps_the_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Pick one?");
+    row("message.assistant", "pick", R"("display_text":"Pick one?",)" CHOICES);
+    row("delta.message_done", "pick", R"("transcript":"",)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row named by the canonical prefix alone names no message: its widget gives no picker. */
+static void prefix_alone_gives_no_picker() {
+    muse_options_clear();
+    begin();
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"assistant-msg-",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    muse_options_t q;
+    assert(!muse_options_snapshot(&q));
+}
+/* A busy turn that ended after a textless done: that message's row with text, named by the canonical id, is held to
+ * play (nothing of it played). */
+static void late_row_for_a_textless_done_is_held() {
+    pending_clear();
+    begin();
+    status("working");
+    event("delta.message_start", "r1", "note");
+    event("delta.message_done", "r1");
+    clock_us += BUSY_HOLD_US + SETTLE_US + 1;
+    check_turn();
+    assert(s_turn.phase == P_IDLE && s_pending.active);
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r1",)"
+                              R"("reply_to_message_id":"note","display_text":"Four."}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A textless done, the next message shown, then the first's row with text: while the first plays after it, the
+ * caption follows the first. */
+static void message_given_text_after_another_is_the_caption() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.message_start", "a", "note");
+    event("delta.message_done", "a");
+    streamed("b", "Second answer");
+    row("delta.message_done", "b", "");
+    s_turn.tts_msg = -1;
+    start_tts();
+    assert(s_turn.tts_msg == 1);
+    s_turn.msgs[1].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.pcm_out = 48000;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-a",)"
+                              R"("reply_to_message_id":"note","display_text":"First answer"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    start_tts();
+    assert(s_turn.tts_msg == 0);
+    char page[64] = "";
+    assert(muse_chat_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A message whose piece names only itself (skipped: the turn hasn't taken it), then its canonical row answering
+ * another request: it isn't this turn's, so nothing of it is kept or spoken. */
+static void self_named_piece_then_another_requests_row_keeps_nothing() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.text_append", "r0", "r0", "Old");
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r0",)"
+                              R"("reply_to_message_id":"elsewhere","display_text":"Old"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    event("delta.message_done", "r0");
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        assert(!s_turn.msgs[i].len && s_turn.msgs[i].tts == TTS_NONE && !s_turn.texts[i * TEXT_MAX]);
+    }
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A piece arriving after its message's row finished it adds nothing. */
+static void piece_after_the_row_adds_nothing() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("message.assistant", "r1", "note", "Four.");
+    event("delta.text_append", "r1", "", "Four.");
+    assert(s_turn.msgs[0].len == 5 && !strcmp(s_turn.texts, "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
 }
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
@@ -1491,6 +2035,30 @@ static void replaced_reply_emptied_reloads_a_copy() {
     muse_review_snapshot(nullptr, 0, &after);
     assert(after.withdrawn != before.withdrawn && !strcmp(reviewed(), "Next answer"));
 }
+/* A reply shown from a copy, two newer turns stored since, emptied after: the copy is told to reload. */
+static void shown_reply_emptied_after_two_newer_turns_reloads_a_copy() {
+    assert(muse_review_init() == 0);
+    char shown[64];
+    muse_review_snapshot_t before, after;
+    muse_review_store_reply(muse_review_turn(), "a", "Draft answer", false);
+    muse_review_snapshot(shown, sizeof(shown), &before);
+    muse_review_store_reply(muse_review_turn(), "b", "Next answer", false);
+    muse_review_store_reply(muse_review_turn(), "c", "Third answer", false);
+    muse_review_drop("a");
+    muse_review_snapshot(nullptr, 0, &after);
+    assert(!strcmp(shown, "Draft answer") && after.withdrawn != before.withdrawn);
+}
+/* A typed turn's final with text, then its row with the same text: the reply is kept for review once. */
+static void typed_final_and_its_row_are_reviewed_once() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin(true);
+    row("delta.message_done", "a", R"("display_text":"Four.")");
+    row("message.assistant", "a", R"("display_text":"Four.")");
+    assert(!strcmp(reviewed(), "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* ...also when a reply came after it while the copy was full (that one was never kept). */
 static void dropped_cut_short_reply_leaves_room_after_a_lost_one() {
     assert(muse_review_init() == 0);
@@ -1562,16 +2130,26 @@ int main(int argc, char **argv) {
     case 81: emptied_entry_picker_question(); break;
     case 82: late_done_event_keeps_the_question_empty(); break;
     case 83: unready_row_with_empty_transcript_keeps_a_question(); break;
-    case 84: cut_short_transcript_gives_way_to_content(); break;
+    case 84: long_transcript_is_read_whole(); break;
     case 85: emptied_message_given_transcript_text_again(); break;
     case 86: idle_late_done_keeps_the_question_empty(); break;
     case 87: question_in_the_same_words_from_a_title_stays(); break;
-    case 89: transcript_cut_short_mid_character_gives_way(); break;
+    case 89: long_transcript_of_four_byte_characters_is_read_whole(); break;
     case 90: message_given_text_again_while_paced(); break;
     case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
     case 93: stale_live_done_keeps_a_restored_message(); break;
     case 94: stale_live_done_keeps_a_restored_question(); break;
+    case 96: reply_text_vector(); break;
+    case 136: a_long_transcript_row_is_read_not_replaced_by_content(); break;
+    case 97: canonical_row_clears_a_picker_question(); break;
+    case 99: canonical_row_keeps_a_pickers_answer(); break;
+    case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
+    case 101: prefix_alone_gives_no_picker(); break;
+    case 102: late_row_for_a_textless_done_is_held(); break;
+    case 104: message_given_text_after_another_is_the_caption(); break;
+    case 105: self_named_piece_then_another_requests_row_keeps_nothing(); break;
+    case 106: piece_after_the_row_adds_nothing(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -1582,6 +2160,8 @@ int main(int argc, char **argv) {
     case 78: emptied_during_the_next_turn_is_unreviewed(); break;
     case 88: replaced_reply_emptied_reloads_a_copy(); break;
     case 95: dropped_cut_short_reply_leaves_room_after_a_lost_one(); break;
+    case 98: shown_reply_emptied_after_two_newer_turns_reloads_a_copy(); break;
+    case 103: typed_final_and_its_row_are_reviewed_once(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -1680,6 +2260,35 @@ int main(int argc, char **argv) {
     case 28: others_status_and_late_play(); break;
     case 29: chained_and_mid_stream_replies(); break;
     case 30: late_rows_by_their_own_order_and_content(); break;
+    case 127: user_row_leaves_the_reply_deltas(); break;
+    case 128: late_row_after_a_newer_user_row(); break;
+    case 129: another_clients_reply_while_waiting(); break;
+    case 130: own_user_row_before_the_ack(); break;
+    case 131: replayed_own_row_after_another_clients(); break;
+    case 132: another_clients_start_before_the_ack(); break;
+    case 133: a_declined_reply_named_ours_later(); break;
+    case 134: every_foreign_start_before_the_ack(); break;
+    case 135: self_named_pieces_after_another_clients_row(); break;
+    case 107: a_start_named_ours_before_the_ack(); break;
+    case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
+    case 109: a_declined_reply_stays_declined_after_our_row(); break;
+    case 110: another_clients_text_before_the_ack(); break;
+    case 114: a_finished_row_before_the_ack_after_held_text(); break;
+    case 115: a_held_reply_judged_by_the_row_it_followed(); break;
+    case 116: a_textless_finished_row_before_the_ack_after_held_text(); break;
+    case 117: more_pieces_before_the_ack_than_held(); break;
+    case 118: a_reply_bound_before_a_user_row_goes_on(); break;
+    case 119: another_clients_textless_finished_row_before_the_ack(); break;
+    case 120: a_held_reply_emptied_before_the_ack(); break;
+    case 121: a_provisional_reply_named_anothers_later(); break;
+    case 122: a_provisional_reply_paced_then_named_anothers(); break;
+    case 123: a_typed_reply_after_a_rejected_one_keeps_its_own_index(); break;
+    case 124: a_foreign_textless_row_before_the_ack_keeps_its_index(); break;
+    case 125: a_reply_to_a_rejected_reply_isnt_ours(); break;
+    case 126: a_rejected_reply_isnt_a_late_replys_request(); break;
+    case 111: another_clients_named_reply_before_the_ack(); break;
+    case 112: another_clients_row_while_recording(); break;
+    case 113: another_clients_unfinished_row_before_the_ack(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -1954,6 +2563,93 @@ int main(int argc, char **argv) {
     def test_late_reply_row_numbered_below_live_events_content_only_or_envelope_id_is_held(self):
         self.run_case(30)
 
+    def test_the_users_own_row_never_hides_the_reply_deltas(self):
+        self.run_case(127)
+
+    def test_late_reply_row_numbered_below_a_newer_user_row_is_held(self):
+        self.run_case(128)
+
+    def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
+        self.run_case(129)
+
+    def test_own_user_row_before_the_ack_keeps_the_reply(self):
+        self.run_case(130)
+
+    def test_a_replayed_own_row_doesnt_take_another_clients_reply(self):
+        self.run_case(131)
+
+    def test_another_clients_answer_started_before_the_ack_is_not_the_reply(self):
+        self.run_case(132)
+
+    def test_a_declined_reply_named_ours_later_is_the_reply(self):
+        self.run_case(133)
+
+    def test_every_foreign_start_before_the_ack_goes_at_the_ack(self):
+        self.run_case(134)
+
+    def test_self_named_pieces_after_another_clients_row_are_ours(self):
+        self.run_case(135)
+
+    def test_a_start_named_ours_before_the_ack_is_kept(self):
+        self.run_case(107)
+
+    def test_a_start_dropped_at_the_ack_named_ours_after_it_is_the_reply(self):
+        self.run_case(108)
+
+    def test_a_declined_reply_stays_declined_after_our_row(self):
+        self.run_case(109)
+
+    def test_another_clients_text_before_the_ack_never_shows(self):
+        self.run_case(110)
+
+    def test_a_finished_row_before_the_ack_after_held_text_shows_it_once(self):
+        self.run_case(114)
+
+    def test_a_held_reply_is_judged_by_the_row_it_followed(self):
+        self.run_case(115)
+
+    def test_a_textless_finished_row_before_the_ack_keeps_the_held_text(self):
+        self.run_case(116)
+
+    def test_more_pieces_before_the_ack_than_held_bind_none_half_finished(self):
+        self.run_case(117)
+
+    def test_a_reply_bound_before_a_user_row_goes_on_whole(self):
+        self.run_case(118)
+
+    def test_another_clients_textless_finished_row_before_the_ack_shows_nothing(self):
+        self.run_case(119)
+
+    def test_a_held_reply_emptied_before_the_ack_ends_emptied(self):
+        self.run_case(120)
+
+    def test_a_provisional_reply_named_anothers_later_isnt_ours(self):
+        self.run_case(121)
+
+    def test_a_provisional_reply_paced_then_named_anothers_doesnt_end_the_turn(self):
+        self.run_case(122)
+
+    def test_a_typed_reply_after_a_rejected_one_keeps_its_own_index(self):
+        self.run_case(123)
+
+    def test_a_foreign_textless_row_before_the_ack_keeps_its_console_index(self):
+        self.run_case(124)
+
+    def test_a_reply_to_a_rejected_reply_isnt_ours(self):
+        self.run_case(125)
+
+    def test_a_rejected_reply_isnt_a_late_replys_request(self):
+        self.run_case(126)
+
+    def test_another_clients_named_reply_before_the_ack_never_shows(self):
+        self.run_case(111)
+
+    def test_another_clients_row_while_recording_isnt_ours(self):
+        self.run_case(112)
+
+    def test_another_clients_unfinished_row_before_the_ack_never_shows(self):
+        self.run_case(113)
+
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)
 
@@ -2062,7 +2758,7 @@ int main(int argc, char **argv) {
     def test_a_row_not_ready_yet_with_an_empty_transcript_keeps_a_question(self):
         self.run_case(83)
 
-    def test_a_cut_short_transcript_gives_way_to_whole_content(self):
+    def test_a_transcript_longer_than_a_message_is_read_whole(self):
         self.run_case(84)
 
     def test_an_emptied_message_given_transcript_text_again_finishes_with_it(self):
@@ -2077,7 +2773,7 @@ int main(int argc, char **argv) {
     def test_an_emptied_reply_replaced_in_review_reloads_a_shown_copy(self):
         self.run_case(88, watcher=True)
 
-    def test_a_transcript_cut_short_mid_character_gives_way_to_content(self):
+    def test_a_long_transcript_of_four_byte_characters_is_read_whole(self):
         self.run_case(89)
 
     def test_a_message_given_text_again_while_paced_gets_a_fresh_slot(self):
@@ -2097,6 +2793,56 @@ int main(int argc, char **argv) {
 
     def test_a_dropped_cut_short_reply_leaves_room_after_a_lost_one(self):
         self.run_case(95, watcher=True)
+
+    def test_replies_show_the_shared_reply_text_vectors(self):
+        # protocols/test-vectors/reply-text-v1.json: the Linux client and the Home Link chat replay the same cases.
+        cases = json.loads((ROOT.parent / 'protocols/test-vectors/reply-text-v1.json').read_text())['cases']
+        for case in cases:
+            with self.subTest(case['name']), tempfile.TemporaryFile('w+') as events:
+                events.write(''.join(json.dumps({'type': 'event', **item}) + '\n' for item in case['events']))
+                events.seek(0)
+                result = subprocess.run([str(self.binary), '96'], stdin=events, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                line = [text for text in result.stdout.splitlines() if text.startswith('REPLIES ')][-1]
+                replies = json.loads(line[len('REPLIES '):])
+                self.assertEqual([reply['text'] for reply in replies], case['replies'])
+                self.assertTrue(all(reply['done'] for reply in replies))
+
+    def test_a_long_transcript_row_is_read_not_replaced_by_content(self):
+        self.run_case(136)
+        self.run_case(136, watcher=True)
+
+    def test_a_canonical_row_emptying_the_pickers_message_clears_its_question(self):
+        self.run_case(97)
+
+    def test_a_canonical_row_repeating_the_pickers_widget_keeps_its_answer(self):
+        self.run_case(99)
+
+    def test_a_stale_done_repeating_the_pickers_widget_keeps_its_question(self):
+        self.run_case(100)
+
+    def test_the_canonical_prefix_alone_gives_no_picker(self):
+        self.run_case(101)
+
+    def test_a_late_row_for_a_textless_done_is_held_to_play(self):
+        self.run_case(102)
+
+    def test_a_message_given_text_after_another_started_is_the_caption(self):
+        self.run_case(104)
+
+    def test_a_self_named_piece_then_another_requests_row_keeps_nothing(self):
+        self.run_case(105)
+
+    def test_a_piece_after_the_row_adds_nothing(self):
+        self.run_case(106)
+
+    def test_a_typed_final_and_its_row_are_reviewed_once(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '103'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_latest_reply_reloads_a_shown_reply_emptied_after_two_newer_turns(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):
@@ -2246,7 +2992,7 @@ int main(int argc, char **argv) {
 
 
 class ChatSessionStart(unittest.TestCase):
-    """The production muse_hatch_start() with allocations that can fail."""
+    """The production muse_chat_start() with allocations that can fail."""
 
     @classmethod
     def setUpClass(cls):
@@ -2258,7 +3004,7 @@ class ChatSessionStart(unittest.TestCase):
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
         streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
-        start = source.index('extern "C" void muse_hatch_start(void)')
+        start = source.index('extern "C" void muse_chat_start(void)')
         start = source[start:source.index('\n}\n', start) + 3]
         code = r'''
 #include <cassert>
@@ -2271,7 +3017,7 @@ class ChatSessionStart(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test", *last_error;
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
 typedef void *QueueHandle_t;
@@ -2300,20 +3046,20 @@ static int next_handle;
 static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
 static QueueHandle_t xQueueCreate(int, size_t) { return &handles[next_handle++]; }
 static StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t, size_t, int) { return &handles[next_handle++]; }
-static void hatch_task(void *) {}
+static void chat_task(void *) {}
 static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *, int, void *, int, void *, int, int) {
-    assert(fn == hatch_task);
+    assert(fn == chat_task);
     tasks++;
     return task_result;
 }
 ''' + start + r'''
 static void started() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(tasks == 1 && !last_error && line_allocs == MAX_STREAMS && lines_live == MAX_STREAMS);
     for (const auto &s : s_streams) assert(s.line && s.cap == NDJSON_LINE_MAX);
 }
 static void failed() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(last_error && strstr(last_error, "start failed") && lines_live == 0);
     for (const auto &s : s_streams) assert(!s.line);
 }
@@ -2397,7 +3143,7 @@ class ChatSessionLineBuffers(unittest.TestCase):
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test";
 static int skipped;
 #define ESP_LOGW(tag, fmt, ...) ((void)(tag), skipped++)

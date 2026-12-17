@@ -38,11 +38,14 @@ CONFIG_LV_FONT_MONTSERRAT_48=y
 
 # Images for ui_image_set and ui_image_load: LVGL's PNG (lodepng) and JPEG
 # (TJpgDec) decoders, which the apps module calls once per image to decode it
-# into PSRAM (LVGL's image cache is off on these boards).
+# into PSRAM (LVGL's image cache is off on these boards). The JPEG one is
+# compiled into the apps component under private names
+# (components/muse_apps/muse_apps_tjpgd.c) and LVGL's own copy stays off: its
+# global jd_prepare and jd_decomp take another JDEC than the ROM's that the
+# face and display.draw_url decode with (cmake/rom_tjpgd.cmake refuses it).
 CONFIG_LV_USE_LODEPNG=y
-CONFIG_LV_USE_TJPGD=y
-# LVGL's JPEG decoder makes RGB888 images, which sdkconfig.muse leaves out
-# of the renderer.
+# RGB888 images (an app's own), which sdkconfig.muse leaves out of the
+# renderer.
 CONFIG_LV_DRAW_SW_SUPPORT_RGB888=y
 
 # The installed apps' filesystem keeps its buffers in PSRAM: internal RAM is

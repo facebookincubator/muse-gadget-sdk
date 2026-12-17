@@ -16,6 +16,7 @@
 #include "muse_vdec.h"
 
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -226,6 +227,19 @@ static size_t sps_bytes(const seqParamSet_t *sps)
 {
     size_t mbs = (size_t)sps->picWidthInMbs * sps->picHeightInMbs;
     return dec_bytes((sps->numRefFrames > 1 ? sps->numRefFrames : 1) + 1, mbs, mbs);
+}
+
+size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs)
+{
+    /* Fail closed, and keep dec_bytes inside a 32-bit size_t: at 4096 a side
+     * it stays under 64 MB. No stream this SDK opens comes close. */
+    if (max_w <= 0 || max_h <= 0 || max_w > 4096 || max_h > 4096) {
+        return SIZE_MAX;
+    }
+    /* The coded size muse_vdec_open allows, as there. */
+    size_t mw = (size_t)(max_w + 15) / 16, mh = (size_t)(max_h + 15) / 16;
+    size_t mbs = (mw + 2 > 12 ? mw + 2 : 12) * (mh + 2 > 6 ? mh + 2 : 6);
+    return dec_bytes((max_refs > 1 ? max_refs : 1) + 1, mbs, mbs);
 }
 
 /* No parameter sets active (a new decoder, or one whose activation failed):

@@ -20,6 +20,9 @@
 
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
+typedef unsigned char StackType_t;
+
+StackType_t *xTaskGetStackStart(TaskHandle_t task);
 
 #define taskSCHEDULER_SUSPENDED 0
 #define taskSCHEDULER_NOT_STARTED 1
