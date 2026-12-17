@@ -839,7 +839,8 @@ class MgBleTest(unittest.TestCase):
         # writes the chunk it popped and then the tail. It holds s_play.writing from any look at a live stream until
         # that tail is out, set and cleared under mg_lock, and mg_proto_claim_audio_idle() (mg_proto_harness) won't
         # claim the speaker for a sound meanwhile: one writer at a time. The other way round, a stream held for the
-        # device's sound opens no decoder (held is checked before fresh), and one that never played writes no tail
+        # device's sound opens no decoder (held is checked before fresh; DONE isn't held, so a fresh DONE stream is
+        # finished before fresh too), and one that never played writes no tail
         # while the device's claim, read under mg_lock, has the speaker. The loop itself isn't run on the host.
         ble = (MG / "mg_ble.c").read_text()
         player = ble[ble.index("static void player(void *arg)"):]
@@ -861,6 +862,13 @@ class MgBleTest(unittest.TestCase):
                          len("if (state == MG_PLAY_IDLE) {\n            "))
         self.assertLess(player.index("        if (held) {\n"), player.index("        if (fresh) {\n"))
         self.assertNotIn("held && !fresh", player)
+        # DONE with no decoder gets finished, with its stream rechecked under the lock, before any decoder opens.
+        done = player.index("        if (fresh && state == MG_PLAY_DONE) {")
+        self.assertLess(done, player.index("        if (fresh) {"))
+        block = player[done:player.index("        if (fresh) {", done)]
+        self.assertIn("s_play.stream == stream && s_play.state == MG_PLAY_DONE", block)
+        self.assertIn("mg_proto_stream_finished(&s_proto);", block)
+        self.assertNotIn("dec = malloc(", block)
         fresh = player[player.index("        if (fresh) {\n"):]
         self.assertIn("spoke = false;", fresh[:fresh.index("dec = malloc(")])
         self.assertEqual(player.count("spoke = true;"), 4)

@@ -5581,6 +5581,17 @@ static void player(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));   /* the turn's, the sound's or the press's; their end kicks */
             continue;
         }
+        if (fresh && state == MG_PLAY_DONE) {
+            /* Ended before it played (held, then keep with nothing buffered): no decoder for it, since a failed
+             * open would answer its keep with a drop. */
+            stream = new_stream;
+            mg_lock();
+            if (s_play.stream == stream && s_play.state == MG_PLAY_DONE) {
+                mg_proto_stream_finished(&s_proto);
+            }
+            mg_unlock();
+            continue;
+        }
         if (fresh) {
             if (start_note) {
                 ESP_LOGI(PLAY_TAG, "start threshold %lu ms (%s)", (unsigned long)start_ms, start_note);

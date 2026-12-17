@@ -5454,6 +5454,15 @@ static void test_sound_yield_ends_with_the_reply(void)
     CHECK(pl.state == MG_PLAY_DRAINING && mg_proto_sound_yield_owed(&p));
     mg_proto_claim_audio(&p, false);
     CHECK(!mg_proto_sound_yield_owed(&p) && !mg_proto_play_held(&p) && !mg_proto_speaker_claimed(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");   /* the draining reply above goes first */
+    /* An OTA's media stop (mg_ble.c's smp_media_stop: stop, DONE, finished) under a held reply owes nothing either. */
+    CHECK(mg_proto_claim_audio_idle(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    mg_proto_write(&p, MG_CH_DATA, sbc, n);
+    mg_play_stop(&pl, false);
+    pl.state = MG_PLAY_DONE;
+    mg_proto_stream_finished(&p);
+    CHECK(!mg_play_active(&pl) && !p.audio_paused && !mg_proto_sound_yield_owed(&p) && p.audio_claimed);
 }
 
 static void test_own_sound_in_call(void)

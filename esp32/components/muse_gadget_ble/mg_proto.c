@@ -3667,6 +3667,7 @@ void mg_proto_stream_finished(mg_proto_t *p)
     bool keep = pl->done_keep;
     rx_audio_ended(p, !keep);   /* keep: the client's stop played out; else the device ended it (starved, no memory) */
     pl->state = MG_PLAY_IDLE;
+    p->audio_paused = false;   /* done means nothing waits, however it got here (an OTA stop included) */
     mg_play_release(pl);
     if (p->connected) {
         send_stops(p, keep ? mg_stream_audio_buffer_keep : mg_stream_audio_buffer_drop);
