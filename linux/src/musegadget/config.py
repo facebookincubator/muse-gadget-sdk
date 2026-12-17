@@ -58,8 +58,8 @@ ROTATION_FILE = ".rotation.json"
 # A pairing set aside, without its tokens, after the Muse API refused the refresh token of a rotation cut short
 # (hold_pairing()): the device is unpaired, and a new pairing or an unpair removes it.
 HELD_PAIRING_FILE = ".pairing.held"
-# What a held pairing keeps of the pairing: nothing secret or personal.
-_HELD_FIELDS = ("node_id", "pairing_id", "api_url_v2", "noise_host", "preferred_vm_id", "access_token_saved_at")
+# What a held pairing keeps of the pairing: the device's own id, nothing of the owner's (an unpair keeps none of it).
+_HELD_FIELDS = ("node_id",)
 # save_json()'s copy of a file before it takes the file's place: hidden, at most the name's first 32 characters,
 # then a random part, so it is short whatever the name. The pairing's files are written only under owner_lock(), so
 # theirs is NAME.tmp, which _drop_pairing_copies() finds without listing the directory.
@@ -284,9 +284,9 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) 
 def hold_pairing(pairing: dict, directory: Path | None = None) -> bool:
     """Unpair after the Muse API refused the refresh token of a token rotation cut short (``rotation_journaled()``):
     as forget_owner(pairing=...) does, the device ends up unpaired, except that the pairing's record is set aside
-    without its tokens (HELD_PAIRING_FILE), so it can be told from a revocation. Nothing uses it: the refused tokens
-    are gone, and a new pairing or an unpair removes it. False, with nothing changed, when the device was paired again
-    meanwhile."""
+    as the device's id alone (HELD_PAIRING_FILE), so it can be told from a revocation, when that note can be written.
+    Nothing uses it: the refused tokens are gone, and a new pairing or an unpair removes it. False, with nothing
+    changed, when the device was paired again meanwhile."""
     directory = directory or state_dir()
     if not directory.is_dir():
         return True
@@ -294,9 +294,11 @@ def hold_pairing(pairing: dict, directory: Path | None = None) -> bool:
         if load_json(PAIRING_FILE, directory) != pairing:
             return False
         held = {key: pairing[key] for key in _HELD_FIELDS if key in pairing}
-        held["refresh_token_hash"] = token_hash(pairing.get("refresh_token"))
         held["held_at"] = int(time.time())
-        save_json(HELD_PAIRING_FILE, held, directory)
+        # Only a note: a write that fails (a full disk) never keeps the refused pairing, which the unpair below
+        # removes all the same.
+        with contextlib.suppress(OSError):
+            save_json(HELD_PAIRING_FILE, held, directory)
         if _owned(directory):
             _forget_owner_locked(directory, keep=(HELD_PAIRING_FILE,))
         else:
@@ -397,7 +399,6 @@ def save_pairing(record: dict, directory: Path | None = None) -> None:
             _drop_rotation_records(directory)
         try:
             os.replace(directory / _NEXT_PAIRING_FILE, directory / PAIRING_FILE)
-            _sync_dir(directory)
         except OSError:
             # Not put in place: the new pairing goes, and, with the earlier owner's files gone, so does their pairing,
             # as an unpair leaves the device, rather than stay without them.
@@ -407,6 +408,10 @@ def save_pairing(record: dict, directory: Path | None = None) -> None:
                 with contextlib.suppress(OSError):
                     delete_json(PAIRING_FILE, directory)
             raise
+        # In place: the device's pairing now, whatever the directory's sync says (a failed one only leaves the rename
+        # to the filesystem's own time).
+        with contextlib.suppress(OSError):
+            _sync_dir(directory)
 
 
 def _drop_pending_report(directory: Path) -> None:

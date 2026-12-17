@@ -363,7 +363,8 @@ def test_a_refusal_after_a_cut_rotation_holds_the_pairing_and_the_device_is_unpa
     assert held is not None and held["node_id"] == "gadget-000001"
     raw = (state / config.HELD_PAIRING_FILE).read_text()
     assert "synthetic-" not in raw and "access_token" not in held and "refresh_token" not in held
-    assert held["refresh_token_hash"] == config.token_hash("synthetic-r0")
+    # The device's own id and when, nothing of the owner's (an unpair keeps none of it).
+    assert set(held) == {"node_id", "held_at"}
     assert sleeps == [service_module.UNPAIRED_POLL_S]
 
     # As unpaired: the next start sends nothing, and says how to set up again.
@@ -375,6 +376,32 @@ def test_a_refusal_after_a_cut_rotation_holds_the_pairing_and_the_device_is_unpa
 
     config.save_pairing({**due_pairing(api, 1), "access_token_saved_at": int(time.time())})
     assert config.held_pairing() is None
+
+
+def test_a_refusal_after_a_cut_rotation_unpairs_even_when_its_record_cannot_be_written(state, api, monkeypatch):
+    # A full disk: the record set aside is only a note, so its write failing never keeps the refused pairing (and
+    # the owner's files) on the device, re-presenting the dead token at every start.
+    pairing = due_pairing(api)
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.save_json("owner-notes.json", {"x": 1})
+    with config.owner_lock():
+        config.begin_rotation(pairing)
+    api.generation = 1
+    save_json = config.save_json
+
+    def full(name, data, directory=None):
+        if name == config.HELD_PAIRING_FILE:
+            raise OSError(28, "No space left on device")
+        save_json(name, data, directory)
+
+    monkeypatch.setattr(config, "save_json", full)
+    next_start(api)
+    assert api.refreshes == [(0, 401)]
+    assert not (state / config.PAIRING_FILE).exists()
+    assert not (state / config.ROTATION_FILE).exists()
+    assert config.load_json("owner-notes.json") is None
+    next_start(api)
+    assert api.refreshes == [(0, 401)]   # nothing more goes with the dead token
 
 
 def test_a_refusal_with_no_rotation_cut_short_still_ends_the_pairing(state, api):
@@ -473,6 +500,36 @@ def test_a_save_syncs_the_file_then_its_directory_after_the_rename(state, monkey
     events.clear()
     config.save_pairing({"access_token": "synthetic-a2", "refresh_token": "synthetic-r2"})
     assert events[-2:] == ["rename", "sync directory"]
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_a_new_pairing_put_in_place_stays_when_only_its_directory_sync_fails(tmp_path, monkeypatch, owned):
+    # The rename went: the new pairing is the device's, whatever the directory's sync then says (it is never taken
+    # back for it, and the pairing isn't reported as failed).
+    directory = tmp_path / "state"
+    if not owned:
+        directory.mkdir()
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(directory))
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic-a0", "refresh_token": "synthetic-r0"})
+    placed = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def replace(src, dst):
+        real_replace(src, dst)
+        placed.append(Path(dst).name == config.PAIRING_FILE)
+
+    def fsync(fd):
+        if any(placed) and stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "I/O error")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "fsync", fsync)
+    new = {"access_token": "synthetic-a1", "refresh_token": "synthetic-r1", "node_id": "gadget-000001"}
+    config.save_pairing(new)
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    saved = config.load_json(config.PAIRING_FILE)
+    assert saved is not None and saved["refresh_token"] == "synthetic-r1"
 
 
 def test_a_failed_write_leaves_the_old_pairing_whole(state, monkeypatch):

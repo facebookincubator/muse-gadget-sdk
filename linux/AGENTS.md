@@ -202,9 +202,10 @@ two in a row end the pairing. So:
   goes again only `TOKEN_RETRY_S` later or at the next start, even after
   the old access token is refused.
 - A 401 for a refresh token the journal names (a rotation of it was cut
-  short) unpairs as any refusal does, but sets the pairing's record aside
-  without its tokens (`.pairing.held`, `config.hold_pairing()`), and
-  `musegadget info` says to set up again. Any other 401 is a revocation, as
+  short) unpairs as any refusal does, but leaves a note of it, the device's
+  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  written doesn't stop the unpair), and `musegadget info` says to set up
+  again. Any other 401 is a revocation, as
   before. A new pairing or an unpair removes the record.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
