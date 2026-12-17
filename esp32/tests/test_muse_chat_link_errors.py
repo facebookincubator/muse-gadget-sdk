@@ -352,6 +352,195 @@ static void transcript_and_lines(void) {
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"Hello"));
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
 }
+static void numbered(int seq,const char *event,const char *id,const char *parent,const char *text) {
+    char line[512];
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"seq\":%d,\"event\":\"%s\",\"payload\":{\"message_id\":\"%s\",\"reply_to_message_id\":\"%s\",\"text\":\"%s\"}}\n",seq,event,id,parent,text);
+    sub(line);
+}
+/* The user's row is numbered with the rows, far above the live events; Muse's row keeps the number
+ * it took when it started, so a newer user row can come first. */
+static void rows_and_live_events_numbered_apart(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","reply","note","");
+    numbered(6,"delta.text_append","reply","","Noon");
+    numbered(6,"delta.text_append","reply","","Noon");   /* a repeated live event is still dropped */
+    numbered(7,"delta.message_done","reply","","");
+    assert_replied("Noon");
+    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
+    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"What time is it?"));
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(980,"message.assistant","late","note","And later");
+    assert_replied("Noon And later");
+}
+/* Another client's message is saved while this note waits, and Muse streams its answer: streamed pieces
+ * name no request, so they aren't this note's reply. */
+static void another_clients_reply(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* The same before the ACK: the reply waits for it, and the ACK says the row before it wasn't this note's. */
+static void another_clients_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* Two replies of another client's start before the ACK, then our row: the older one is still another's. */
+static void two_foreign_starts_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.message_start","b","","");
+    numbered(982,"message.user","note","","What time is it?");
+    note_ack();
+    numbered(7,"delta.text_append","a","","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* The same, the older one finishing before the ACK too: still another's. */
+static void a_replaced_foreign_stream_finished_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.message_start","b","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(7,"delta.text_append","a","","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* A stream naming another client's row, replaced by ours before the ACK: its later pieces naming none stay its own. */
+static void a_replaced_stream_keeps_the_request_it_named(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","phone","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(6,"delta.message_start","b","note","");
+    note_ack();
+    numbered(7,"delta.text_append","a","a","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* A reply shown for the note, another client's row, then that reply's row emptied naming no request: taken back. */
+static void a_shown_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+}
+/* The same for a reply taken as ours naming no request. */
+static void a_shown_parentless_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+}
+/* After the ACK: another client's row, ours, a reply naming no request finished (taken for ours), then its row naming
+ * the other client's message: the final queued for the voice task goes, and nothing is shown. */
+static void a_finished_provisional_reply_named_anothers_later(void) {
+    begin(); release(); note_ack();
+    numbered(976,"message.user","phone","","Sent from the app");
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.text_append","a","a","Phone answer");
+    numbered(7,"delta.message_done","a","","");
+    numbered(978,"message.assistant","a","phone","Phone answer");
+    pump();
+    assert(!s_turn.replied);
+}
+/* Before the ACK: another client's reply row with no text yet, then its done naming no request: still another's. */
+static void a_foreign_row_then_its_parentless_done_before_the_ack(void) {
+    begin(); release();
+    numbered(976,"message.user","note","","What time is it?");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    numbered(8,"delta.message_done","m","m","Phone answer");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
+static void own_row_and_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    assert_replied("Noon");
+}
+/* After another client's row, a reply whose start names this note: its pieces naming nothing are its own. */
+static void a_named_reply_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","note","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    assert_replied("Noon");
+}
+/* How Muse answers on the main chat: text pieces name the reply itself (linux/tests/test_send_and_wait.py). */
+static void pieces_naming_their_own_reply(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","r","Noon");
+    numbered(7,"delta.message_done","r","","");
+    numbered(978,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
+/* A reply declined after another client's row is still ours when its finished row names the note. */
+static void a_declined_reply_named_ours_later(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(980,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
+/* A reply declined after another client's row stays declined when our row comes next. */
+static void a_declined_reply_stays_declined_after_our_row(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.message_start","q","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(7,"delta.text_append","r","","Phone answer");
+    numbered(8,"delta.message_done","r","","");
+    numbered(9,"delta.text_append","q","","Another");
+    numbered(10,"delta.message_done","q","","");
+    pump(); assert(!s_turn.replied && !s_pending_count);
+}
+/* Muse's reply row keeps 980, the number it took when it started, so another message at 981 can come
+ * before its final row: emptied on purpose, that row still takes back what streamed, queued or shown. */
+static void a_late_emptied_row_after_a_newer_user_row(void) {
+    for (int shown=0; shown<2; shown++) {
+        if (shown) muse_hatch_turn_cancel();
+        begin(); release(); note_ack();
+        numbered(977,"message.user","note","","What time is it?");
+        numbered(5,"delta.message_start","reply","note","");
+        numbered(6,"delta.text_append","reply","","Draft answer");
+        numbered(7,"delta.message_done","reply","","");
+        if (shown) assert_replied("Draft answer");
+        numbered(981,"message.user","phone","","Sent from the app");
+        sub("{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"reply\",\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+        numbered(8,"delta.text_append","reply",""," more");
+        numbered(9,"delta.message_done","reply","","");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+    }
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -792,6 +981,22 @@ int main(int argc,char **argv) {
     case 57: unshown_reply_and_its_row_are_reviewed_once(); break;
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
+    case 25: rows_and_live_events_numbered_apart(); break;
+    case 26: another_clients_reply(); break;
+    case 27: another_clients_reply_before_the_ack(); break;
+    case 28: own_row_and_reply_before_the_ack(); break;
+    case 29: a_named_reply_after_another_clients_row(); break;
+    case 30: pieces_naming_their_own_reply(); break;
+    case 31: a_declined_reply_named_ours_later(); break;
+    case 34: a_declined_reply_stays_declined_after_our_row(); break;
+    case 35: a_late_emptied_row_after_a_newer_user_row(); break;
+    case 36: two_foreign_starts_before_the_ack(); break;
+    case 37: a_replaced_foreign_stream_finished_before_the_ack(); break;
+    case 38: a_replaced_stream_keeps_the_request_it_named(); break;
+    case 39: a_shown_reply_emptied_after_another_clients_row(); break;
+    case 59: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
+    case 60: a_finished_provisional_reply_named_anothers_later(); break;
+    case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -961,3 +1166,51 @@ int main(int argc,char **argv) {
 
     def test_a_row_without_text_after_the_shown_row_keeps_its_text(self):
         self.run_case(24)
+
+    def test_rows_and_live_events_are_numbered_apart(self):
+        self.run_case(25)
+
+    def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
+        self.run_case(26)
+
+    def test_another_clients_reply_before_the_ack_is_not_its_reply(self):
+        self.run_case(27)
+
+    def test_own_row_and_reply_before_the_ack_are_its_reply(self):
+        self.run_case(28)
+
+    def test_a_named_reply_after_another_clients_row_keeps_its_pieces(self):
+        self.run_case(29)
+
+    def test_pieces_naming_their_own_reply_are_its_text(self):
+        self.run_case(30)
+
+    def test_a_declined_reply_named_ours_later_is_the_reply(self):
+        self.run_case(31)
+
+    def test_a_declined_reply_stays_declined_after_our_row(self):
+        self.run_case(34)
+
+    def test_a_late_emptied_row_after_a_newer_user_row_takes_back_the_reply(self):
+        self.run_case(35)
+
+    def test_two_foreign_starts_before_the_ack_stay_anothers(self):
+        self.run_case(36)
+
+    def test_a_replaced_foreign_stream_finished_before_the_ack_stays_anothers(self):
+        self.run_case(37)
+
+    def test_a_replaced_stream_keeps_the_request_it_named(self):
+        self.run_case(38)
+
+    def test_a_shown_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(39)
+
+    def test_a_shown_parentless_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(59)
+
+    def test_a_finished_provisional_reply_named_anothers_later_isnt_shown(self):
+        self.run_case(60)
+
+    def test_a_foreign_row_then_its_parentless_done_before_the_ack_isnt_shown(self):
+        self.run_case(61)

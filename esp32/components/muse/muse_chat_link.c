@@ -86,6 +86,7 @@ typedef struct {
     char event[24];
     char msg[80];
     char reply_to[80];
+    char after[80];     /* a reply naming no request: the user row it followed (its stream's, at its start) */
     char text[TEXT_MAX];
 } row_t;
 
@@ -148,10 +149,57 @@ static void ids_remove(char (*ids)[80], unsigned n, const char *id)
 #define id_in(ids, id) ids_in((ids), sizeof(ids) / sizeof((ids)[0]), (id))
 #define id_add(ids, id) ids_add((ids), sizeof(ids) / sizeof((ids)[0]), (id))
 #define id_remove(ids, id) ids_remove((ids), sizeof(ids) / sizeof((ids)[0]), (id))
-static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
+/* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+ * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
+/* The newest user row (any, before the ACK names it): a reply naming no request after another message's row may
+ * be its answer. */
+static char s_user_row[80];
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
+/* The last replies naming no request taken for another message's: so are their pieces. */
+static char s_declined[4][80];
+static unsigned s_declines;
+/* The last reply rows that named a request: a later event of the same message naming none names it too. */
+static struct {
+    char msg[80], reply_to[80];
+} s_named[2];
+static unsigned s_nameds;
+/* Streams a newer one replaced, with the request each named and the user row each followed: their later pieces keep
+ * them, and the ACK judges the ones naming no request too. */
+static struct {
+    char msg[80], after[80], reply_to[80];
+} s_displaced[2];
+static unsigned s_displaces;
+
+static bool declined(const char *msg)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!strcmp(msg, s_declined[i])) return true;
+    }
+    return false;
+}
+
+/* The last replies taken for the note: a later row of one naming no request is still ours (its withdrawal too). */
+static char s_owned[2][80];
+static unsigned s_owns;
+
+static bool owned(const char *msg)
+{
+    return msg[0] && (!strcmp(msg, s_owned[0]) || !strcmp(msg, s_owned[1]));
+}
+
+static bool own(const char *msg)
+{
+    if (msg[0] && !owned(msg)) strlcpy(s_owned[s_owns++ % 2], msg, sizeof(s_owned[0]));
+    return true;
+}
+
+static void decline(const char *msg)
+{
+    strlcpy(s_declined[s_declines++ % 4], msg, sizeof(s_declined[0]));
+}
 
 /* Voice task only. */
 static struct {
@@ -553,19 +601,32 @@ static bool parse_event(const char *data, size_t len)
     return !payload.p || parse_row(&payload, &s_row, NULL);
 }
 
+static bool ours(const char *msg)
+{
+    return !strcmp(msg, s_note_id) || !strcmp(msg, s_parent_id);
+}
+
 static bool related(const row_t *row)
 {
     if (!strcmp(row->event, "message.user")) {
-        return !s_note_id[0] || !strcmp(row->msg, s_note_id) || !strcmp(row->msg, s_parent_id);
+        return !s_note_id[0] || ours(row->msg);
     }
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
+        if (owned(row->msg)) return true;
+        /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
+        if (declined(row->msg)) return false;
+        if (row->after[0] && !ours(row->after)) {
+            decline(row->msg);
+            return false;
+        }
         /* After overflow, parentless events must match a correlated delta. */
-        return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
+        bool ok = !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
+        return ok && own(row->msg);
     }
-    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return true;
+    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return own(row->msg);
     muse_chat_reject(&s_rejected, row->msg);
     return false;
 }
@@ -583,10 +644,35 @@ static void text_append(char *out, size_t cap, const char *text)
 }
 
 /* Called with the receive lock held; never waits on the voice task. */
+/* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
+ * whatever it showed of it. */
+static void take_back(const char *msg)
+{
+    id_remove(s_queued, msg);   /* taken back: not shown any more */
+    for (unsigned i = 0; i < s_pending_count; i++) {
+        if (!strcmp(s_pending[i].msg, msg)) {
+            bool fresh = s_pending[i].fresh;
+            memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+            s_pending_count--;
+            if (fresh) return;   /* never shown: nothing for the voice task to take back */
+            break;
+        }
+    }
+    for (unsigned i = 0; i < s_retract_count; i++) {
+        if (!strcmp(s_retract[i], msg)) return;
+    }
+    if (s_retract_count == LINK_IDS) {
+        memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
+        s_retract_count--;
+    }
+    strlcpy(s_retract[s_retract_count++], msg, sizeof(s_retract[0]));
+}
+
 static void subscription_event(void)
 {
-    uint64_t *last = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "message.user") ? &s_last_row_seq
-                                                                                                     : &s_last_seq;
+    bool full = !strcmp(s_row.event, "message.assistant");
+    bool user = !strcmp(s_row.event, "message.user");
+    uint64_t *last = user ? &s_last_user_seq : full ? &s_last_reply_seq : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
@@ -599,17 +685,54 @@ static void subscription_event(void)
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
-    bool full = !strcmp(s_row.event, "message.assistant");
-    bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
-    if (!related(&s_row)) return;
+    if (user) {
+        strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+    } else {
+        /* A stream's pieces carry its start's request, and one naming none is judged (against the ACK, when it
+         * comes) by the user row before its start. */
+        bool streaming = !strcmp(s_row.msg, s_delta.msg);
+        if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
+        for (int i = 0; !s_row.reply_to[0] && i < 2; i++) {   /* the request its row named, a textless one too */
+            if (!strcmp(s_row.msg, s_named[i].msg)) strlcpy(s_row.reply_to, s_named[i].reply_to, sizeof(s_row.reply_to));
+        }
+        if (!strcmp(s_row.event, "message.assistant") && s_row.reply_to[0]) {
+            bool known = false;
+            for (int i = 0; i < 2; i++) known |= !strcmp(s_row.msg, s_named[i].msg);
+            if (!known) {
+                unsigned n = s_nameds++ % 2;
+                strlcpy(s_named[n].msg, s_row.msg, sizeof(s_named[n].msg));
+                strlcpy(s_named[n].reply_to, s_row.reply_to, sizeof(s_named[n].reply_to));
+            }
+        }
+        const char *after = streaming ? s_delta.after : s_user_row;
+        for (int i = 0; !streaming && s_row.msg[0] && i < 2; i++) {
+            if (!strcmp(s_row.msg, s_displaced[i].msg)) {   /* a stream a newer one replaced */
+                after = s_displaced[i].after;
+                if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_displaced[i].reply_to, sizeof(s_row.reply_to));
+            }
+        }
+        strlcpy(s_row.after, after, sizeof(s_row.after));
+    }
+    if (!related(&s_row)) {
+        /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
+        return;
+    }
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
      * streaming). */
     if ((start || append) && (id_in(s_gone, s_row.msg) || id_in(s_queued, s_row.msg))) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
+            if (s_delta.msg[0]) {
+                unsigned d = s_displaces++ % 2;
+                strlcpy(s_displaced[d].msg, s_delta.msg, sizeof(s_displaced[d].msg));
+                strlcpy(s_displaced[d].after, s_delta.after, sizeof(s_displaced[d].after));
+                strlcpy(s_displaced[d].reply_to, s_delta.reply_to, sizeof(s_displaced[d].reply_to));
+            }
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
+            strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
         if (append && !s_delta.emptied) {   /* not after its row emptied it */
@@ -642,25 +765,7 @@ static void subscription_event(void)
     if (!s_row.text[0]) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
-        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
-        id_remove(s_queued, s_row.msg);   /* taken back: not shown any more */
-        for (unsigned i = 0; i < s_pending_count; i++) {
-            if (!strcmp(s_pending[i].msg, s_row.msg)) {
-                bool fresh = s_pending[i].fresh;
-                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
-                s_pending_count--;
-                if (fresh) return;   /* never shown: nothing for the voice task to take back */
-                break;
-            }
-        }
-        for (unsigned i = 0; i < s_retract_count; i++) {
-            if (!strcmp(s_retract[i], s_row.msg)) return;
-        }
-        if (s_retract_count == LINK_IDS) {
-            memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
-            s_retract_count--;
-        }
-        strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        if (s_row.emptied && !user && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
         return;
     }
     s_row.fresh = !user && !id_in(s_queued, s_row.msg);
@@ -747,9 +852,14 @@ static void rx_clear(rx_t *rx)
         rx->body = NULL;
         s_skipped_big = false;
         s_pending_count = 0;
-        s_last_seq = s_last_row_seq = 0;
+        s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
+        s_user_row[0] = 0;
         s_note_id[0] = s_parent_id[0] = 0;
+        memset(s_declined, 0, sizeof(s_declined));
+        memset(s_owned, 0, sizeof(s_owned));
+        memset(s_named, 0, sizeof(s_named));
+        memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
@@ -893,6 +1003,12 @@ static void on_ack(void)
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     strlcpy(s_note_id, s_turn.note_id, sizeof(s_note_id));
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
+    for (int i = 0; i < 2; i++) {   /* first: a finished row of one is judged by its decline too */
+        if (s_displaced[i].msg[0] && !s_displaced[i].reply_to[0] && s_displaced[i].after[0] &&
+            !ours(s_displaced[i].after)) {
+            decline(s_displaced[i].msg);
+        }
+    }
     unsigned kept = 0;
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (related(&s_pending[i])) {
