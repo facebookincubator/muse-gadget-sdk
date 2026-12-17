@@ -154,7 +154,8 @@ def home_geom_header(out: Path) -> None:
         i = src.index(start)
         return src[i:src.index("\n}\n", i) + 3]
 
-    ink = "\n".join(re.findall(r"#define MUSE_INK_ROW\d \d+", src))
+    ink = "\n".join(re.findall(r"#define MUSE_INK_ROW\d \d+", src) +
+                    re.findall(r"#define MUSE_PIXEL_MAX_PX \d+", (MUSE / "muse_pixel.h").read_text()))
     out.write_text("#pragma once\n#include <math.h>\n#include <stdbool.h>\n#include <string.h>\n" + struct + "\n" + ink +
                    "\n" + func("static int clampi(") + func("static int pr(double v)") +
                    func("void muse_home_geom(int w, int h, bool round, int corner_px, muse_home_geom_t *g)"))

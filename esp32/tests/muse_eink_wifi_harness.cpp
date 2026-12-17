@@ -114,17 +114,17 @@ static void open_text(const char *title, const char *, bool, size_t, const char 
 }
 static int esp_read_mac(uint8_t *out, int) { memset(out, 0, 6); return ESP_OK; }
 static bool sdk_changed;
-static muse_hatch_status_t chat_state{};
+static muse_chat_status_t chat_state{};
 static muse_ble_status_t ble_state{};
 static muse_battery_t battery_state{};
 static muse_power_t power_state{-1, 0, false, false, false, false, 0, false, 0, 0, 0};
 static int pairing_resets, phone_forgets, battery_resets;
-static bool muse_link_hatch_linked() { return true; }
+static bool muse_link_vm_linked() { return true; }
 static bool muse_link_sdk_token_changed() { return sdk_changed; }
 static int muse_link_state() { return 0; }
 static const char *muse_link_state_name(int) { return "Ready"; }
-static void muse_hatch_status(muse_hatch_status_t *out) { *out = chat_state; }
-static const char *muse_hatch_state_name(muse_hatch_state_t) { return "Ready"; }
+static void muse_chat_status(muse_chat_status_t *out) { *out = chat_state; }
+static const char *muse_chat_state_name(muse_chat_state_t) { return "Ready"; }
 static void muse_settings_server_host(char *out) { out[0] = 0; }
 static void muse_settings_vm_id(char *out) { out[0] = 0; }
 static size_t muse_settings_device_token_len() { return 0; }

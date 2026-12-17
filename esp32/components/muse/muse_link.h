@@ -80,7 +80,7 @@ typedef struct {
     int (*wifi_scan_results)(muse_wifi_ap_t *out, int max, uint32_t *gen);
     void (*ble_apply)(void);                      /* BLE phone setup setting changed */
     bool (*ble_started)(void);
-    bool (*hatch_linked)(void);                   /* paired to a Muse account */
+    bool (*vm_linked)(void);                   /* paired to a Muse account */
     bool (*token_stored)(void);                   /* a device token is stored (set up), read fresh */
     /* Set up, read fresh and failing closed (Link setup's marker or device token, or either unreadable): what
      * Muse's phone setup gates its Wi-Fi and account writes on. */
@@ -98,7 +98,7 @@ typedef struct {
      * host gets the server the device's control session dials, the only one that
      * may receive device credentials; false when it does not fit host_cap.
      * *auth says how to authenticate there; it is set even when this fails. */
-    bool (*hatch_vm)(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
+    bool (*vm_credentials)(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                      char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
     /* A press that began after pressed_after_us (esp_timer's clock). true: Link
      * used it (a pairing waits for a press, which confirms it if it began after
@@ -154,7 +154,7 @@ void muse_link_set_state(muse_link_state_t state);
 muse_link_state_t muse_link_state(void);
 const char *muse_link_state_name(muse_link_state_t state);
 
-bool muse_link_hatch_linked(void);
+bool muse_link_vm_linked(void);
 /* A device token is stored: the gadget has been set up with the Muse app
  * (cached, refreshed at most every 2 s; else the home says "Not set up"). */
 bool muse_link_token_stored(void);
@@ -174,7 +174,7 @@ bool muse_link_sdk_token_changed(void);
  * its characters: screenshots end up in transcripts. */
 #define MUSE_LINK_FP_HEX 9
 bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX]);
-bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
+bool muse_link_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                         char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
 /* A press handed to muse_link_confirm_press() began less than this long ago:
  * Home Link takes it as having begun no earlier. A board's poll_buttons

@@ -279,6 +279,48 @@ static void test_an_emptied_row_takes_back_the_draft(void)
                0);
     chat_msg_t *m7 = chat_by_key(s, "m7");
     CHECK(m7 && !strcmp(chat_text_of(m7, &(size_t){0}), "Noon"), "a textless row then its done: %s", m7 ? chat_text_of(m7, &(size_t){0}) : "(none)");
+    /* (These number nothing, so the cases after them keep theirs.) Done with text, then a stale done of it emptied: it stays. Emptied by a done, then a stale done with text: it stays
+     * empty, until a row gives it text. */
+    feed_lines(s, row,
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"d1\",\"display_text\":\"Published\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"d1\",\"transcript\":\"\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"d2\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"d2\",\"text\":\"Draft\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"d2\",\"transcript\":\"\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"d2\",\"display_text\":\"Draft\"},\"type\":\"event\"}\n",
+               0);
+    chat_msg_t *d1 = chat_by_key(s, "d1"), *d2 = chat_by_key(s, "d2");
+    CHECK(d1 && !strcmp(chat_text_of(d1, &(size_t){0}), "Published"), "a stale emptied done: %s", d1 ? chat_text_of(d1, &(size_t){0}) : "(none)");
+    CHECK(d2 && !strcmp(chat_text_of(d2, &(size_t){0}), ""), "a stale done after an emptied one: %s", d2 ? chat_text_of(d2, &(size_t){0}) : "(none)");
+    feed_lines(s, row,
+               "{\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"d2\",\"display_text\":\"Final\"},\"type\":\"event\"}\n",
+               0);
+    CHECK(!strcmp(chat_text_of(d2, &(size_t){0}), "Final"), "its row gives it text again: %s", chat_text_of(d2, &(size_t){0}));
+    /* The payload naming its message after the transcript: the transcript's last assistant row, its own, still says. */
+    feed_lines(s, row,
+               "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"t1\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"t1\",\"text\":\"Draft\"},\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"transcript\":{\"messages\":[{\"id\":\"assistant-msg-t1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"An aside\",\"recipient\":\"commentary\"}]}]},\"content\":\"An aside\",\"message_id\":\"t1\"},\"type\":\"event\"}\n",
+               0);
+    chat_msg_t *t1 = chat_by_key(s, "t1");
+    CHECK(t1 && !strcmp(chat_text_of(t1, &(size_t){0}), ""), "its own row, named after it: %s", t1 ? chat_text_of(t1, &(size_t){0}) : "(none)");
+    /* A transcript row's second block with no room left after the first: cut, not run on without its line break. */
+    {
+        size_t cap = CHAT_TEXT_BYTES + 512;
+        char *first = malloc(CHAT_TEXT_BYTES), *line = malloc(cap);
+        memset(first, 'a', CHAT_TEXT_BYTES - 1);
+        first[CHAT_TEXT_BYTES - 1] = '\0';
+        snprintf(line, cap, "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"t2\",\"transcript\":{\"messages\":"
+                 "[{\"id\":\"t2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"%s\"},"
+                 "{\"type\":\"text\",\"text\":\"b\"}]}]}},\"type\":\"event\"}\n", first);
+        feed_lines(s, row, line, 0);
+        chat_msg_t *t2 = chat_by_key(s, "t2");
+        size_t n = 0;
+        const char *t2_text = t2 ? chat_text_of(t2, &n) : "";
+        CHECK(t2 && t2->cut && n == CHAT_TEXT_BYTES - 1 && !strchr(t2_text, 'b'), "a second block with no room: %zu", n);
+        free(first);
+        free(line);
+    }
     /* Its row names the message in its canonical form: the same message, withdrawn. */
     feed_lines(s, row,
                "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"r1\"},\"seq\":30,\"type\":\"event\"}\n"

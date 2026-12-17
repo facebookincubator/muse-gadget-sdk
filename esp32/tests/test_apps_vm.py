@@ -18,6 +18,7 @@ code keeps its bounds and its permissions."""
 
 import email.parser
 import email.policy
+import json
 import os
 import re
 import shlex
@@ -81,6 +82,84 @@ class ChatParserAndStore(unittest.TestCase):
         source = CHAT.read_text()
         section = source[source.index(SECTION_START):source.index(SECTION_END)]
         build_and_run((ROOT / "tests/apps_vm_chat_harness.c").read_text(), files={"chat_section.inc": section})
+
+
+REPLAY_HARNESS = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "muse_apps_api.h"
+#pragma GCC diagnostic ignored "-Wunused-function"   /* the store's parts this replay doesn't call */
+#include "chat_section.inc"
+static bool record(void *ctx, int what, int value) { (void)ctx; (void)what; (void)value; return true; }
+static void apply_line(void *ctx, const chat_row_t *row) { chat_apply(ctx, row, false); }
+/* argv[1]: the piece size the lines are fed in (0: whole). stdin: one case's event lines after another, a blank line
+ * ending each. stdout: a line per case, each Muse message's text and whether it's done, in the order first seen. */
+int main(int argc, char **argv)
+{
+    (void)argc;
+    size_t piece = (size_t)atoi(argv[1]);
+    static char line[1 << 16];
+    chat_store_t *s = NULL;
+    chat_row_t *row = NULL;
+    chat_parser_t p;
+    for (;;) {
+        bool eof = !fgets(line, sizeof(line), stdin);
+        if (eof || line[0] == '\n') {
+            if (s) {
+                for (int i = 0; i < s->count; i++) {
+                    chat_msg_t *m = &s->msgs[s->order[i]];
+                    size_t n;
+                    const char *text = chat_text_of(m, &n);
+                    if (m->role != GADGET_ROLE_MUSE) continue;
+                    printf("%s%d:", i ? " " : "", m->done);
+                    for (size_t k = 0; k < n; k++) printf("%02x", (unsigned char)text[k]);   /* a line break too */
+                }
+                printf("\n");
+                free(s);
+                free(row);
+                s = NULL;
+            }
+            if (eof) break;
+            continue;
+        }
+        if (!s) {
+            s = calloc(1, sizeof(*s));
+            row = calloc(1, sizeof(*row));
+            chat_store_init(s, 1, record, NULL);
+            chat_parser_init(&p, true, row, apply_line, s);
+        }
+        size_t len = strlen(line);
+        for (size_t off = 0; off < len; off += piece ? piece : len) {
+            chat_parse(&p, line + off, piece && len - off > piece ? piece : len - off);
+        }
+    }
+    return 0;
+}
+"""
+
+
+class ReplyTextVectors(unittest.TestCase):
+    # protocols/test-vectors/reply-text-v1.json: the Linux client, the full chat and the Home Link chat replay the
+    # same cases.
+    def test_the_apps_chat_shows_the_shared_reply_text_vectors(self):
+        cases = json.loads((ROOT.parent / "protocols/test-vectors/reply-text-v1.json").read_text())["cases"]
+        source = CHAT.read_text()
+        section = source[source.index(SECTION_START):source.index(SECTION_END)]
+        stdin = "".join("".join(json.dumps({"type": "event", **e}) + "\n" for e in case["events"]) + "\n"
+                        for case in cases).encode()
+        for piece in (0, 1, 7):   # whole lines, and lines split in pieces, as frames split them
+            out = build_and_run(REPLAY_HARNESS, [str(piece)], stdin, {"chat_section.inc": section}).decode()
+            lines = out.split("\n")
+            self.assertEqual(len(lines), len(cases) + 1)   # a line a case, and the last line's end
+            for case, got in zip(cases, lines):
+                with self.subTest(case=case["name"], piece=piece):
+                    shown = [m.split(":", 1) for m in got.split()]
+                    self.assertEqual([bytes.fromhex(text).decode() for _, text in shown], case["replies"])
+                    self.assertTrue(all(done == "1" for done, _ in shown), "every reply is done")
 
 
 UPLOAD_HARNESS = r"""

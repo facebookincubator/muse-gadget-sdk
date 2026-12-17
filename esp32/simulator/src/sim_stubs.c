@@ -178,9 +178,9 @@ bool muse_touch_tap_obj(lv_obj_t *obj, int ms, muse_touch_gesture_t *g) { (void)
 bool muse_touch_slide_obj(lv_obj_t *slider, int value, muse_touch_gesture_t *g) { (void)slider; (void)value; (void)g; return false; }
 
 /* ---- Link, chat, Wi-Fi, BLE ---- */
-const char *muse_hatch_state_name(muse_hatch_state_t state) { return state == MUSE_HATCH_REACHABLE ? "Connected" : "Not set up"; }
-void muse_hatch_test(void) {}
-bool muse_link_hatch_linked(void) { return true; }
+const char *muse_chat_state_name(muse_chat_state_t state) { return state == MUSE_CHAT_REACHABLE ? "Connected" : "Not set up"; }
+void muse_chat_test(void) {}
+bool muse_link_vm_linked(void) { return true; }
 bool muse_link_token_stored(void) { return sim_services_paired(); }
 void muse_link_reset_setup(void) {}
 bool g_sim_no_sdk_token;   /* scenario key sdk_token=0: a gadget without its SDK token */

@@ -170,7 +170,9 @@ Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 `~/workspace/gadgets/devices/<gadget>/state/<app>/`, which only the gadget
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
 dashboard, canvas effects, orientation test and capacitive touch test.
-`sdk/build.py` uses wasi-sdk or Zig's clang (`pip install ziglang`), checking
+`sdk/build.py` uses wasi-sdk or Zig's clang (ziglang 0.17.1, pinned with its
+wheels' hashes in `sdk/zig.txt`:
+`pip install --require-hashes -r components/muse_apps/sdk/zig.txt`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
 Each app's PSRAM budget is set at start: free PSRAM minus a 1 MB reserve for
@@ -237,12 +239,13 @@ compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
 TJpgDec must cover this copy too. Decoded images and canvases share a
 pixel limit equal to the screen's pixel count. A PNG is checked against it
 from its header, and its inflate is capped at the scanlines that header
-declares (its width, height, colour type, depth and interlacing),
-before anything is decoded: keep both when changing `decode_png`. An app's
-image is pixels `decode` made, never a file for LVGL: LVGL's own PNG decoder,
-which `CONFIG_LV_USE_LODEPNG` also registers, takes any image whose pixels
-start with a file signature for a file, so the UI takes it out when it starts
-(`file_decoders_out` in `components/muse/muse_ui.c`). `ui_image_load`
+declares (width, height, colour type, depth and interlacing; lodepng stops
+after the deflate block that passes the cap), before anything is decoded:
+keep both when changing `decode_png`. An app's
+image is pixels `decode_png` or the private TJpgDec made, never a file for
+LVGL: LVGL's own PNG decoder takes any image whose pixels start with a PNG
+signature for a file, so `components/muse/muse_ui.c` takes it out of LVGL's
+decoders when the UI starts (`lvgl_file_decoders_out`). `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 
@@ -277,7 +280,7 @@ of Link's three slots: a chat subscription plus another request. Requests
 carry `x-request-id` and `x-app-id`; refusals log status and the start of the
 body. State files are written whole in one multipart `POST /fs/upload`, the
 gadget's write route (`/fs/write` is the owner's). Chat holds eight
-messages (about 70 KB of the budget), with one unread `CHAT_TEXT` at a time.
+messages (about 80 KB of the budget), with one unread `CHAT_TEXT` at a time.
 
 Installed apps use the 2 MB `apps` LittleFS partition, up to 24 apps. Each
 `<sha256>.wasm` is written before `catalog.json` names it; the catalog is
@@ -341,7 +344,9 @@ bench checks. `include/muse_apps.h` lists console lines, including
 
 ## Focused verification
 
-From `esp32/`, using a Python with `ziglang` or setting `WASI_SDK`:
+From `esp32/`, using a Python with the pinned `ziglang`
+(`pip install --require-hashes -r components/muse_apps/sdk/zig.txt`) or
+setting `WASI_SDK`:
 
 ```sh
 python3 -m unittest tests.test_wasm_apps tests.test_app_api \
@@ -352,8 +357,7 @@ python3 -m unittest tests.test_wasm_apps tests.test_app_api \
 `muse_apps_lvgl.c` runs against real LVGL in the simulator's
 `muse_apps_lvgl` ctest (`simulator/tests/apps_lvgl_harness.c`), and
 `muse_apps_ui.c` with `muse_apps_text.c` in its `muse_apps_ui_text` ctest
-(`simulator/tests/apps_ui_text_harness.c`), and its pictures, with LVGL's PNG
-decoder, in `muse_apps_ui_image` (`simulator/tests/apps_ui_image_harness.c`).
+(`simulator/tests/apps_ui_text_harness.c`).
 `tests.test_apps_lvgl` needs the pinned LVGL: a configured Muse build's
 `managed_components/lvgl__lvgl`, or `GADGET_LVGL`.
 

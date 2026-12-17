@@ -107,8 +107,8 @@ static int build_status(char *out, size_t len)
 {
     muse_wifi_status_t w;
     muse_wifi_status(&w);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     muse_power_t p = muse_state_power();
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
     muse_settings_server_host(host);
@@ -128,8 +128,8 @@ static int build_status(char *out, size_t len)
                      "\"volume\":%d,\"speaker\":%s,\"mic_gain\":%d,\"brightness\":%d,\"sleep\":%d,\"last\":\"%s\"}",
                      s_name, esp_app_get_description()->version, p.battery_pct,
                      muse_settings_wifi_on() ? "true" : "false", wifi_state_name(w.state), ssid_e, w.ip, w.rssi,
-                     host_e, vm_e, muse_settings_device_token_len() ? "true" : "false", muse_hatch_state_name(h.state),
-                     muse_link_hatch_linked() ? "true" : "false", muse_link_state_name(muse_link_state()),
+                     host_e, vm_e, muse_settings_device_token_len() ? "true" : "false", muse_chat_state_name(h.state),
+                     muse_link_vm_linked() ? "true" : "false", muse_link_state_name(muse_link_state()),
                      muse_settings_volume(), muse_settings_speaker_on() ? "true" : "false",
                      muse_settings_mic_gain(), muse_settings_brightness(),
                      muse_settings_sleep_s(), last_e);
@@ -334,7 +334,7 @@ static void run_command(char *cmd, muse_line_origin_t origin)
             res = err == ESP_ERR_INVALID_SIZE ? "error: token too long" : "error: token not saved";
         }
     } else if (!strcmp(cmd, "hatch.test")) {
-        muse_hatch_test();
+        muse_chat_test();
     } else if (!strcmp(cmd, "test.loopback")) {
         muse_voice_request_loopback();
     } else if (!strcmp(cmd, "volume") && parse_int(v, 0, 100, &n)) {
@@ -751,7 +751,7 @@ void muse_ble_apply(void)
 static bool link_advertising(void)
 {
     muse_link_state_t st = muse_link_state();
-    return !muse_link_hatch_linked() &&
+    return !muse_link_vm_linked() &&
            (st == MUSE_LINK_UNPAIRED || st == MUSE_LINK_PAIRING || st == MUSE_LINK_CONFIRM);
 }
 

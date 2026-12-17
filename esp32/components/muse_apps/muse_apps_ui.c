@@ -1620,13 +1620,14 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     if ((uint64_t)w * h > max_pixels) {
         return GADGET_ERR_NO_MEMORY;
     }
-    /* Bounded before it inflates: the scanlines the header declares and
-     * nothing else (lodepng itself checks a picture's size only once it has
-     * inflated all of it). lodepng stops after the deflate block or symbol
-     * that passes the limit, its buffer grown by half, so a file whose image
-     * data inflates past its scanlines is refused having taken at most about
-     * half again those and one 64 KB block, whatever its data. No text
-     * chunks, a colour profile of 64 KB at most. */
+    /* Bounded before it inflates: the scanlines the header declares (its
+     * width, height, colour type, depth and interlacing) and nothing else;
+     * lodepng itself checks a picture's size only once it has inflated all
+     * of it. It stops after the deflate block or symbol that passes the
+     * limit, its buffer grown by half, so a file whose image data inflates
+     * past its scanlines is refused having taken at most about half again
+     * those and one 64 KB block, whatever its data. No text chunks, a colour
+     * profile of 64 KB at most. */
     unsigned hw = w, hh = h;
     uint64_t rows = png_scanlines(w, h, bpp, adam7);
     if (!bpp || rows > SIZE_MAX / 2) {

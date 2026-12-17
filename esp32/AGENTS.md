@@ -851,6 +851,32 @@ after its own window ends the session the same way (`setup_fail_for_session()`).
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
 
+The device token refreshes when Muse refuses the access token, and every
+`CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS` of uptime. The token service
+takes a refresh token as its request arrives, and takes it once more, never
+twice: a refresh whose answer the gadget doesn't keep uses up that slack, and
+a second one in a row unpairs it (`main/app.c`,
+`ensure_access_token_ready_with_gate_held()`). So:
+- A refresh is never sent again within a call once it may have been used
+  (`vm_api.c`, `request_unused()`). Only a failure that proves it unused goes
+  again: connecting, the TLS handshake, a proxy or writing the request
+  failed, or a 408, 429 or 503.
+- With no answer kept (`VM_API_ERR_UNANSWERED`: none came, it was cut short,
+  any 5xx but a 503, a 2xx without a pair), the stored pair stays as it is,
+  nothing unpairs, and the next refresh waits out the refusal backoff (60 s,
+  doubling), even for a rejected access token.
+- The answer's pair is stored before anything else. A gadget build stores it
+  through the re-provisioning journal (`config_set_token_pair()`); others
+  write the refresh token first, and a write that fails never erases what's
+  there.
+- A planned restart (`muse_restart()`: an update, a setup, the console) waits
+  for a refresh under way, at most 8 s (`token_rotation_drain()`,
+  `muse_restart_set_drain()`). Past that it restarts anyway with the stored
+  pair whole. A restart out of a failure, a watchdog reset or a power cut
+  can't wait: there the token service's one-behind allowance is what's left
+  (`tests/test_token_rotation_restart.py`, `tests/test_link_vm_api.py`,
+  `tests/test_link_token_refusal.py`).
+
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
 The device still needs to be paired once for its token.
@@ -1145,7 +1171,7 @@ reSpeaker builds, whose voice task doesn't play late replies, wait as before
 too. Streamed pieces name no request, so the late reply is known by its
 finished `message.assistant` row, whose `reply_to_message_id` names the
 request. With no turn running, that row is held until the voice task is idle
-(`muse_hatch_incoming()`), then played as a turn of its own that wakes the
+(`muse_chat_incoming()`), then played as a turn of its own that wakes the
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
@@ -3930,9 +3956,12 @@ Users never see the name Hatch.
   - the bug report fields
   - the setup commands (`hatch.token` and the rest) and the `"hatch"` key
     in the status JSON, which the app and older tools use
-- Some older identifiers still carry the name (`muse_hatch_*`,
-  `MUSE_HATCH_*`, `CONFIG_MUSE_HATCH`). Leave them unless you're asked to
-  rename them. Don't copy the name into new code.
+- No identifier carries the name any more. The Kconfig options
+  `CONFIG_MUSE_HATCH` and `CONFIG_MUSE_HATCH_COMPACT_BUFFERS` are now
+  `CONFIG_MUSE_VOICE_SESSION` and `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS`;
+  `components/muse/sdkconfig.rename` maps the old names, so an sdkconfig or
+  overlay that still sets them keeps working. Don't bring the name back in new
+  code.
 
 ## Firmware behavior notes
 

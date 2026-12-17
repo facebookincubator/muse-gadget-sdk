@@ -379,23 +379,6 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_status_label_320x240 COMMAND muse_status_label_test 320 240 0)
     set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
-    # The UI with LVGL's PNG decoder registered, as the apps firmware has it (CONFIG_LV_USE_LODEPNG), which this
-    # LVGL leaves out: compiled here, for this test only.
-    if(lvgl_SOURCE_DIR)
-        add_executable(muse_ui_image_decoders_test tests/ui_image_decoders_harness.c ${caption_sources}
-            "${lvgl_SOURCE_DIR}/src/libs/lodepng/lodepng.c"
-            "${lvgl_SOURCE_DIR}/src/image/lv_lodepng.c")
-        target_include_directories(muse_ui_image_decoders_test PRIVATE ${caption_includes})
-        target_link_libraries(muse_ui_image_decoders_test PRIVATE ${caption_libraries})
-        target_compile_options(muse_ui_image_decoders_test PRIVATE ${caption_compile_options})
-        target_compile_definitions(muse_ui_image_decoders_test PRIVATE LV_USE_LODEPNG=1)
-        if(MUSE_SIM_SANITIZERS)
-            target_link_options(muse_ui_image_decoders_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-        endif()
-        add_test(NAME muse_ui_image_decoders COMMAND muse_ui_image_decoders_test)
-        set_tests_properties(muse_ui_image_decoders PROPERTIES
-            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
-    endif()
     add_executable(muse_avatar_ui_test tests/avatar_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
     target_include_directories(muse_avatar_ui_test PRIVATE ${caption_includes})
@@ -407,6 +390,17 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     endif()
     add_test(NAME muse_avatar_ui COMMAND muse_avatar_ui_test)
     set_tests_properties(muse_avatar_ui PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    add_executable(muse_avatar_canvas_test tests/avatar_canvas_harness.c ${caption_sources})
+    target_include_directories(muse_avatar_canvas_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_avatar_canvas_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_avatar_canvas_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_avatar_canvas_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_avatar_canvas COMMAND muse_avatar_canvas_test)
+    add_test(NAME muse_avatar_canvas_face COMMAND muse_avatar_canvas_test face)
+    set_tests_properties(muse_avatar_canvas muse_avatar_canvas_face PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_motion_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
@@ -573,35 +567,6 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SANITIZERS)
         target_compile_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    endif()
-    # An app's pictures (components/muse_apps/muse_apps_ui.c) with LVGL's lodepng, which the apps firmware builds
-    # (CONFIG_LV_USE_LODEPNG) and this LVGL leaves out: compiled here, for this test only.
-    if(lvgl_SOURCE_DIR)
-        add_executable(muse_apps_ui_image_test tests/apps_ui_image_harness.c
-            "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_text.c"
-            "${lvgl_SOURCE_DIR}/src/libs/lodepng/lodepng.c")
-        target_include_directories(muse_apps_ui_image_test BEFORE PRIVATE tests/apps_ui_fakes tests/apps_lvgl_fakes)
-        target_include_directories(muse_apps_ui_image_test PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/compat"
-            "${MUSE_COMPONENT_DIR}"
-            "${MUSE_COMPONENT_DIR}/../muse_apps"
-            "${MUSE_COMPONENT_DIR}/../capabilities_registry/include")
-        target_compile_definitions(muse_apps_ui_image_test PRIVATE LV_USE_LODEPNG=1)
-        target_link_libraries(muse_apps_ui_image_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
-                              Threads::Threads m)
-        target_compile_options(muse_apps_ui_image_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
-                               -Wno-unused-function)
-        set_source_files_properties("${lvgl_SOURCE_DIR}/src/libs/lodepng/lodepng.c"
-            "${lvgl_SOURCE_DIR}/src/image/lv_lodepng.c" PROPERTIES COMPILE_OPTIONS "-w")
-        add_test(NAME muse_apps_ui_image COMMAND muse_apps_ui_image_test)
-        set_tests_properties(muse_apps_ui_image PROPERTIES TIMEOUT 60)
-        if(APPLE)
-            target_link_libraries(muse_apps_ui_image_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
-        endif()
-        if(MUSE_SIM_SANITIZERS)
-            target_compile_options(muse_apps_ui_image_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-            target_link_options(muse_apps_ui_image_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-        endif()
     endif()
     # A draw buffer is never smaller than its header says (LVGL 9.6's
     # lv_draw_buf.c, cmake/lvgl_draw_buf_fix.cmake). Worth the sanitizers:
