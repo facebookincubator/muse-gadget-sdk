@@ -12,6 +12,14 @@ We actively welcome your pull requests.
 5. Make sure your code lints.
 6. If you haven't already, complete the Contributor License Agreement ("CLA").
 
+## Names
+No code or file name (an identifier, macro, header guard, file or directory)
+starts with `mga_`, `mgr_` or `mgst_`, in any case: those are the prefixes of
+Muse's access, refresh and SDK tokens, which secret scanners and log scrubbers
+find by them. Spell the name out instead (`mg_access_`, `manager_`,
+`sdk_token_`). `tools/check_token_prefixes.py` checks it on every pull request;
+third-party code kept as its upstream wrote it is listed there and not checked.
+
 ## Device guides
 The device guides in this repository are text an AI reads, so every change to
 them gets a maintainer review against "Guides in this repository" in
