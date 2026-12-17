@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "muse_chat.h"
 #include "muse_owner_keys.h"
 #include "muse_passcode.h"
 #if CONFIG_MUSE_VIDEO
@@ -153,9 +154,13 @@ bool muse_passcode_platform_salt(uint8_t salt[MUSE_PASS_SALT_LEN])
 
 void muse_passcode_platform_locked(bool locked)
 {
+    (void)locked;
 #if CONFIG_MUSE_VIDEO
     muse_video_set_hold(locked);   /* a UI stream or camera view waits for the unlock */
-#else
-    (void)locked;
+#endif
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (locked) {
+        muse_dictation_locked();   /* what was dictated is gone, not hidden (muse_chat.h) */
+    }
 #endif
 }

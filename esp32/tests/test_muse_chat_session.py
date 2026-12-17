@@ -55,7 +55,7 @@ class ChatSession(unittest.TestCase):
         lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
         frames = source.index('static uint32_t reply_frames(')
         lookup += source[frames:source.index('\n}\n', frames) + 3]
-        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        caption = source.index('extern "C" bool muse_chat_turn_caption(')
         lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
@@ -106,20 +106,20 @@ static void mark(mark_t) {}
 static int mp3_inits;   /* tts_speak() resets the decoder for each spoken message */
 extern "C" void mp3dec_init(mp3dec_t *dec) { memset(dec, 0, sizeof(*dec)); mp3_inits++; }
 static int64_t now_us() { return clock_us; }
-static void emit(muse_hatch_ev_t type, const char *text) {
+static void emit(muse_chat_ev_t type, const char *text) {
     if (s_turn.text) return;
-    if (type == MUSE_HATCH_EV_REPLY) {
+    if (type == MUSE_CHAT_EV_REPLY) {
         captions++;
         strlcpy(last_caption, text ? text : "", sizeof(last_caption));
     }
-    if (type == MUSE_HATCH_EV_DONE) {
+    if (type == MUSE_CHAT_EV_DONE) {
         done_events++;
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
 static int console_finals;
 static char console_final[64];   /* the last "final" line's text */
-void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
+void muse_chat_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
     if (!strcmp(type, "final")) {
@@ -132,8 +132,8 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
     else console_fields[0] = '\0';
     va_end(args);
 }
-void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
-bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
+void muse_chat_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+bool muse_chat_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
@@ -147,7 +147,7 @@ static void turn_fail(const char *text) {
     turn_finish();
 }
 static bool ensure_connected() { return true; }
-bool muse_hatch_configured() { return true; }
+bool muse_chat_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 static void on_dictation_end(bool) {}
 static void log_marks() {}
@@ -1676,8 +1676,8 @@ static void emptied_message_isnt_played() {
     event("message.assistant", "late", "note", "Real answer");
     assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
 }
-/* A transcript copy cut short at TEXT_MAX gives way to the row's whole content. */
-static void cut_short_transcript_gives_way_to_content() {
+/* A transcript longer than TEXT_MAX is read whole (its row's content is the same text). */
+static void long_transcript_is_read_whole() {
     static char whole[TEXT_MAX + 500];
     memset(whole, 'a', sizeof(whole) - 1);
     whole[sizeof(whole) - 1] = '\0';
@@ -1742,9 +1742,8 @@ static void question_in_the_same_words_from_a_title_stays() {
     muse_options_t q;
     assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
 }
-/* A transcript copy cut short mid-character (fewer than TEXT_MAX - 1 bytes) still gives way to whole content; one that
- * fits whole stays, longer content or not. */
-static void transcript_cut_short_mid_character_gives_way() {
+/* A transcript of four-byte characters longer than TEXT_MAX is read whole; one that fits stays, longer content or not. */
+static void long_transcript_of_four_byte_characters_is_read_whole() {
     static char whole[TEXT_MAX + 400];
     size_t n = 0;
     while (n + 4 < sizeof(whole)) { memcpy(whole + n, "\xf0\x9f\x98\x80", 4); n += 4; }
@@ -1810,9 +1809,9 @@ static void caption_lookup_shows_nothing_once_taken_back() {
     begin();
     streamed("reply", "Draft answer");
     char page[64] = "stale";
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && page[0]);
     row("message.assistant", "reply", R"("display_text":"")");
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && !page[0]);
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1850,6 +1849,32 @@ static void unreadable_transcript_entry_keeps_the_reply() {
     row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
         R"("content":"Draft answer"}]})");
     assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+}
+/* A transcript row longer than a message holds is read whole (the message keeps what it holds), never replaced by the
+ * payload's content, which can carry what the row keeps out (commentary). */
+static void a_long_transcript_row_is_read_not_replaced_by_content() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    size_t n = TEXT_MAX + 64;
+    char *text = static_cast<char *>(malloc(n + 1));
+    memset(text, 'A', n);
+    text[n] = '\0';
+    size_t cap = 2 * n + 512;
+    char *json = static_cast<char *>(malloc(cap));
+    snprintf(json, cap, R"({"type":"event","event":"delta.message_done","payload":{"message_id":"reply",)"
+             R"("reply_to_message_id":"note","transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+             R"("content":[{"type":"text","text":"%s"}]}]},"content":"A hidden aside. %s"}})", text, text);
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    const char *kept = s_turn.texts;
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len);
+    assert(!strncmp(kept, "AAAA", 4) && !strstr(kept, "hidden"));
+    free(json);
+    free(text);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
 }
 /* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, in a spoken turn: prints
  * each message's text and whether it's done. */
@@ -1980,7 +2005,7 @@ static void message_given_text_after_another_is_the_caption() {
     start_tts();
     assert(s_turn.tts_msg == 0);
     char page[64] = "";
-    assert(muse_hatch_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    assert(muse_chat_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -2211,17 +2236,18 @@ int main(int argc, char **argv) {
     case 81: emptied_entry_picker_question(); break;
     case 82: late_done_event_keeps_the_question_empty(); break;
     case 83: unready_row_with_empty_transcript_keeps_a_question(); break;
-    case 84: cut_short_transcript_gives_way_to_content(); break;
+    case 84: long_transcript_is_read_whole(); break;
     case 85: emptied_message_given_transcript_text_again(); break;
     case 86: idle_late_done_keeps_the_question_empty(); break;
     case 87: question_in_the_same_words_from_a_title_stays(); break;
-    case 89: transcript_cut_short_mid_character_gives_way(); break;
+    case 89: long_transcript_of_four_byte_characters_is_read_whole(); break;
     case 90: message_given_text_again_while_paced(); break;
     case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
     case 93: stale_live_done_keeps_a_restored_message(); break;
     case 94: stale_live_done_keeps_a_restored_question(); break;
     case 96: reply_text_vector(); break;
+    case 136: a_long_transcript_row_is_read_not_replaced_by_content(); break;
     case 97: canonical_row_clears_a_picker_question(); break;
     case 99: canonical_row_keeps_a_pickers_answer(); break;
     case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
@@ -2850,7 +2876,7 @@ int main(int argc, char **argv) {
     def test_a_row_not_ready_yet_with_an_empty_transcript_keeps_a_question(self):
         self.run_case(83)
 
-    def test_a_cut_short_transcript_gives_way_to_whole_content(self):
+    def test_a_transcript_longer_than_a_message_is_read_whole(self):
         self.run_case(84)
 
     def test_an_emptied_message_given_transcript_text_again_finishes_with_it(self):
@@ -2865,7 +2891,7 @@ int main(int argc, char **argv) {
     def test_an_emptied_reply_replaced_in_review_reloads_a_shown_copy(self):
         self.run_case(88, watcher=True)
 
-    def test_a_transcript_cut_short_mid_character_gives_way_to_content(self):
+    def test_a_long_transcript_of_four_byte_characters_is_read_whole(self):
         self.run_case(89)
 
     def test_a_message_given_text_again_while_paced_gets_a_fresh_slot(self):
@@ -2899,6 +2925,10 @@ int main(int argc, char **argv) {
                 replies = json.loads(line[len('REPLIES '):])
                 self.assertEqual([reply['text'] for reply in replies], case['replies'])
                 self.assertTrue(all(reply['done'] for reply in replies))
+
+    def test_a_long_transcript_row_is_read_not_replaced_by_content(self):
+        self.run_case(136)
+        self.run_case(136, watcher=True)
 
     def test_a_canonical_row_emptying_the_pickers_message_clears_its_question(self):
         self.run_case(97)
@@ -3080,7 +3110,7 @@ int main(int argc, char **argv) {
 
 
 class ChatSessionStart(unittest.TestCase):
-    """The production muse_hatch_start() with allocations that can fail."""
+    """The production muse_chat_start() with allocations that can fail."""
 
     @classmethod
     def setUpClass(cls):
@@ -3092,7 +3122,7 @@ class ChatSessionStart(unittest.TestCase):
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
         streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
-        start = source.index('extern "C" void muse_hatch_start(void)')
+        start = source.index('extern "C" void muse_chat_start(void)')
         start = source[start:source.index('\n}\n', start) + 3]
         code = r'''
 #include <cassert>
@@ -3105,7 +3135,7 @@ class ChatSessionStart(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test", *last_error;
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
 typedef void *QueueHandle_t;
@@ -3134,20 +3164,20 @@ static int next_handle;
 static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
 static QueueHandle_t xQueueCreate(int, size_t) { return &handles[next_handle++]; }
 static StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t, size_t, int) { return &handles[next_handle++]; }
-static void hatch_task(void *) {}
+static void chat_task(void *) {}
 static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *, int, void *, int, void *, int, int) {
-    assert(fn == hatch_task);
+    assert(fn == chat_task);
     tasks++;
     return task_result;
 }
 ''' + start + r'''
 static void started() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(tasks == 1 && !last_error && line_allocs == MAX_STREAMS && lines_live == MAX_STREAMS);
     for (const auto &s : s_streams) assert(s.line && s.cap == NDJSON_LINE_MAX);
 }
 static void failed() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(last_error && strstr(last_error, "start failed") && lines_live == 0);
     for (const auto &s : s_streams) assert(!s.line);
 }
@@ -3231,7 +3261,7 @@ class ChatSessionLineBuffers(unittest.TestCase):
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test";
 static int skipped;
 #define ESP_LOGW(tag, fmt, ...) ((void)(tag), skipped++)

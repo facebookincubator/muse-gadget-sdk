@@ -38,8 +38,8 @@ void mg_ble_set_up_refresh(void);
 bool glue_set_up(void) { return set_up_or_unreadable(); }
 bool glue_settings_start(void) { return muse_settings_init() == ESP_OK; }
 void glue_token_observer(void) { muse_settings_set_token_observer(hand_token_changed); }   /* as mg_glue_start */
-bool glue_token_set(const char *token) { return muse_settings_set_hatch_token(token, false) == ESP_OK; }
-bool glue_token_part(const char *part) { return muse_settings_set_hatch_token(part, true) == ESP_OK; }
+bool glue_token_set(const char *token) { return muse_settings_set_device_token(token, false) == ESP_OK; }
+bool glue_token_part(const char *part) { return muse_settings_set_device_token(part, true) == ESP_OK; }
 /* An owner change: main/owner_data.c erases the hand-set records (muse_owner_keys.h), then the live copies go. */
 bool glue_forget_owner(void)
 {

@@ -78,9 +78,9 @@ typedef enum {CONFIG_KEY_LOOKUP_ERROR=-1,CONFIG_KEY_NOT_FOUND=0,CONFIG_KEY_FOUND
 config_key_lookup_t config_key_lookup(const char *key);
 bool config_get_str(const char *key,char *out,size_t cap);
 bool config_set_str(const char *key,const char *value);
-void muse_settings_hatch_host(char *out);
-void muse_settings_hatch_vm(char *out);
-void muse_settings_hatch_token(char *out);
+void muse_settings_server_host(char *out);
+void muse_settings_vm_id(char *out);
+void muse_settings_device_token(char *out);
 void muse_settings_set_wifi_on(bool on);
 muse_mode_t muse_state_mode(float *t);
 bool muse_voice_in_call(void);
@@ -220,10 +220,21 @@ bool muse_avatar_motion_yield(bool yield) {
 }
 bool muse_avatar_motion_drop_frame(void) {assert(atomic_load(&motion_held)>0);return false;}
 int64_t esp_timer_get_time(void) {return atomic_load(&clock_us);}
-static atomic_int slow_delays;   /* a delay also takes this many us of real time (a wait another thread can end) */
+/* Held delays: a delay on a thread that set held_delays_here waits, while hold_delays() is on, until
+ * release_delays(); held_delays counts them. A wait that polls with delays (a Forget's for an export) then lasts as
+ * long as the case says, whatever real time the other threads take. */
+static _Thread_local bool held_delays_here;
+static atomic_bool delays_held;static int held_delays;static bool delays_released;
+static void hold_delays(void) {pthread_mutex_lock(&hook_mutex);held_delays=0;delays_released=false;atomic_store(&delays_held,true);pthread_mutex_unlock(&hook_mutex);}
+static void wait_held_delays(int count) {pthread_mutex_lock(&hook_mutex);struct timespec until=deadline();while(held_delays<count)assert(!pthread_cond_timedwait(&hook_cond,&hook_mutex,&until));pthread_mutex_unlock(&hook_mutex);}
+static void release_delays(void) {pthread_mutex_lock(&hook_mutex);delays_released=true;atomic_store(&delays_held,false);pthread_cond_broadcast(&hook_cond);pthread_mutex_unlock(&hook_mutex);}
 void vTaskDelay(unsigned n) {
     assert(!guard_depth);atomic_fetch_add(&clock_us,(int64_t)n*1000);if(one_worker && n>=1000)pthread_exit(NULL);
-    int us=atomic_load(&slow_delays);if(us){struct timespec t={0,us*1000L};nanosleep(&t,NULL);}
+    if(held_delays_here && atomic_load(&delays_held)) {
+        pthread_mutex_lock(&hook_mutex);held_delays++;pthread_cond_broadcast(&hook_cond);struct timespec until=deadline();
+        while(!delays_released)assert(!pthread_cond_timedwait(&hook_cond,&hook_mutex,&until));
+        pthread_mutex_unlock(&hook_mutex);
+    }
     sched_yield();
 }
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task && !guard_depth);}
@@ -269,10 +280,10 @@ bool config_set_str(const char *key,const char *value) {
     if(!strcmp(key,"pix_test_off")) {atomic_store(&test_offline,value[0]=='1');atomic_fetch_add(&test_flag_writes,1);return true;}
     assert(!strcmp(key,"pixel_style"));atomic_fetch_add(&config_writes,1);atomic_store(&style,value[0]=='1');return true;
 }
-void muse_settings_hatch_host(char *out) {strcpy(out,"synthetic-host");}
+void muse_settings_server_host(char *out) {strcpy(out,"synthetic-host");}
 static char hand_set_vm[32];   /* the Muse VM set by hand (Settings or the console) */
-void muse_settings_hatch_vm(char *out) {strcpy(out,hand_set_vm);}
-void muse_settings_hatch_token(char *out) {out[0]=0;}
+void muse_settings_vm_id(char *out) {strcpy(out,hand_set_vm);}
+void muse_settings_device_token(char *out) {out[0]=0;}
 void muse_settings_set_wifi_on(bool on) {assert(!guard_depth);atomic_store(&wifi_on,on);atomic_fetch_add(&wifi_sets,1);}
 muse_mode_t muse_state_mode(float *t) {(void)t;return MUSE_MODE_IDLE;}
 static atomic_bool in_call;
@@ -352,7 +363,7 @@ static void face_kick(void) {atomic_fetch_add(&face_kicks,1);}   /* the worker's
 static const char *TAG="mg.face";
 #include "face_forget.c"
 static atomic_int forget_result=-1;   /* -1: Forget hasn't returned; else its answer */
-static void *forget_job(void *p) {(void)p;atomic_store(&forget_result,mg_face_forget("face.erase")?1:0);return NULL;}
+static void *forget_job(void *p) {(void)p;held_delays_here=true;atomic_store(&forget_result,mg_face_forget("face.erase")?1:0);return NULL;}
 #endif
 static void read_asset(const char *path,uint8_t **out,size_t *size) {FILE *f=fopen(path,"rb");assert(f && !fseek(f,0,SEEK_END));long n=ftell(f);assert(n>64 && n<65536);rewind(f);*out=malloc((size_t)n);assert(*out && fread(*out,1,(size_t)n,f)==(size_t)n);fclose(f);*size=(size_t)n;}
 static void disk_is(const uint8_t *wanted) {FILE *f=fopen(PIXEL_FILE,"rb");assert(f);uint8_t header[48];assert(fread(header,1,48,f)==48);uint8_t *b=malloc(asset_size);assert(b && fread(b,1,asset_size,f)==asset_size && fgetc(f)==EOF);assert(!memcmp(b,wanted,asset_size));free(b);fclose(f);}
@@ -636,20 +647,21 @@ int main(int argc,char **argv) {
         muse_pixel_avatar_start();muse_pixel_avatar_identity(key_a);worker_state_t state={1,0};worker_step(&state);
         assert(s_have_owner && s_have_identity);
         /* (1) The writer is let go within the wait: Forget is still waiting while the writer is held (recorded
-         * before the release), answers ok after it, and no chunk prints after the erase. */
-        atomic_store(&slow_delays,5000);
+         * before the release), answers ok after it, and no chunk prints after the erase. Forget's wait is held at its
+         * first delay until the writer has ended, so the order, not real time, decides it. */
         atomic_store(&s_exporting,true);arm(H_CHUNK);pthread_t e,f;assert(!pthread_create(&e,NULL,export_job,NULL));wait_hit(H_CHUNK);
-        atomic_store(&forget_result,-1);assert(!pthread_create(&f,NULL,forget_job,NULL));
-        while(have_identity())sched_yield();   /* face.erase revoked the face's key itself (read under its guard) */
+        hold_delays();atomic_store(&forget_result,-1);assert(!pthread_create(&f,NULL,forget_job,NULL));
+        wait_held_delays(1);   /* Forget is waiting for the export, its first 10 ms */
+        assert(!have_identity());   /* face.erase revoked the face's key itself, before it waits (read under its guard) */
         int while_held=atomic_load(&forget_result);
-        unblock();assert(!pthread_join(f,NULL));assert(!pthread_join(e,NULL));atomic_store(&s_exporting,false);
+        unblock();assert(!pthread_join(e,NULL));   /* the writer's print ends, and the export with it */
+        release_delays();assert(!pthread_join(f,NULL));atomic_store(&s_exporting,false);
         assert(while_held==-1 && atomic_load(&forget_result)==1);
         assert(atomic_load(&export_headers)==1 && atomic_load(&export_chunks)==1 && !atomic_load(&export_ends));
         assert(!strcmp(last_control,"@pixel_export_error context_changed\n"));
         assert(atomic_load(&face_erases)==1 && atomic_load(&face_kicks)==1 && !muse_pixel_avatar_acquire());
         /* (2) The writer held past Forget's 1 s: it answers a timeout, never ok, while the writer is still held, and
          * the held chunk is the export's last. */
-        atomic_store(&slow_delays,0);
         muse_pixel_avatar_identity(key_a);worker_step(&state);assert(s_have_identity);
         atomic_store(&s_exporting,true);arm(H_CHUNK);assert(!pthread_create(&e,NULL,export_job,NULL));wait_hit(H_CHUNK);
         atomic_store(&forget_result,-1);assert(!pthread_create(&f,NULL,forget_job,NULL));assert(!pthread_join(f,NULL));

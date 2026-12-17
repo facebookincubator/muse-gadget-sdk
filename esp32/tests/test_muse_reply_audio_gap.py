@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReplyAudioGap(unittest.TestCase):
     def test_reply_loop(self):
         source = (ROOT / 'components/muse/muse_voice.c').read_text()
-        start = source.index('static bool hatch_reply(')
-        reply = source[start:source.index('\n}\n', start) + 3]   # hatch_reply() alone
+        start = source.index('static bool chat_reply(')
+        reply = source[start:source.index('\n}\n', start) + 3]   # chat_reply() alone
         ui = (ROOT / 'components/muse/muse_ui.c').read_text()
         pose = ui[ui.index('    muse_pose_t pose = {'):]
         pose_mode = pose.split('.mode = ', 1)[1].split(',\n', 1)[0]
@@ -78,15 +78,15 @@ static bool got_event(int event) {
     (void)event;
     return scenario==1 && step==3;
 }
-void muse_hatch_turn_cancel(void) {}
-muse_hatch_ev_t muse_hatch_turn_event(char *text,size_t cap) {
+void muse_chat_turn_cancel(void) {}
+muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
     (void)cap; text[0]=0;
-    if (step==3 && scenario==2) return MUSE_HATCH_EV_ERROR;
-    if (step==2 && scenario==3 && !emptied) { emptied=true; return MUSE_HATCH_EV_REPLY; }
-    if (step==5) { step++; return MUSE_HATCH_EV_DONE; }
-    return MUSE_HATCH_EV_NONE;
+    if (step==3 && scenario==2) return MUSE_CHAT_EV_ERROR;
+    if (step==2 && scenario==3 && !emptied) { emptied=true; return MUSE_CHAT_EV_REPLY; }
+    if (step==5) { step++; return MUSE_CHAT_EV_DONE; }
+    return MUSE_CHAT_EV_NONE;
 }
-size_t muse_hatch_turn_read(int16_t *buf,size_t frames,int wait_ms) {
+size_t muse_chat_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     (void)wait_ms;
     assert(step<7);
     if (step==1) {
@@ -120,7 +120,7 @@ float muse_turn_progress(size_t played,int *message) {
     *message=played>320 ? 1 : 0;
     return played>320 ? .2f : 1;
 }
-bool muse_hatch_turn_caption(size_t played,char *page,size_t cap) {
+bool muse_chat_turn_caption(size_t played,char *page,size_t cap) {
     (void)played;
     if (emptied) return false;   /* nothing left to show */
     snprintf(page,cap,"reply"); return true;
@@ -136,7 +136,7 @@ int main(void) {
     for (scenario=0;scenario<4;scenario++) {
         step=0; now=1000000; progress=0; captions=0; silence_writes=0; emptied=false;
         bool delivered=false;
-        bool interrupted=hatch_reply(&delivered,"SENDING VOICE NOTE",true);
+        bool interrupted=chat_reply(&delivered,"SENDING VOICE NOTE",true);
         assert(interrupted==(scenario==1));
         assert(!atomic_load(&s_reply_waiting));
         assert(silence_writes>=2 && captions>0);

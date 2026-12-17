@@ -94,13 +94,13 @@ int main(int argc, char **argv)
     size_t len;
     char *in = read_all(&len);
     if (argc > 1 && !strcmp(argv[1], "console")) {
-        muse_hatch_console("sent", NULL, "\"bytes\":%u", 12u);
-        muse_hatch_console("busy", NULL, "\"on\":%s", "true");
-        muse_hatch_console("text", in, "\"msg\":%d", 0);
-        muse_hatch_console("message_done", NULL, "\"msg\":%d,\"bytes\":%u", 0, (unsigned)strlen(in));
-        muse_hatch_console("text", "", "\"msg\":%d", 1);
-        muse_hatch_console("done", NULL, "\"messages\":%d,\"complete\":true", 2);
-        muse_hatch_console("error", "TOO LONG", NULL);
+        muse_chat_console("sent", NULL, "\"bytes\":%u", 12u);
+        muse_chat_console("busy", NULL, "\"on\":%s", "true");
+        muse_chat_console("text", in, "\"msg\":%d", 0);
+        muse_chat_console("message_done", NULL, "\"msg\":%d,\"bytes\":%u", 0, (unsigned)strlen(in));
+        muse_chat_console("text", "", "\"msg\":%d", 1);
+        muse_chat_console("done", NULL, "\"messages\":%d,\"complete\":true", 2);
+        muse_chat_console("error", "TOO LONG", NULL);
     } else if (argc > 1 && !strcmp(argv[1], "unescape")) {
         for (char *line = in, *end; *line; line = end + 1) {
             end = strchr(line, '\n');
@@ -109,7 +109,7 @@ int main(int argc, char **argv)
             }
             char keep = *end;
             *end = '\0';
-            size_t n = muse_hatch_unescape(line);
+            size_t n = muse_chat_unescape(line);
             printf("%zu:", n);
             fwrite(line, 1, n, stdout);
             if (!keep) {
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
         s_cols = atoi(argv[2]);
         s_lines = 1000;
         static char page[1 << 16];
-        if (muse_hatch_caption_at(in, 0, page, sizeof(page))) {
+        if (muse_chat_caption_at(in, 0, page, sizeof(page))) {
             fputs(page, stdout);
         }
     } else if (argc > 4 && (!strcmp(argv[1], "pages") || !strcmp(argv[1], "latin-pages") ||
@@ -149,7 +149,7 @@ int main(int argc, char **argv)
             return 2;
         }
         for (size_t at = 0; at < len; at++) {
-            if (muse_hatch_caption_at(in, at, page, cap) && strcmp(page, last)) {
+            if (muse_chat_caption_at(in, at, page, cap) && strcmp(page, last)) {
                 printf("%s%s", last[0] ? "\f" : "", page);
                 strlcpy(last, page, sizeof(last));
             }
@@ -181,7 +181,7 @@ int main(int argc, char **argv)
 #endif
     } else if (argc > 1 && !strcmp(argv[1], "page")) {
         static char page[1 << 16];
-        muse_hatch_caption_at(in, 0, page, sizeof(page));
+        muse_chat_caption_at(in, 0, page, sizeof(page));
         printf("%s %s\n", muse_text_has_cjk(in) ? "cjk" : "latin", s_page_cjk ? "cjk" : "latin");
     } else {
         fprintf(stderr, "usage: %s console|unescape|caption COLS|[latin-|emoji-]pages COLS PX LINES [CAP]|ascii|latin|emoji|markdown|page < input\n", argv[0]);

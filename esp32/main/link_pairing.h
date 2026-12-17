@@ -47,6 +47,7 @@ bool link_pairing_mgcommands(void);
 
 bool link_pairing_plaintext_setup_blocked(void);
 
+// *response_json is cJSON's printed text: the caller frees it with cJSON_free.
 const char *link_pairing_handle_client_hello(cJSON *root, char **response_json);
 const char *link_pairing_decrypt_command(cJSON *root, char **plaintext_json);
 // Successful confirmation transitions return an opaque nonzero session token.
@@ -87,7 +88,8 @@ bool link_pairing_reset_session(uint32_t generation);
 
 const char *link_pairing_sign_factory_test(void);
 
-// Returns NULL when no encrypted setup session is ready. Caller owns result.
+// Returns NULL when no encrypted setup session is ready. The caller owns the
+// result, cJSON's printed text: it frees it with cJSON_free.
 // A nonzero generation rejects stale work atomically with encryption; zero
 // retains the generic status API for the currently active session.
 // reason, when not NULL or "", adds why: {"type":"status","status":…,"reason":…}.

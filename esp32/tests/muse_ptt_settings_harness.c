@@ -74,7 +74,7 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }   /* one thread here */
 int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
 static void changed(muse_setting_t what) {
-    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_HATCH);
+    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_SERVER);
     ++notices;
 }
 /* A boot's view: the RAM defaults again (a fresh process), the NVS as it was left. */

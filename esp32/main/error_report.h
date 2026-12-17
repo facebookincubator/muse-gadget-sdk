@@ -31,8 +31,8 @@ extern "C" {
 // power loss discards it.
 void error_report_init(void);
 
-// The queued link.error_report message as heap JSON the caller frees, or NULL
-// when nothing is queued. It stays queued until error_report_mark_sent().
+// The queued link.error_report message as cJSON's printed text, which the
+// caller frees with cJSON_free, or NULL when nothing is queued. It stays queued until error_report_mark_sent().
 char *error_report_pending_json(void);
 void error_report_mark_sent(void);
 
