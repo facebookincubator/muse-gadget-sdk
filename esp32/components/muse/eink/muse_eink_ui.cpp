@@ -502,6 +502,9 @@ static void read_face(float now)
     /* No speaker: a reply is read, so it always gets the read layout. */
     f.answering = f.mode == MUSE_MODE_THINKING || f.mode == MUSE_MODE_SPEAKING;
     muse_state_caption(f.caption, sizeof(f.caption), &s_caption_version);
+    if (f.caption[0]) {
+        muse_state_caption_shown();   /* the face draws it: a pending hint's stay runs */
+    }
 }
 
 /* ─── The face ──────────────────────────────────────────────────────────── */

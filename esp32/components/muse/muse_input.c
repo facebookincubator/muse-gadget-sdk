@@ -568,7 +568,7 @@ static void aux_button(bool pressed, bool edge)
             uint32_t v = UINT32_MAX;
             muse_state_caption(saved_caption, sizeof(saved_caption), &v);
             muse_state_poke();
-            muse_state_set_caption("HOLD 5S: RESET MUSE / 10S: WEATHERXM");
+            (void)muse_state_set_caption_owned("HOLD 5S: RESET MUSE / 10S: WEATHERXM");   /* a warning research activity never covers */
             wg1200_buzzer_beep(30);
             hinted = true;
         } else if (held_us >= 10000000 && !boot_triggered) {
@@ -576,13 +576,13 @@ static void aux_button(bool pressed, bool edge)
             reset_armed = false;
             swallow = true;
             muse_state_poke();
-            muse_state_set_caption("BOOTING WEATHERXM...");
+            (void)muse_state_set_caption_owned("BOOTING WEATHERXM...");
             wg1200_buzzer_beep(120);
             wxm_boot_return_to_weatherxm();
         } else if (held_us >= 5000000 && !reset_armed && !boot_triggered) {
             reset_armed = true;
             muse_state_poke();
-            muse_state_set_caption("RELEASE: RESET MUSE / HOLD 10S: WEATHERXM");
+            (void)muse_state_set_caption_owned("RELEASE: RESET MUSE / HOLD 10S: WEATHERXM");
             wg1200_buzzer_beep(60);
         }
         return;
@@ -610,7 +610,7 @@ static void aux_button(bool pressed, bool edge)
             uint32_t v = UINT32_MAX;
             muse_state_caption(saved_caption, sizeof(saved_caption), &v);
             saved_hint = muse_state_hint_pending();
-            muse_state_set_caption("Hold to power off");
+            (void)muse_state_set_caption_owned("Hold to power off");   /* a warning research activity never covers */
             hinted = true;
         } else if (held == LONG_TICKS) {
             swallow = true;

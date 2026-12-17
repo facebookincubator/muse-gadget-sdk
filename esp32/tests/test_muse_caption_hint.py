@@ -135,8 +135,12 @@ static int waiter_saw_clear = -1;
  * bit must be clear already (the publisher that set it hasn't run its recheck yet). */
 static void waiter(void) { muse_state_wait_awake(0); waiter_saw_clear = !(bits & BIT0); }
 
-/* What the UI shows now; true if it changed since the last look. */
-static int look(void) { return muse_state_caption(shown, sizeof(shown), &version); }
+/* What the UI shows now (a live face: the pull, then the line on show); true if it changed since the last look. */
+static int look(void) {
+    int changed = muse_state_caption(shown, sizeof(shown), &version);
+    muse_state_caption_shown();
+    return changed;
+}
 static void later(int ms) { now_us += (int64_t)ms * 1000; }
 
 int main(int argc, char **argv) {
@@ -352,9 +356,15 @@ int main(int argc, char **argv) {
         muse_state_set_caption("New reply");
         later(8000);
         assert(look() && !strcmp(shown, "New reply"));
-    } else if (test == 16) {   /* a hint set while something covers the caption line shows for its whole stay */
+    } else if (test == 16) {   /* a hint set while something covers the caption line shows for its whole stay,
+                                * however many frames pull the caption meanwhile (review, the menu's tick) */
         muse_state_set_hint("Set by phone: 40%");
-        later(MUSE_HINT_MS * 3);   /* covered: nothing pulls the caption */
+        for (int i = 0; i < 3; i++) {
+            char out[64];
+            uint32_t v = 0;
+            muse_state_caption(out, sizeof(out), &v);   /* pulled, but never on show */
+            later(MUSE_HINT_MS);
+        }
         assert(muse_state_hint_pending());
         assert(look() && strcmp(shown, "Set by phone: 40%") == 0);   /* the cover lifts: still whole */
         later(MUSE_HINT_MS - 1);

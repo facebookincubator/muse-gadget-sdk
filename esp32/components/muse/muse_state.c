@@ -257,16 +257,34 @@ bool muse_state_hint_pending(void)
     return pending;
 }
 
+/* A display with the caption on show this frame says so, which starts a
+ * pending hint's stay: a hint set while something covered the line (the
+ * menu, reply review, an app) still shows whole once the cover lifts.
+ * Idempotent; any task. */
+void muse_state_caption_shown(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    if (s_hint_dur_us && s_caption[0]) {
+        s_hint_until_us = esp_timer_get_time() + s_hint_dur_us;
+    }
+    s_hint_dur_us = 0;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* Whether the line's caption is an owner's (muse_state_set_caption_owned):
+ * one that must stay on show, which research activity never covers. */
+bool muse_state_caption_is_owned(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool owned = s_caption_owner != 0 && s_caption[0];
+    portEXIT_CRITICAL(&s_lock);
+    return owned;
+}
+
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version)
 {
     bool changed = false;
     portENTER_CRITICAL(&s_lock);
-    if (s_hint_dur_us && s_caption[0]) {
-        /* The hint's stay starts at the first pull: set while something covers
-         * the caption line (the menu, an app), it still shows whole. */
-        s_hint_until_us = esp_timer_get_time() + s_hint_dur_us;
-        s_hint_dur_us = 0;
-    }
     if (s_hint_until_us && esp_timer_get_time() > s_hint_until_us) {
         s_hint_until_us = 0;
         if (s_caption[0]) {

@@ -563,8 +563,9 @@ speaker don't have it, and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
-- When you hang up, the "Call ended" message clears within ten seconds.
-  A new message replaces it immediately and keeps its own display time.
+- When you hang up, the "Call ended" message clears ten seconds after it is
+  first on show (a screen that was covered, by Settings say, shows it whole on
+  return). A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the

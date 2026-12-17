@@ -60,6 +60,7 @@ static const lv_font_t *check_fits(const char *text)
 
 /* A board's own caption (a reset warning, a volume line) keeps the line while
  * Muse researches; activity returns once it clears. */
+static void show_ready(void);
 static void check_local_caption_priority(void)
 {
     muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
@@ -70,6 +71,17 @@ static void check_local_caption_priority(void)
     assert(!strcmp(lv_label_get_text(s_caption_lbl), "Release to reset"));
     muse_state_set_caption("%s", "");
     update_status(MUSE_MODE_IDLE, 4.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+    /* An owner's caption (a hold warning, muse_state_set_caption_owned) is never
+     * covered, even one already on the line when research begins. */
+    show_ready();
+    uint32_t t = muse_state_set_caption_owned("Hold to power off");
+    update_status(MUSE_MODE_IDLE, 4.5f);
+    muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
+    update_status(MUSE_MODE_IDLE, 5.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Hold to power off"));
+    assert(muse_state_replace_caption(t, ""));
+    update_status(MUSE_MODE_IDLE, 5.5f);
     assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
 }
 
