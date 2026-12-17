@@ -32,7 +32,7 @@ EXAMPLE = API.parent / "examples" / "dashboard.c"
 
 def wasm_cc():
     """A clang that targets wasm32, found as components/muse_apps/sdk/build.py finds one: wasi-sdk
-    ($WASI_SDK, ~/wasi-sdk, /opt/wasi-sdk), else Zig's (pip install ziglang)."""
+    ($WASI_SDK, ~/wasi-sdk, /opt/wasi-sdk), else Zig's (pip install --require-hashes -r components/muse_apps/sdk/zig.txt)."""
     for d in (os.environ.get("WASI_SDK"), os.path.expanduser("~/wasi-sdk"), "/opt/wasi-sdk"):
         if d and (Path(d) / "bin" / "clang").exists():
             return [str(Path(d) / "bin" / "clang"), "--target=wasm32"]
@@ -161,7 +161,7 @@ class AppApiTest(unittest.TestCase):
     def test_example_imports_match_the_firmware_signatures(self):
         cc = wasm_cc()
         if not cc:
-            self.skipTest("no wasm32 clang (set WASI_SDK, or pip install ziglang)")
+            self.skipTest("no wasm32 clang (set WASI_SDK, or pip install --require-hashes -r components/muse_apps/sdk/zig.txt)")
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "dashboard.wasm"
             r = subprocess.run(cc + ["-O2", "-nostdlib", "-Wl,--no-entry", "-Wall", "-Wextra", "-Werror",
