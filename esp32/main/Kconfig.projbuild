@@ -587,6 +587,25 @@ menu "ESP32 Device SDK"
             authorization headers, signed URL query parameters, private keys,
             or arbitrary response bodies.
 
+    config HOMEHUB_PAIR_CONFIRM_CONSOLE
+        bool "Test rigs: confirm a Link setup from the serial console"
+        depends on HOMEHUB_DEV_BUILD && !MUSE_ENABLED && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            For automated setup tests on boards without the Muse UI. The
+            console line >pair.confirm does what the setup button's short
+            press does while a Link setup waits for it: the same pairing
+            confirm, with the press taken as now, so it confirms only a
+            prompt already showing. The board prints "@pair.pending" when a
+            confirmation starts waiting and answers "@pair.confirm confirmed",
+            or "@pair.confirm none" when nothing was confirmed (the log says
+            why), as boards with the Muse UI do (tools/mg_confirm.py,
+            mg_ble_client.py setup --confirm-serial). ">crash" is a
+            deliberate panic, as the Muse console's crash word, for the
+            crash-report path. Dev builds only: a release build (no
+            HOMEHUB_DEV_BUILD) can't select it, so a shipping build is
+            confirmed with the button alone.
+
     config HOMEHUB_DEVICE_KEY_AUTH
         bool "Device-key authentication (VM-issued keys)"
         default n

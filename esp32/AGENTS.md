@@ -3337,6 +3337,14 @@ its constants.
     gadget takes the same line in every build: bench builds confirm on it,
     release builds answer `@pair.confirm disabled` (`zephyr/AGENTS.md`, Bench
     console).
+  - Boards without the Muse UI take the same words in a dev build with
+    `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE`, which an overlay of the rig's own
+    turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
+    short press (`app_console_pair_confirm()`), answered
+    `@pair.confirm confirmed` or `@pair.confirm none` (the log says why).
+    `>crash` is a deliberate panic, for the crash-report path. The option
+    needs `CONFIG_HOMEHUB_DEV_BUILD`, so a release image can't have it, and no
+    board profile turns it on; a build without it doesn't answer.
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and
     answers it (`--count 0 --secs N` keeps answering, `--log FILE` saves the
     console, `--now` confirms what waits now); start it, then run the Muse
