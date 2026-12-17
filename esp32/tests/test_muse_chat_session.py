@@ -84,7 +84,8 @@ static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
 static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
-static void *psram_alloc(size_t n) { return malloc(n); }
+static bool psram_fails;
+static void *psram_alloc(size_t n) { return psram_fails ? nullptr : malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
 static int presence_sets;
@@ -2082,6 +2083,12 @@ int main(int argc, char **argv) {
     case 51: emptied_transcript_drops_the_streamed_reply(); break;
     case 52: typed_emptied_reply_tells_the_reader(); break;
     case 53: emptied_row_drops_a_held_reply(); break;
+    case 136: {   /* no memory to hold a late reply: no empty array left for the voice task to wake for */
+        detach(); psram_fails = true;
+        event("message.assistant", "late", "note", "Held answer");
+        psram_fails = false;
+        assert(!s_pending.replies && !s_incoming && s_pending.active);
+        break; }
     case 55: emptied_row_drops_a_held_reply_during_a_turn(); break;
     case 56: later_emptied_row_drops_a_done_reply(); break;
     case 57: later_emptied_row_tells_the_reader(); break;
@@ -2641,6 +2648,9 @@ int main(int argc, char **argv) {
 
     def test_an_emptied_row_drops_a_held_late_reply(self):
         self.run_case(53)
+
+    def test_no_memory_for_a_late_reply_leaves_nothing_held(self):
+        self.run_case(136)
 
     def test_an_emptied_reply_is_not_reviewed(self):
         self.run_case(54, watcher=True)

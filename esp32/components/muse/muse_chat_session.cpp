@@ -2914,6 +2914,10 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
         s_incoming = true;
     } else {
         cJSON_Delete(row);
+        if (!cJSON_GetArraySize(s_pending.replies)) {
+            cJSON_Delete(s_pending.replies);   /* nothing held: no empty array for the voice task to wake for */
+            s_pending.replies = nullptr;
+        }
     }
 }
 
@@ -4636,7 +4640,7 @@ static void hatch_task(void *arg)
                 send_reset(stream.id);
             }
         }
-        if (s_turn.phase == P_IDLE && s_pending.replies) {
+        if (s_turn.phase == P_IDLE && cJSON_GetArraySize(s_pending.replies)) {
             s_incoming = true;   /* held rows not played yet (a press or a typed turn came first) */
         }
 
