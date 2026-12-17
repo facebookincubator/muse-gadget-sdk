@@ -88,5 +88,18 @@ endfunction()
         self.assertNotIn('muse_chat_session.cpp', sources)
         self.assertNotIn('muse_options_json.c', sources)
 
+    def test_call_registration_is_built_only_with_its_option(self):
+        # muse_call_register.c only with CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER, in both the full-UI session build
+        # and the headless voice build; live calls themselves don't bring it.
+        profiles = (dict(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_HATCH=True),
+                    dict(CONFIG_HOMEHUB_VOICE=True, CONFIG_HOMEHUB_VOICE_BOARD_VOICE_PE=True))
+        for profile in profiles:
+            for register in (False, True):
+                with self.subTest(profile=sorted(profile), register=register):
+                    sources = self.sources(**profile, CONFIG_MUSE_REALTIME_VOICE=True,
+                                           CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=register)
+                    self.assertIn('muse_voice_call.cpp', sources)
+                    self.assertEqual('muse_call_register.c' in sources, register)
+
     def test_plain_link_does_not_link_option_support(self):
         self.assertEqual(self.sources(), [])

@@ -1126,6 +1126,18 @@ class VoiceCallWiring(unittest.TestCase):
     def test_session_compiles_with_calls_on(self):
         self.compile_session(True, '-fsyntax-only')
 
+    def test_calls_on_without_registration_leave_no_registration_in_the_session(self):
+        # Live calls on, CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off or undefined (every board here): the session
+        # compiles, and none of the registration glue is in it.
+        for flag in ('-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED'):
+            with self.subTest(flag=flag):
+                self.compile_session(True, '-fsyntax-only', flag)
+                source = self.compile_session(True, '-E', '-P', flag)
+                body = source[source.index('static const char *TAG = "muse_chat_session"'):]
+                for name in ('s_cr', 'cr_poll', 'cr_handback_poll', 'muse_session_call_register', 'muse_cr_'):
+                    self.assertNotIn(name, body)
+                self.assertIn('muse_voice_call_poll', body)
+
     def test_calls_off_leaves_the_session_as_it_was(self):
         self.compile_session(False, '-fsyntax-only')
         source = self.compile_session(False, '-E', '-P')
