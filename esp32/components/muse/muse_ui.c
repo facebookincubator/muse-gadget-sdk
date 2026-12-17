@@ -737,7 +737,13 @@ static bool s_strip_busy[STRIPS];
 static const muse_pixel_avatar_t *s_strip_pixels[STRIPS] PIXEL_UI_PSRAM;
 static muse_pixel_pose_t s_strip_pixel_pose[STRIPS] PIXEL_UI_PSRAM,s_pixel_pose PIXEL_UI_PSRAM;
 static muse_pixel_geometry_t s_pixel_geometry PIXEL_UI_PSRAM;
+static muse_pixel_playback_t s_pixel_playback PIXEL_UI_PSRAM;
 static uint32_t s_pixel_revision PIXEL_UI_PSRAM;
+static uint32_t s_pixel_happy_seq PIXEL_UI_PSRAM,s_pixel_reaction_start_ms PIXEL_UI_PSRAM;
+/* When the pose's own mode last changed (a reply waiting shows idle under speaking): its clock, not the turn's. */
+static uint32_t s_pixel_mode_since_ms PIXEL_UI_PSRAM;
+static uint8_t s_pixel_mode_plus1 PIXEL_UI_PSRAM;
+static float s_pixel_last_happy PIXEL_UI_PSRAM;
 static bool s_pixel_visible PIXEL_UI_PSRAM;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
@@ -4554,17 +4560,38 @@ static void frame_tick_body(void)
     bool pixel_drawn=false;
     const muse_pixel_avatar_t *pixel=muse_pixel_avatar_acquire();
     if(pixel) {
+        uint32_t pixel_now=(uint32_t)(esp_timer_get_time()/1000);
+        uint32_t happy_seq=muse_state_happy_seq();
+        if(happy_seq!=s_pixel_happy_seq || pose.happy>s_pixel_last_happy+0.1f) {
+            s_pixel_happy_seq=happy_seq;s_pixel_reaction_start_ms=pixel_now;
+        }
+        s_pixel_last_happy=pose.happy;
+        if(s_pixel_mode_plus1!=(uint8_t)pose.mode+1) {s_pixel_mode_plus1=(uint8_t)pose.mode+1;s_pixel_mode_since_ms=pixel_now;}
+        uint32_t mode_ms=(uint32_t)(pose.mode_t<0?0:(uint64_t)(pose.mode_t*1000.0f));
+        if(mode_ms>pixel_now-s_pixel_mode_since_ms)mode_ms=pixel_now-s_pixel_mode_since_ms;
         muse_pixel_pose_t p={
-            .time_ms=(uint32_t)(esp_timer_get_time()/1000),
+            .time_ms=pixel_now,
             .happy=(uint16_t)(pose.happy<0?0:pose.happy>1?1000:pose.happy*1000),
             .level=(uint16_t)(pose.level<0?0:pose.level>1?1000:pose.level*1000),
             .mode=(uint8_t)pose.mode,
             .working=pose.working>0,
             .reply_has_audio=muse_voice_in_call(),
+            .tap=pose.happy>0.01f && pixel_now-s_pixel_reaction_start_ms<850,
+            .mode_ms=mode_ms,   /* a clip that resumes after a gap (speaking) starts again, not at its end */
+            .reaction_ms=pixel_now-s_pixel_reaction_start_ms,
+            .reaction_seq=happy_seq,
         };
+        bool animation_changed=false;
+        if(pixel->pack.format==2) {
+            if(!s_pixel_visible)s_pixel_playback.initialized=false;
+            animation_changed=muse_pixel_playback_update(&pixel->pack,pixel->revision,&p,pixel_now,&s_pixel_playback);
+            p.action=s_pixel_playback.action;p.frame=s_pixel_playback.frame;
+        } else {
+            s_pixel_playback.initialized=false;
+        }
         muse_pixel_geometry_t g;
         if(muse_pixel_geometry(&pixel->pack,s_muse_src.header.w,&p,&g)) {
-            if(!s_pixel_visible || pixel->revision!=s_pixel_revision ||
+            if(animation_changed || !s_pixel_visible || pixel->revision!=s_pixel_revision ||
                g.width!=s_pixel_geometry.width || g.height!=s_pixel_geometry.height ||
                g.left!=s_pixel_geometry.left || g.top!=s_pixel_geometry.top ||
                g.tint!=s_pixel_geometry.tint || g.tint_amount!=s_pixel_geometry.tint_amount) {
@@ -4575,7 +4602,7 @@ static void frame_tick_body(void)
         }
         muse_pixel_avatar_release(pixel);
     } else if(s_pixel_visible) {
-        s_pixel_visible=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+        s_pixel_visible=false;s_pixel_playback.initialized=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
 #if CONFIG_MUSE_AVATAR_SYNC
         s_avatar_visible=false;
 #endif

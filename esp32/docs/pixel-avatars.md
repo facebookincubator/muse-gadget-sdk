@@ -1,7 +1,7 @@
 <!-- Copyright (c) Meta Platforms, Inc. and affiliates. SPDX-License-Identifier: Apache-2.0 -->
 # Reusable pixel-art avatars
 
-The experimental `CONFIG_MUSE_PIXEL_AVATAR` path uses one shared local renderer for many avatar types. The converter in [`../../avatar_pixel/`](../../avatar_pixel/README.md) produces a small indexed sprite, palette and independent alpha mask. Its output is data, not custom C, WASM or an inferred face rig. A new asset therefore needs no firmware rebuild after the renderer is installed.
+The experimental `CONFIG_MUSE_PIXEL_AVATAR` path uses one shared local renderer for many avatar types. The converter in [`../../avatar_pixel/`](../../avatar_pixel/README.md) produces a version 1 indexed sprite or a version 2 action pack. Both formats contain palettes, indices and independent alpha masks. The output is data, not custom C, WASM or an inferred face rig. After firmware gains the version 2 reader, each new asset needs no firmware rebuild.
 
 The default conversion is deterministic image processing: contain-fit framing, palette reduction, optional dithering, and nearest-neighbor enlargement. Source alpha and background are preserved unless `--remove-white-background` (or the library's `remove_white_background=True`) enables [conservative uniform-white matting](avatar-background.md). Generic whole-sprite breathing, bobbing, tap feedback and subtle state tint run on the ESP32. A plant, animal, robot or abstract logo can use the same runtime. Individual eye/mouth/limb rigging and full phone-character parity are not part of v1.
 
@@ -40,7 +40,34 @@ python -m avatar_pixel compile --input avatar.png --output avatar.mspix \
   --profile 96 --colors 24 --preview preview.png
 ```
 
-See the [converter](../../avatar_pixel/README.md) and [v1 format contract](../../protocols/PIXEL_AVATAR.md).
+See the [converter](../../avatar_pixel/README.md) and [format contract](../../protocols/PIXEL_AVATAR.md).
+
+## Compile action clips
+
+Version 2 accepts one animated GIF, APNG or WebP input per action. It also accepts ordered single-frame PNG, GIF or WebP inputs. Repeat `--action` for each ordered frame. Use the SDK helper from `esp32/` to read the current paired gadget's source key:
+
+```sh
+python tools/muse/pixel_avatar.py compile-actions --port PORT \
+  --output /private/avatar.mspix --profile 48 --colors 24 \
+  --action idle=idle.gif --action listening=listen-01.png \
+  --action listening=listen-02.png --action thinking=thinking.webp \
+  --action speaking=speaking.gif
+python tools/muse/pixel_avatar.py install --port PORT /private/avatar.mspix
+```
+
+Supported action names are `idle`, `listening`, `thinking`, `working`, `speaking`, `happy`, `tap`, `boot`, `error` and `off`. The existing pose selects `working` while Muse is thinking and the pose marks working. Otherwise, thinking selects `thinking`. A tap reaction selects `tap` for up to 850 ms. After that, active happiness selects `happy`.
+
+Modes take priority over reactions. Missing `thinking` or `working` actions use the other action when available. Missing `tap` or `happy` actions use the other action. Any other missing action uses `idle`. Every version 2 pack must include a looping `idle` action. The exact ID map, state priorities and fallback rules are in the [format contract](../../protocols/PIXEL_AVATAR.md).
+
+The converter loops clips by default except `boot`, `happy` and `tap`.
+Use `--once NAME` or `--loop NAME` to change a clip's loop flag.
+A one-shot clip holds its last frame until the action changes.
+The converter limits animation frame durations to 20..5,000 ms.
+Ordered still frames use `--frame-ms` (default 100 ms).
+
+Each input file is at most 2 MiB. All action inputs together are at most 8 MiB. An action can have at most 30 frames and 30 seconds of timing. A pack can have at most 120 frames and 65,536 bytes. The default animation profile is 48 pixels. Reduce the profile, color count or frame count if the pack exceeds the limit. The ESP32 reads only the bounded indexed frame data. It does not decode animation source files.
+
+The existing `install` command validates and installs both pack versions. It requires the paired owner and current source key, then uses the existing serial transaction. The previous pack remains installed if validation or storage fails. Once firmware has the version 2 reader, each new pack installs as data and needs no rebuild.
 
 ## Device controls and diagnostics
 
