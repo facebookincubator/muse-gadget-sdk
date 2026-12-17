@@ -171,7 +171,8 @@ Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
 dashboard, canvas effects, orientation test and capacitive touch test.
 `sdk/build.py` uses wasi-sdk or Zig's clang (ziglang 0.17.1, pinned with its
-wheels' hashes in `sdk/zig.txt`: `pip install --require-hashes -r components/muse_apps/sdk/zig.txt`), checking
+wheels' hashes in `sdk/zig.txt`:
+`pip install --require-hashes -r components/muse_apps/sdk/zig.txt`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
 Each app's PSRAM budget is set at start: free PSRAM minus a 1 MB reserve for
@@ -336,7 +337,8 @@ bench checks. `include/muse_apps.h` lists console lines, including
 ## Focused verification
 
 From `esp32/`, using a Python with the pinned `ziglang`
-(`pip install --require-hashes -r components/muse_apps/sdk/zig.txt`) or setting `WASI_SDK`:
+(`pip install --require-hashes -r components/muse_apps/sdk/zig.txt`) or
+setting `WASI_SDK`:
 
 ```sh
 python3 -m unittest tests.test_wasm_apps tests.test_app_api \

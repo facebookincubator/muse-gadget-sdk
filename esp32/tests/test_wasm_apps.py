@@ -609,29 +609,33 @@ class WasmAppsTest(unittest.TestCase):
         self.assertEqual(capabilities()["limits"]["module_bytes"], 256 * 1024)
 
     def test_every_ziglang_install_is_the_pinned_release(self):
-        # sdk/zig.txt pins the apps' compiler, one hash per wheel; any install the SDK tells someone (or Muse) to run
-        # names that release or the file, so the same source makes the same app.
+        # sdk/zig.txt pins the apps' compiler, one hash per wheel; every release the repository names, and every install
+        # it tells someone (or Muse) to run, is that one, so the same source makes the same app.
         pin = (APPS / "zig.txt").read_text()
         reqs = [l for l in pin.replace("\\\n", " ").splitlines() if l.strip() and not l.lstrip().startswith("#")]
         self.assertEqual(len(reqs), 1, reqs)
         m = re.match(r"ziglang==(\d+\.\d+\.\d+)((?:\s+--hash=sha256:[0-9a-f]{64})+)\s*$", reqs[0])
         self.assertIsNotNone(m, reqs[0])
+        version = m.group(1)
         hashes = re.findall(r"[0-9a-f]{64}", m.group(2))
         self.assertEqual(len(hashes), len(set(hashes)))
-        tracked = subprocess.run(["git", "-C", str(ROOT.parent), "ls-files"], capture_output=True, text=True,
-                                 check=True).stdout.split()
-        installs = []
+        tracked = subprocess.run(["git", "-C", str(ROOT.parent), "ls-files", "-z"], capture_output=True,
+                                 check=True).stdout.decode().split("\0")
+        named, installs = [], []
         for f in tracked:
             if not f.endswith((".md", ".py", ".sh", ".yml", ".yaml", ".txt")) or f.endswith("zig.txt"):
                 continue
-            text = (ROOT.parent / f).read_text(errors="replace")
-            for line in text.splitlines():
+            for line in (ROOT.parent / f).read_text(errors="replace").splitlines():
+                named += [(f, v) for v in re.findall(r"\bziglang(?:==|\s+)v?(\d+(?:\.\d+)+)(?![\w.])", line)]
                 if re.search(r"pip3?\s+install\b", line) and re.search(r"\bziglang\b|\bzig\.txt\b", line):
                     installs.append((f, line.strip()))
         self.assertTrue(installs)
+        for f, v in named:
+            self.assertEqual(v, version, f)
         for f, line in installs:
             with self.subTest(f=f, line=line):
-                self.assertTrue("ziglang==" + m.group(1) in line or "-r " in line and "zig.txt" in line, line)
+                self.assertTrue(re.search(r"\bziglang==%s(?![\w.])" % re.escape(version), line)
+                                or re.search(r"-r\s+\S*zig\.txt\b", line), line)
 
     def test_muse_guide_is_current_and_fits_one_message(self):
         check = subprocess.run([sys.executable, str(APPS / "muse_brief.py"), "--check"],
