@@ -142,6 +142,7 @@ enum : uint32_t {
 struct call_ev_t {
     muse_voice_call_ev_t type;
     uint32_t gen;
+    uint32_t press;   /* presses requested when it was queued (say-again only) */
     bool local_hangup;
     char text[EV_TEXT];
 };
@@ -292,6 +293,7 @@ static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup 
     ev.type = type;
     ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
+    ev.press = s_press_req.load();
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
     }
@@ -2113,6 +2115,11 @@ extern "C" muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t 
     call_ev_t ev;
     while (s_events && xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
+            if (ev.type == MUSE_VOICE_CALL_EV_SAY_AGAIN && ev.press != s_press_req.load()) {
+                /* The cue names a hold from before the newest press: the
+                 * caller is already saying it again, so it never shows. */
+                continue;
+            }
             if (ev.type == MUSE_VOICE_CALL_EV_ENDED) {
                 v_call = v_ptt = v_talking = false;
             }

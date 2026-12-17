@@ -124,9 +124,11 @@ typedef struct {
     bool capture;      /* muse_voice_call_audio takes audio right now */
     bool sending;      /* held audio, or the quiet tail after it, still going up */
     bool hold;         /* Muse holds the input (switching it) */
-    bool heard;        /* Muse's VAD heard speech start since the last press. With
-                        * sending false and heard false, Muse most likely heard
-                        * nothing (a VAD can lag; a later event still counts) */
+    bool heard;        /* Muse's VAD heard speech start since the last press, and
+                        * Muse hasn't dropped that input since (a drop clears it
+                        * with the say-again cue). With sending false and heard
+                        * false, Muse most likely heard nothing (a VAD can lag; a
+                        * later event still counts) */
     bool reply_open;   /* Muse is answering speech from the last hold: its audio plays */
     bool reply_audio;  /* audible reply audio has been queued since the last press */
     bool reply_done;   /* Muse finished that reply (response.done or turn_settled) */

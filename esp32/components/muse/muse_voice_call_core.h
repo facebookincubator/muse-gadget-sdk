@@ -119,7 +119,8 @@ typedef enum {
     MUSE_VC_EV_STOP,              /* conversation.item.added session_control "stop" */
     MUSE_VC_EV_ERROR,             /* text: message; code, etype. Fatal before the call is live,
                                    * or with code "session_dead"; otherwise advisory */
-    MUSE_VC_EV_INPUT_SUPPRESSED,  /* the caller's speech was side speech: no turn */
+    MUSE_VC_EV_INPUT_SUPPRESSED,  /* the caller's input makes no turn: side speech, or
+                                   * committed input a recovered provider session abandoned */
 } muse_vc_ev_kind_t;
 
 typedef struct {
@@ -491,7 +492,8 @@ typedef struct {
 } muse_vc_turn_t;
 
 typedef struct {
-    muse_vc_turn_t active[MUSE_VC_MAX_TURNS];   /* oldest first */
+    muse_vc_turn_t active[MUSE_VC_MAX_TURNS];   /* oldest first; a suppression can retire the
+                                                 * input's own turn early (retire_suppressed) */
     uint8_t n_active;
     muse_vc_turn_t settled[MUSE_VC_MAX_TURNS];  /* a ring: settled turns, ignored if seen again */
     uint8_t n_settled, settled_next;

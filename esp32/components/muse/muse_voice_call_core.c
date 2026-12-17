@@ -1521,6 +1521,15 @@ static bool turn_started(muse_vc_turns_t *t, const muse_vc_event_t *ev, char ite
     if (seen) {
         return seen > 0;
     }
+    for (int i = 0; i < t->n_settled; i++) {
+        if (!t->settled[i].submission[0] && !strcmp(t->settled[i].item, item)) {
+            /* The item was suppressed before its turn arrived: the turn is
+             * acknowledged but never opens (nothing will settle it). The
+             * entry takes the submission, so a repeat matches as settled. */
+            memcpy(t->settled[i].submission, submission, sizeof(submission));
+            return true;
+        }
+    }
     if (t->n_active == MUSE_VC_MAX_TURNS) {
         return false;
     }
@@ -1608,6 +1617,16 @@ static bool retire_suppressed(muse_vc_turns_t *t, const char *item)
             retire_at(t, i);
             return true;
         }
+    }
+    /* No turn yet (the suppression came first): remember the item, so a turn
+     * arriving for it later never opens - Muse won't settle a dropped
+     * input's turn, and an open one would show WORKING and hold off the idle
+     * end of the call for good. */
+    t->settled[t->settled_next].submission[0] = '\0';
+    memcpy(t->settled[t->settled_next].item, item, MUSE_VC_TURN_ID_MAX);
+    t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+    if (t->n_settled < MUSE_VC_MAX_TURNS) {
+        t->n_settled++;
     }
     return false;
 }
@@ -1758,7 +1777,7 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             c->speaking = false;
             c->speaking_item[0] = '\0';
         }
-        if (strcmp(item, c->reply_item) != 0 && !item_seen_before(c->turns, item)) {
+        if (strcmp(item, c->reply_item) != 0 && c->turns->n_active != was_active && !item_seen_before(c->turns, item)) {
             /* A new caller turn. A delayed reply's turn names an earlier
              * item; early media the reply adopts was created unmarked. */
             c->awaiting_reply = true;

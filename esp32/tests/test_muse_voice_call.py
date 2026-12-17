@@ -430,7 +430,8 @@ class VoiceCallSession(unittest.TestCase):
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
-             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns']
+             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
+             'suppressed_before_turn', 'ptt_stale_say_again']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -515,6 +516,12 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_dropped_input_asks_once_and_the_call_goes_on(self):
         self.run_case('ptt_input_suppressed')
+
+    def test_suppression_before_its_turn_never_shows_working(self):
+        self.run_case('suppressed_before_turn')
+
+    def test_ptt_new_press_outruns_a_queued_say_again_cue(self):
+        self.run_case('ptt_stale_say_again')
 
     def test_ptt_only_the_latest_holds_item_asks_again(self):
         self.run_case('ptt_input_suppressed_other')

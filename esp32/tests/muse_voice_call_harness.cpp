@@ -4259,6 +4259,71 @@ static void suppressed_turns(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* A suppression that outruns its turn: the late turn (and its repeat) never
+ * opens - Muse won't settle a dropped input's turn, and an open one would
+ * show WORKING and hold the call past its idle end. */
+static void suppressed_before_turn(void)
+{
+    int64_t id = ptt_live_call();
+    muse_voice_call_set_talking(true);
+    held(8000);
+    poll(10, 10000);
+    line(id, ev_speech("i1"));
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    line(id, ev_committed("i1"));
+    line(id, ev_suppressed("i1"));     /* the suppression outruns the turn */
+    line(id, ev_turn("s1", "i1"));     /* too late: the input was dropped */
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_SAY_AGAIN);
+    muse_voice_call_ptt_status_t st = ptt_status();
+    assert(st.live && !st.working);
+    line(id, ev_turn("s1", "i1"));     /* a repeat stays closed */
+    poll();
+    st = ptt_status();
+    assert(!st.working);
+    assert(no_event());
+    for (int i = 0; i < 60 * 25 && !count("end_call"); i++) {
+        poll(1, 40000);   /* the dropped input's turn can't hold the call open */
+    }
+    assert(count("end_call") == 1);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
+}
+
+/* A say-again cue still queued for the UI dies with the press that answers
+ * it: after a new press it never shows as the new hold's feedback. */
+static void ptt_stale_say_again(void)
+{
+    int64_t id = ptt_live_call();
+    muse_voice_call_set_talking(true);
+    held(8000);
+    poll(10, 10000);
+    line(id, ev_speech("i1"));
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    line(id, ev_committed("i1"));
+    line(id, ev_turn("s1", "i1"));
+    poll();
+    line(id, ev_suppressed("i1"));
+    poll();                              /* the cue sits in the UI's queue */
+    muse_voice_call_set_talking(true);   /* the caller presses again first */
+    held(3200);
+    poll();
+    char buf[96];
+    muse_voice_call_ev_t e;
+    while ((e = next_event(buf, sizeof(buf))) != MUSE_VOICE_CALL_EV_NONE) {
+        assert(e != MUSE_VOICE_CALL_EV_SAY_AGAIN);   /* answered: never shown */
+    }
+    muse_voice_call_set_talking(false);
+    poll(150, 10000);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* Only the latest hold's own item cues: an older hold's item, an item that
  * hold never spoke and an earlier item of the same hold don't, and the
  * latest hold's reply still plays. */
@@ -4403,7 +4468,8 @@ int main(int argc, char **argv)
                                     saved_hooks_link, quit_mid_append, device_barge_in_hold_then_stop,
                                     device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed,
                                     ptt_input_suppressed, ptt_input_suppressed_other,
-                                    hands_free_input_suppressed, ptt_gate_dropped, suppressed_turns };
+                                    hands_free_input_suppressed, ptt_gate_dropped, suppressed_turns,
+                                    suppressed_before_turn, ptt_stale_say_again };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
