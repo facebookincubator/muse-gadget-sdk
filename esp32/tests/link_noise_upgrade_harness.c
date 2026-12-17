@@ -239,15 +239,38 @@ static void test_everything_else_is_success_or_plain_failure(void) {
         "HTTP/1.1 404 Not Found\r\n\r\n",
         "HTTP/1.1 408 Request Timeout\r\n\r\n",
         "HTTP/1.1 429 Too Many Requests\r\n\r\n",
-        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
-        "HTTP/1.1 502 Bad Gateway\r\n\r\n",
-        "HTTP/1.1 503 Service Unavailable\r\n\r\n",
         "not http at all\r\n\r\n",
         "",
     };
     for (size_t i = 0; i < sizeof(transport) / sizeof(transport[0]); i++) {
         assert(classify(transport[i]) == NOISE_UPGRADE_FAILED);
     }
+}
+
+static void test_the_edge_failing_to_reach_the_vm_is_unreachable(void) {
+    // A 502, 503 or 504 from the edge: a suspended VM has no route there
+    // until something wakes it. Still a plain failure for the backoff, but the
+    // app wakes it. Any other 5xx is the edge's own trouble: a plain failure.
+    const char *unreachable[] = {
+        "HTTP/1.1 502 Bad Gateway\r\n\r\n",
+        "HTTP/1.1 503 Service Unavailable\r\n\r\n",
+        "HTTP/1.1 504 Gateway Timeout\r\n\r\n",
+    };
+    for (size_t i = 0; i < sizeof(unreachable) / sizeof(unreachable[0]); i++) {
+        assert(classify(unreachable[i]) == NOISE_UPGRADE_VM_UNREACHABLE);
+    }
+    const char *failed[] = {
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
+        "HTTP/1.1 501 Not Implemented\r\n\r\n",
+        "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n",
+        "HTTP/1.1 599 Whatever\r\n\r\n",
+    };
+    for (size_t i = 0; i < sizeof(failed) / sizeof(failed[0]); i++) {
+        assert(classify(failed[i]) == NOISE_UPGRADE_FAILED);
+    }
+    assert(!noise_upgrade_status_is_vm_unreachable(499));
+    assert(!noise_upgrade_status_is_vm_unreachable(600));
+    assert(!noise_upgrade_status_is_vm_unreachable(-1));
 }
 
 static void test_an_oversized_rejection_still_classifies(void) {
@@ -265,6 +288,11 @@ static void test_an_oversized_rejection_still_classifies(void) {
     memcpy(buf, "HTTP/1.1 101 Switching Protocols\r\nX-Pad: ", 40);
     assert(noise_upgrade_classify(buf, sizeof(buf), true)
            == NOISE_UPGRADE_FAILED);
+
+    // The edge's 502 carries the same Proxy-Status header.
+    memcpy(buf, "HTTP/1.1 502 Bad Gateway\r\nProxy-Status: ", 40);
+    assert(noise_upgrade_classify(buf, sizeof(buf), true)
+           == NOISE_UPGRADE_VM_UNREACHABLE);
 }
 
 int main(void) {
@@ -286,6 +314,7 @@ int main(void) {
     test_no_read_past_the_bytes_we_hold();
     test_the_edge_refusing_the_bearer_is_an_auth_rejection();
     test_everything_else_is_success_or_plain_failure();
+    test_the_edge_failing_to_reach_the_vm_is_unreachable();
     test_an_oversized_rejection_still_classifies();
 
     printf("link_noise_upgrade_harness: all tests passed\n");

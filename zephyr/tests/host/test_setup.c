@@ -207,7 +207,7 @@ static void boot(void)
 
 	mg_identity_init("MuseGadget-", "", addr);
 	(void)mg_setup_store_load();
-	mg_setup_owner_resume(); /* as main.c, right after the store's load */
+	(void)mg_setup_owner_resume(); /* as main.c, right after the store's load */
 	mg_setup_init();
 	mg_token_proof_connection_reset();
 }
@@ -996,37 +996,76 @@ static void test_reprovision(void)
 	connect();
 	handshake();
 	/* Committed, the last owner's settings' erase fails (a listing that ends
-	 * early leaves mg/cfg): no auth_ok, as for a storage failure, so the new
-	 * owner never saves anything a later sweep would take; the erase stays
-	 * owed in the commit record, and the next boot finishes it before
-	 * anything starts. */
+	 * early leaves mg/cfg): no auth_ok. The unpair that would leave nothing
+	 * of the new setup can't go either (their settings first), so the set
+	 * stays with the erase owed in its record, and the next boot finishes it
+	 * before anything starts. */
 	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
 	host_settings_list_only(0);
 	provision("access-three", "refresh-3");
 	CHECK(status_is(app_recv_enc(), "error_storage"));
 	host_settings_list_only(-1);
 	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") == 1);
+	/* What boot saves before the store's load (the crash breadcrumb) reads the
+	 * owed mark from the record itself; a read that fails counts as owed. */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(1);
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(0);
+	host_settings_list_only(0); /* a listing that ends early, before the record */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_list_only(-1);
 	host_advance(600);
 	mg_setup_disconnected();
 	boot();
 	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 && !mg_setup_store_owner_due());
+	CHECK(!mg_setup_store_owner_due_before_load());
 	CHECK(holds_k_for("access-three") && host_settings_len("mg/setup/at") == 12 &&
 	      host_settings_len("mg/setup/at1") < 0 && host_settings_count() == 4);
 	CHECK(mg_setup_store_complete() && holds_k_for("access-three"));
 	CHECK(live_proof("access-two") == 0 && live_proof("access-three") == 1);
-	/* The clearing of the owed mark itself failing: owed too, so no
-	 * auth_ok. */
+	/* The clearing of the owed mark itself failing: no auth_ok, and nothing
+	 * of the new setup kept (a failed commit leaves nothing behind): their
+	 * settings did go, so it unpairs, as Forget does. */
 	connect();
 	handshake();
 	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
 	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	int boosts_before = host_adv_boosts;
 	provision("access-three", "refresh-3");
 	CHECK(status_is(app_recv_enc(), "error_storage"));
-	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") < 0);
+	CHECK(!mg_setup_store_complete() && !holds_k_for("access-three") && host_settings_count() == 0);
+	CHECK(host_adv_boosts == boosts_before + 1 && mg_setup_advertise_link()); /* fast again for setup */
+	/* The session ended with the setup it confirmed: a retry on it sets
+	 * nothing up without a new hello and press. */
+	provision("access-three", "refresh-3");
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 0);
 	host_advance(600);
 	mg_setup_disconnected();
 	boot();
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 0);
+	/* Set up again from there, a first setup. */
+	connect();
+	handshake();
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	mg_setup_disconnected();
 	CHECK(!mg_setup_store_owner_due() && host_settings_count() == 4);
+	/* ...and when the set can't be deleted either (every delete from the
+	 * unpair's first on fails): what flash still holds stays the set, its
+	 * erase owed and writes held, never taken for an unpaired gadget. */
+	connect();
+	handshake();
+	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	host_settings_fail_deletes_from(13); /* the free slot and the old one (six each), then the unpair's */
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(mg_setup_store_complete() && mg_setup_store_owner_due() && holds_k_for("access-three"));
+	host_settings_fail_deletes_from(0);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(mg_setup_store_complete() && !mg_setup_store_owner_due() && host_settings_count() == 4);
 	/* Once the erase holds: auth_ok, and what the new owner saves from then
 	 * on stays across a reboot. */
 	connect();

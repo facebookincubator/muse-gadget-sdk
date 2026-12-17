@@ -216,7 +216,7 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_V_RES        480
 // Lines per DMA bounce buffer (two, in internal RAM). They keep the panel fed
 // while PSRAM is busy, and save a cache flush of the frame buffer per draw.
-#define LCD_BOUNCE_LINES 10
+#define LCD_BOUNCE_LINES 20
 #define EXP_ADDR         0x20
 #define EXP_ADDR_ALT     0x39  // some boards
 #define EXP_REG_OUT0     0x02
@@ -335,6 +335,11 @@ static led_voice_t s_voice = LED_VOICE_IDLE;
 static float s_level = 0;
 static int s_volume = 0;
 static int64_t s_volume_until = 0;
+// The wake word was just turned on or off (led_status_show_wake_word).
+static bool s_wake_on = false;
+static int64_t s_wake_until = 0;
+// Listening for "Hey Muse" (led_status_set_wake_listening).
+static volatile bool s_wake_listening = false;
 #endif
 
 typedef struct {
@@ -349,6 +354,17 @@ static const rgb_t COLOR_YELLOW   = {80,  50,  0};
 static const rgb_t COLOR_GREEN    = {0,   80,  0};
 static const rgb_t COLOR_RED      = {80,  0,   0};
 static const rgb_t COLOR_PURPLE   = {60,  0,   60};
+#if CONFIG_HOMEHUB_VOICE
+// Listening for "Hey Muse": a faint blue where a connected ring would be dark.
+static const rgb_t COLOR_LISTENING = {0,  0,   8};
+#endif
+// A connected ring once its green has gone.
+static inline rgb_t connected_dark(void) {
+#if CONFIG_HOMEHUB_VOICE
+    if (s_wake_listening) return COLOR_LISTENING;
+#endif
+    return COLOR_OFF;
+}
 // The bench switch on for the connected central (led_status_set_bench): a blue double flash
 // 30/100/30 ms every 4 s, the lowest priority.
 static const rgb_t COLOR_BENCH    = {0,   0,   80};
@@ -472,9 +488,10 @@ static void led_hw_set_color(rgb_t c) {
     ring_fill(c);
 }
 
-// Connected: green for a moment, then dark until something happens.
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
 static void led_hw_set_connected(void) {
-    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
     if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
 }
 
@@ -546,9 +563,10 @@ static void led_hw_set_color(rgb_t c) {
     if (xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK) ring_effect(XVF3800_LED_SOLID);
 }
 
-// Connected: green for a moment, then dark until something happens.
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
 static void led_hw_set_connected(void) {
-    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
     if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
 }
 
@@ -1426,7 +1444,7 @@ static void led_hw_set_dimmed(rgb_t c, float level) {
 static void blink(rgb_t c, int on_ms, int off_ms) {
     led_hw_set_color(c);
     vTaskDelay(pdMS_TO_TICKS(on_ms));
-    led_hw_set_color(COLOR_OFF);
+    led_hw_set_color(connected_dark());   // between blinks, the listening cue if it listens (a reconnect)
     vTaskDelay(pdMS_TO_TICKS(off_ms));
 }
 
@@ -1491,7 +1509,20 @@ static bool voice_render(void) {
     float level = s_level;
     int volume = s_volume;
     bool show_volume = esp_timer_get_time() < s_volume_until;
+    bool wake_on = s_wake_on;
+    bool show_wake = esp_timer_get_time() < s_wake_until;
     xSemaphoreGive(s_mutex);
+    if (show_wake) {
+        // Listening on: the whole ring blue. Off: one blue LED at the top (a
+        // single LED goes dark).
+        rgb_t px[RING_LEDS] = {0};
+        for (int i = 0; i < RING_LEDS; i++) {
+            if (wake_on || (i == 0 && RING_LEDS > 1)) px[i] = COLOR_BLUE;
+        }
+        ring_show(px);
+        led_wait(VOICE_FRAME_MS);
+        return true;
+    }
     if (show_volume) {
         // Over any state; the state's animation picks up where it was.
         rgb_t px[RING_LEDS];
@@ -1767,6 +1798,21 @@ void led_status_show_volume(int percent) {
     xSemaphoreGive(s_mutex);
     if (s_task) xTaskNotifyGive(s_task);
 }
+
+void led_status_show_wake_word(bool on) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_wake_on = on;
+    s_wake_until = esp_timer_get_time() + VOICE_VOLUME_MS * 1000LL;
+    xSemaphoreGive(s_mutex);
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void led_status_set_wake_listening(bool on) {
+    if (s_wake_listening == on) return;
+    s_wake_listening = on;
+    if (s_task) xTaskNotifyGive(s_task);
+}
 #endif
 
 bool led_status_display_info(int *width, int *height) {
@@ -1803,10 +1849,11 @@ bool led_status_display_round(void) {
 #endif
 }
 
-void led_status_draw_done(void) {
+bool led_status_draw_done(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_HOMEHUB_DISPLAY_COMMANDS
     muse_ui_image_done();
 #endif
+    return true;
 }
 
 #if CONFIG_HOMEHUB_DISPLAY

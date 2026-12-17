@@ -217,6 +217,24 @@ def test_a_message_sent_from_elsewhere_ends_the_answer_but_not_a_reply_under_way
     run(scenario())
 
 
+def test_a_reply_under_way_finishes_by_its_canonical_id_after_a_message_from_elsewhere():
+    # The canonical transcript form "assistant-msg-r1" names the reply already taken as "r1".
+    async def scenario():
+        session = ChatSession()
+        session.answer([
+            NOTE,
+            event("delta.message_start", "r1"),
+            event("delta.text_append", "r1", parent="r1", text="Fo"),
+            {"type": "event", "event": "message.user",
+             "payload": {"session_id": "main", "message_id": "app-1", "role": "user"}},
+            event("delta.message_done", id="assistant-msg-r1", display_text="Four."),
+        ])
+        result = await send_and_wait(session, send_of(session), None, 5)
+        assert result["reply"] == "Four."
+
+    run(scenario())
+
+
 def test_a_blank_reply_waits_for_text_that_comes_after_the_task_ends():
     async def scenario():
         session = ChatSession()

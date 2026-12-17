@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Client for the Muse device API: leased VM lookup."""
+"""Client for the Muse device API: leased VM lookup and wake."""
 
 from __future__ import annotations
 
@@ -23,10 +23,14 @@ import logging
 import platform
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from musegadget import __version__, server_hosts, tls
 
@@ -35,7 +39,11 @@ log = logging.getLogger(__name__)
 API_BASE = "https://api.muse.ai"
 FETCH_PATH = "/fetch_vms"
 REFRESH_PATH = "/device_token/refresh"
+WAKE_PATH = "/vm/wake"
 FETCH_TIMEOUT_S = 15   # the VM lookup's socket timeout (callers may bound the whole lookup by it)
+WAKE_TIMEOUT_S = 10
+RETRY_AFTER_MAX_S = 86400        # the longest Retry-After taken (retry_after_s())
+CLOCK_SET_AFTER_S = 1704067200   # 2024-01-01: a clock earlier than this isn't set
 MAX_REDIRECTS = 5      # followed within the origin, as on the ESP32
 _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 
@@ -239,6 +247,79 @@ def fetch_vms_with_status(
             })
     log.info("VM fetch: %d VMs", len(vms))
     return vms, status
+
+
+def _http_date_s(value: str) -> float:
+    """An HTTP-date as a Unix time. One without a zone (the obsolete asctime form) is GMT, as RFC 9110 has it."""
+    at = parsedate_to_datetime(value)
+    return (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at).timestamp()
+
+
+def retry_after_s(value: str | None, date: str | None = None, now: float | None = None) -> float | None:
+    """A Retry-After header in either form, as seconds from now (capped at a day).
+
+    Delta-seconds, or an HTTP-date counted from the response's own ``date``
+    header when it has one, else from ``now`` (this clock). ``None`` for no
+    header or anything else; 0 for a time already passed.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    if value.isascii() and value.isdigit():
+        digits = value.lstrip("0") or "0"   # never more than a few digits through int(): a huge one could raise
+        return float(RETRY_AFTER_MAX_S if len(digits) > 6 else min(int(digits), RETRY_AFTER_MAX_S))
+    try:
+        at = _http_date_s(value)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    base = None
+    if date:
+        try:
+            base = _http_date_s(date)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            base = None
+    if base is None:
+        base = time.time() if now is None else now
+        if base < CLOCK_SET_AFTER_S:
+            return None   # this clock isn't set (a board without a clock, before its first sync): nothing to count from
+    return float(min(max(at - base, 0.0), RETRY_AFTER_MAX_S))
+
+
+class WakeAnswer(NamedTuple):
+    """What ``wake_vm`` heard: the HTTP status (``None``: no response) and, on a 429 or a 503, its Retry-After
+    in seconds (``retry_after_s``; ``None`` without one)."""
+    status: int | None
+    retry_after: float | None = None
+
+
+def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> WakeAnswer:
+    """Ask the Muse API to start a suspended VM, as the Muse app does before it connects.
+
+    Returns the HTTP status (``None`` when no response arrived; 200 also
+    answers for a VM that is already up) and, on a 429 or a 503, its Retry-After. Never
+    raises. No answer says anything about the device token: only
+    ``fetch_vms`` decides whether it still works.
+    """
+    req = urllib.request.Request(
+        root + WAKE_PATH,
+        data=json.dumps({"vm_id": vm_id}).encode(),
+        method="POST",
+    )
+    req.add_header("Authorization", f"Bearer {access_token}")
+    req.add_header("X-API-Version", "1.0.0")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", user_agent())
+    try:
+        with _open(req, WAKE_TIMEOUT_S) as resp:
+            return WakeAnswer(resp.getcode())
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (429, 503):
+            return WakeAnswer(exc.code)
+        headers = exc.headers if exc.headers is not None else {}
+        return WakeAnswer(exc.code, retry_after_s(headers.get("Retry-After"), headers.get("Date")))
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        log.warning("VM wake failed: %s", exc)
+        return WakeAnswer(None)
 
 
 def _post_refresh(

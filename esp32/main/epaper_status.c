@@ -24,9 +24,14 @@
 // the refresh, so photos keep their tones and the inks themselves stay exact.
 
 #include "led_status.h"
+#include "daily_wake.h"
 #include "muse_bootguard.h"
 #include "epd_panel.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE
+#include "config_store.h"
+#include "daily_wake_core.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -291,6 +296,16 @@ static int s_fast_refreshes = FULL_REFRESH_EVERY;
 
 static SemaphoreHandle_t s_lock;
 static bool s_image_mode;
+// The picture kept from before a daily-wake sleep or restart, until an image
+// is drawn: it gives way to the setup screen if the boot ends up unpaired.
+#if CONFIG_HOMEHUB_DAILY_WAKE
+static bool s_kept_panel;
+// What the last image refresh did, for led_status_take_shown(): 1 showed it,
+// -1 failed, 0 none since it last looked.
+static int s_shown_for_wake;
+// Whether the status screen interrupted the image under way (dw_draw_t).
+static dw_draw_t s_draw;
+#endif
 static bool s_image_dirty;
 static bool s_status_drawn;
 static const char *s_drawn_label;
@@ -493,7 +508,23 @@ bool led_status_init(void) {
         return false;
     }
     s_ready = true;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    if (daily_wake_keep_panel()) {
+        // Back from the daily sleep: the panel still shows the last image (or
+        // status), and redrawing it would cost a 30 s refresh and the picture.
+        // A command's image or display.show_animation takes over as usual.
+        // The RAM canvas starts white, as a first image's would: a partial
+        // first draw leaves white around it, never uninitialized memory.
+        s_image_mode = true;
+        s_kept_panel = true;
+        memset(s_canvas, 255, s_canvas_bytes);
+        ESP_LOGI(TAG, "keeping the panel's picture from before the sleep");
+    } else {
+        xTaskNotifyGive(s_task);
+    }
+#else
     xTaskNotifyGive(s_task);
+#endif
     ESP_LOGI(TAG, "LED status ready: %s %dx%d e-paper, %s",
              s_panel->name, EPD_W, EPD_H, s_panel->depth);
     return true;
@@ -508,6 +539,25 @@ void led_status_set_state(led_state_t state) {
     bool changed = s_state != state;
     s_state = state;
     xSemaphoreGive(s_mutex);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    // The boot's checks cleared setup after the panel was kept (a revoked or
+    // unreadable pairing): the setup screen replaces the old picture.
+    // A companion's BLE connection to a board that is still set up isn't
+    // setup; a pairing confirmation always is (a re-setup asks it of a board
+    // still set up, and the prompt has to show).
+    bool setup = state == LED_STATE_SETUP_IDLE || state == LED_STATE_BLE_ADVERTISING
+                 || (state == LED_STATE_BLE_CONNECTED && !config_setup_complete())
+                 || state == LED_STATE_PAIRING_CONFIRM_REQUIRED || state == LED_STATE_UNPAIRED;
+    if (setup) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_kept_panel) {
+            s_kept_panel = false;
+            s_image_mode = false;
+            changed = true;
+        }
+        xSemaphoreGive(s_lock);
+    }
+#endif
     if (changed) xTaskNotifyGive(s_task);
 }
 
@@ -556,6 +606,9 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
         s_status_drawn = false;
         memset(s_canvas, 255, s_canvas_bytes);
     }
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_rows(&s_draw);
+#endif
     for (int r = 0; r < h; r++) {
         uint8_t *line = s_canvas + ((size_t)(y + r) * EPD_W + x) * pixel_bytes;
         if (EPD_COLOR) {
@@ -576,7 +629,9 @@ static bool draw_done(int gray_levels) {
     if (!s_ready) return false;
     if ((gray_levels == 4 && !s_panel->update_gray4_planes) ||
         (gray_levels == 16 && !s_panel->update_gray16)) return false;
-    esp_err_t err = ESP_ERR_INVALID_STATE;
+    // Nothing staged (an empty image, or one a page's own refresh showed) is
+    // nothing that failed; a grayscale image always stages its frame.
+    esp_err_t err = gray_levels == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_panel_lock, portMAX_DELAY);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool show = s_image_mode && s_image_dirty;
@@ -610,11 +665,20 @@ static bool draw_done(int gray_levels) {
         }
     }
     xSemaphoreGive(s_panel_lock);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (show && err == ESP_OK) s_kept_panel = false;
+    // Not counted if the status screen took the panel during its rows or
+    // its refresh (it redraws over it once the panel's lock is free).
+    int shown = dw_draw_finish(&s_draw, show, err == ESP_OK);
+    if (show) s_shown_for_wake = shown;
+    xSemaphoreGive(s_lock);
+#endif
     return err == ESP_OK;
 }
 
-void led_status_draw_done(void) {
-    draw_done(0);
+bool led_status_draw_done(void) {
+    return draw_done(0);
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
@@ -624,11 +688,40 @@ void led_status_draw_gray_begin(void) {
     s_status_drawn = false;
     s_image_dirty = false;
     memset(s_canvas, 255, s_canvas_bytes);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_rows(&s_draw);
+#endif
     xSemaphoreGive(s_lock);
 }
 
 bool led_status_draw_gray_done(int levels) {
     return (levels == 4 || levels == 16) && draw_done(levels);
+}
+#endif
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: what the last image refresh did since the last call.
+// image_fetch.c asks after each download.
+int led_status_take_shown(bool counts) {
+    if (!s_lock) return 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int shown = s_shown_for_wake;
+    s_shown_for_wake = 0;
+    // Marked under the panel's lock: a status screen over it comes before
+    // (clearing the result) or after (its image_gone undoes this), never
+    // between the take and the mark.
+    if (shown > 0 && counts) daily_wake_drawn();
+    xSemaphoreGive(s_lock);
+    return shown;
+}
+
+// daily_wake.h: the daily wake holds the panel's lock into its deep sleep.
+bool led_status_claim_panel(void) {
+    return !s_ready || xSemaphoreTake(s_panel_lock, 0) == pdTRUE;
+}
+
+void led_status_release_panel(void) {
+    if (s_ready) xSemaphoreGive(s_panel_lock);
 }
 #endif
 
@@ -638,6 +731,13 @@ void led_status_show_animation(void) {
     bool was_image = s_image_mode;
     s_image_mode = false;
     s_image_dirty = false;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_replaced(&s_draw);
+    s_shown_for_wake = 0;   // a refresh already done, not yet taken, no longer shows either
+#endif
     xSemaphoreGive(s_lock);
-    if (was_image) xTaskNotifyGive(s_task);
+    if (was_image) {
+        daily_wake_image_gone();
+        xTaskNotifyGive(s_task);
+    }
 }

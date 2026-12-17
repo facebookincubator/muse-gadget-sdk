@@ -46,7 +46,9 @@
  *
  * A realtime voice call (CONFIG_MUSE_REALTIME_VOICE, muse_voice_call.cpp)
  * runs on the same connection and task, on streams of its own (K_CALL,
- * K_END_CALL); this file only hands it their frames and polls it.
+ * K_END_CALL); this file only hands it their frames and polls it. Before a
+ * call starts, the device registers on this connection (K_CONTROL,
+ * muse_call_register.h), so that Muse takes it as the calling device.
  */
 
 #include <atomic>
@@ -86,6 +88,7 @@ extern "C" {
 #include "muse_options.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_REALTIME_VOICE
+#include "muse_call_register.h"
 #include "muse_voice_call_priv.h"
 #endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
@@ -185,6 +188,9 @@ enum cmd_type_t : uint8_t {
 #if CONFIG_MUSE_PHOTO_NOTES
     CMD_PHOTO,
 #endif
+#if CONFIG_MUSE_DICTATION_FIELD
+    CMD_DICTATE,
+#endif
 };
 
 struct cmd_t {
@@ -208,6 +214,8 @@ struct ev_t {
 static QueueHandle_t s_cmds, s_events;
 static StreamBufferHandle_t s_in, s_out;
 static std::atomic<uint32_t> s_gen{0};
+/* The guard of the note muse_hatch_turn_begin() started (muse_hatch_turn_guard), NULL for none. */
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 static std::atomic<bool> s_resting{false};
 
 /* ---- Connection ---- */
@@ -251,7 +259,7 @@ static int64_t s_auto_backoff_us = AUTO_RETRY_MIN_US;
 
 /* ---- Streams on the connection ---- */
 
-enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE };
+enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE, K_CONTROL };
 
 struct stream_t {
     int64_t id;
@@ -281,6 +289,11 @@ struct msg_t {
     bool inside_marker, closing_bracket;
     char tail[128];          /* its last characters, for the caption */
     bool done;
+    bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
+    bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
+    bool foreign;            /* taken for ours, it named another's request later: not this note's reply */
+    /* Bound before the ack: the request a piece of it named, else the user row it followed (judged at the ack). */
+    char named[80], after[80];
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -300,11 +313,20 @@ struct turn_t {
     uint32_t review;         /* this turn's identity for reply review (typed turns all have gen 0) */
 #endif
     bool text;               /* typed at the console: the reply goes there, unspoken */
+#if CONFIG_MUSE_DICTATION_FIELD
+    bool dictate;            /* dictation into a field: the transcript is the result, no chat */
+    bool dict_error;         /* its stream reported an error */
+    bool dict_full;          /* its transcript is full: nothing more is added */
+    char dict_committed[1024];   /* its finals so far: the transcript without the partial */
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
     int64_t pace_us;
 #endif
     bool end_requested, end_sent, chat_posted, acked;
+    /* The newest user row seen this turn, compared with ours once the ack names them: a reply naming no request
+     * after another message's row may be its answer. */
+    char user_row[80];
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
     uint64_t sent24;         /* 24 kHz frames sent to dictation */
@@ -325,12 +347,18 @@ struct turn_t {
     char partial[512];
     char user_ids[2][80];
     muse_chat_rejected_t rejected;
+    muse_chat_rejected_t declined;   /* replies naming no request taken for another message's: so are their pieces */
+    /* Reply events after a user row before the ack, held until it says whose that row is (take_ack). */
+    struct cJSON *held[16];
+    char held_after[16][80];   /* the user row each followed */
+    int nheld;
     msg_t msgs[MAX_MSGS];
     int nmsgs;
     bool agent_busy;
     /* TTS */
     int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
     bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
+    bool taken_back;         /* the reply shown was emptied with nothing in its place: the caption shows nothing */
     uint8_t *mp3;            /* MP3_BUF */
     size_t mp3_len;
     bool mp3_ended;
@@ -361,6 +389,8 @@ struct pending_t {
     char ids[2][80];             /* the request, as the ack named it */
     char played[MAX_MSGS][80];   /* its messages already played */
     int nplayed;
+    char emptied[MAX_MSGS][80];  /* its messages emptied on purpose: not played, but replies to them are its own */
+    int nemptied;
     struct cJSON *replies;       /* its rows, held for the voice task (an array, at most MAX_MSGS) */
 };
 
@@ -371,6 +401,82 @@ EXT_RAM_BSS_ATTR static pending_t s_pending;
 static muse_options_t *s_option_send, *s_option_save;
 static bool s_option_sending;
 static int64_t s_option_state_us;
+#if CONFIG_MUSE_DICTATION_FIELD
+static size_t whole_chars(const char *s, size_t n);
+
+/* Dictation's transcript (muse_dictation_text): written by the session task, read from any thread, under a lock. It
+ * belongs to one dictation (its turn's gen), and only that one's lines change it: muse_dictate_begin() hands it to the
+ * new dictation and muse_hatch_chat_forget() to none, at once, so a line already on its way from the last dictation (or
+ * account) is dropped. Never logged. */
+#include <mutex>
+static std::mutex s_dict_lock;
+static uint32_t s_dict_owner;   /* the dictation's gen; 0: none */
+static uint32_t s_dict_n;       /* transcripts published (the number readers see) */
+static char s_dict_text[1024];
+static bool s_dict_final;
+
+static void dict_publish(uint32_t gen, const char *text, bool final)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
+    strlcpy(s_dict_text, text ? text : "", sizeof(s_dict_text));
+    s_dict_final = final;
+    s_dict_n++;
+}
+
+/* The last transcript published becomes the final one. */
+static void dict_settle(uint32_t gen)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
+    s_dict_final = true;
+    s_dict_n++;
+}
+
+/* The turn number when settings last changed (muse_hatch_chat_forget): a dictation asked for at or before it is
+ * the last account's, and never starts. */
+static std::atomic<uint32_t> s_forget_gen{0};
+
+static bool dictation_current(uint32_t gen)
+{
+    return gen == s_gen.load() && gen > s_forget_gen.load();
+}
+
+/* Stops every dictation changing the transcript, which stays as it is (a cancel). Any thread. */
+static void dict_release(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_dict_owner = 0;
+}
+
+/* muse_dictate_begin()'s number, and the transcript handed to it, in one step with a settings change's (dict_forget):
+ * a dictation either comes after the change and owns its transcript, or before it and never starts. */
+static uint32_t dict_begin(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    uint32_t gen = ++s_gen;
+    s_dict_owner = gen;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+    return gen;
+}
+
+static void dict_forget(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_forget_gen = s_gen.load();   /* a dictation asked for before this never opens on the next account */
+    s_dict_owner = 0;              /* nor is the last account's transcript readable, or changed */
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+}
+#endif
+
 static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_hatch_incoming() */
 static std::atomic<bool> s_incoming_used{false};   /* a voice task plays them (the Voice PE's doesn't) */
 
@@ -392,6 +498,7 @@ static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
 static int64_t s_last_seq;
 static int64_t s_last_row_seq;   /* message rows are numbered in the chat's own order, apart from live events */
+static int64_t s_last_user_seq;  /* ...and user rows on their own: a newer user row can come before Muse's */
 
 static int64_t now_us(void)
 {
@@ -878,7 +985,8 @@ static noise_device_key_auth_result_t device_handshake(conn_t *c, noise_device_k
     return result;
 }
 
-static bool flush_outbound(conn_t *c)
+/* wrote (may be NULL): set once a whole frame of it has gone on the socket (a frame cut short delivers nothing). */
+static bool flush_outbound(conn_t *c, bool *wrote = nullptr)
 {
     while (c->session->HasOutboundWebSocketPayload()) {
         auto r = c->session->WriteNextOutboundWebSocketPayload(
@@ -890,6 +998,9 @@ static bool flush_outbound(conn_t *c)
         if (!ws_send_binary(c->tls, c->ws, r.size())) {
             ESP_LOGE(TAG, "send failed (%u bytes)", (unsigned)r.size());
             return false;
+        }
+        if (wrote) {
+            *wrote = true;
         }
     }
     c->last_use_us = now_us();
@@ -1017,6 +1128,13 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
 
 /* ---- Connect / disconnect ---- */
 
+#if CONFIG_MUSE_REALTIME_VOICE
+static void cr_connection_gone(void);
+static bool cr_stream_end(stream_t *s, bool ok);
+static void cr_data(ConstByteSpan data);
+static bool cr_send_failed(void);
+#endif
+
 static void disconnect(const char *why)
 {
     muse_options_disconnected();
@@ -1046,6 +1164,7 @@ static void disconnect(const char *why)
     s_connected = false;
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
 #if CONFIG_MUSE_REALTIME_VOICE
+    cr_connection_gone();
     muse_voice_call_disconnected();
 #endif
 }
@@ -1123,7 +1242,7 @@ static bool resolve_vm(char *err, size_t err_cap)
 
 static bool open_subscription(void)
 {
-    s_last_seq = s_last_row_seq = 0;
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
     return s_conn.sub_id != 0;
@@ -1368,6 +1487,10 @@ static void turn_finish(void)
         s_option_sending = false;
     }
     turn_reset_streams();
+    for (int i = 0; i < s_turn.nheld; i++) {   /* a turn ended before its ack: what waited for it goes */
+        cJSON_Delete(s_turn.held[i]);
+    }
+    s_turn.nheld = 0;
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
@@ -1435,6 +1558,9 @@ static bool turn_start(uint32_t gen, bool text
     }
     uint8_t *chunk = s_turn.chunk, *mp3 = s_turn.mp3, *note = s_turn.note;
     char *texts = s_turn.texts;
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON_Delete(s_turn.held[i]);
+    }
     s_turn = turn_t{};
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
@@ -1523,18 +1649,22 @@ static bool pump_mic(void)
 {
     static int16_t in[MIC_RATE / 50];
     static int16_t up[MIC_RATE / 50 * DICT_RATE / MIC_RATE + 4];
-    bool did = false;
     for (;;) {
         /* Never run more than a second ahead of real time: the ASR upstream drops floods. */
         double elapsed = (now_us() - s_turn.start_us) / 1e6;
         if ((s_turn.sent24 + DICT_CHUNK_BYTES / 2) / (double)DICT_RATE > 1.0 + 1.5 * elapsed) {
-            return did;
+            return true;   /* ahead of real time: the rest waits for the next poll (nothing failed) */
+        }
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this turn's */
         }
         size_t got = xStreamBufferReceive(s_in, in, sizeof(in), 0) / sizeof(int16_t);
         if (!got) {
             break;
         }
-        did = true;
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        }
         size_t n = resample(&s_turn.up, in, got, up);
         const uint8_t *p = reinterpret_cast<const uint8_t *>(up);
         size_t bytes = n * sizeof(int16_t);
@@ -1661,10 +1791,31 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 }
 #endif
 
+/* Whether the note may send its next part: false once it's cancelled (the generation moves: a press, a mute, the next
+ * turn) or its guard says no (muse_hatch_turn_guard: a hands-free note's listening turned off). It stops there, and
+ * its request is reset (by that cancel's command, or here for the guard), so Muse never gets the note, even with
+ * parts still queued behind a slow upload. */
+static bool note_goes_on(void)
+{
+    if (s_gen.load() != s_turn.gen) {
+        return false;   /* cancelled, or the next turn asked for: the mic's audio is no longer this note's, and that
+                         * turn's own command ends this one */
+    }
+    bool (*wanted)(void) = s_turn_guard.load();
+    if (wanted && !wanted()) {
+        turn_fail("LISTENING TURNED OFF");   /* the voice task hears why its note ended */
+        return false;
+    }
+    return true;
+}
+
 /* Moves the mic into the note request; on release, sends the rest and waits for the reply. */
 static bool record_note(void)
 {
     for (;;) {
+        if (!note_goes_on()) {
+            return true;
+        }
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1672,6 +1823,11 @@ static bool record_note(void)
         if (!got) {
             break;
         }
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        }
+#endif
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
         if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
@@ -1679,6 +1835,9 @@ static bool record_note(void)
         }
     }
     if (!s_turn.end_requested && s_turn.pcm_bytes < NOTE_MAX_BYTES) {
+        return true;
+    }
+    if (!note_goes_on()) {
         return true;
     }
     mark(M_RELEASE);
@@ -1830,6 +1989,44 @@ static void text_begin(const char *text)
 }
 #endif
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* A dictation's transcript lines (dictate_begin): each cumulative transcript is published, finals are kept as
+ * segments, and the turn ends with the stream (on_dictation_end); nothing goes to the chat. The transcript keeps its
+ * first 1023 bytes, in whole characters: once a final fills it, nothing more is added. */
+static void on_dictate_line(cJSON *line, const char *type, const char *text)
+{
+    char heard[sizeof(s_turn.dict_committed)];
+    if (!strcmp(type, "partial") && text) {
+        if (s_turn.dict_full) {
+            return;
+        }
+        if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed, s_turn.dict_committed[0] ? " " : "",
+                     text) >= (int)sizeof(heard)) {
+            heard[whole_chars(heard, strlen(heard))] = '\0';
+        }
+        dict_publish(s_turn.gen, heard, false);
+        emit(MUSE_HATCH_EV_HEARD, heard);
+    } else if (!strcmp(type, "final")) {
+        if (s_turn.dict_full) {
+            return;
+        }
+        if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed,
+                     s_turn.dict_committed[0] && text && text[0] ? " " : "", text ? text : "") >= (int)sizeof(heard)) {
+            heard[whole_chars(heard, strlen(heard))] = '\0';
+            s_turn.dict_full = true;
+        }
+        /* kept: a segment's final can come after the half-close, and more may follow until the stream ends */
+        strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
+        dict_publish(s_turn.gen, heard, false);
+        emit(MUSE_HATCH_EV_HEARD, heard);
+    } else if (!strcmp(type, "error")) {
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(line, "code"));
+        ESP_LOGW(TAG, "dictation: error %s", code ? code : "(no code)");   /* the code only: its message may quote speech */
+        s_turn.dict_error = true;   /* the dictation fails when its stream ends */
+    }
+}
+#endif
+
 static void on_dictation_line(cJSON *line)
 {
     const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(line, "type"));
@@ -1837,6 +2034,12 @@ static void on_dictation_line(cJSON *line)
     if (!type) {
         return;
     }
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (s_turn.dictate) {
+        on_dictate_line(line, type, text);
+        return;
+    }
+#endif
     char heard[1024];
     if (!strcmp(type, "partial") && text) {
         strlcpy(s_turn.partial, text, sizeof(s_turn.partial));
@@ -1862,6 +2065,13 @@ static void on_dictation_line(cJSON *line)
 
 static void on_dictation_end(bool ok)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    bool timed_out = false;
+    if (s_turn.dictate && find_stream(s_turn.dict_id)) {
+        send_reset(s_turn.dict_id);   /* timed out: the stream's late lines must not reach the next turn */
+        timed_out = true;
+    }
+#endif
     s_turn.dict_id = 0;
     if (s_turn.chat_posted || s_turn.phase == P_IDLE) {
         return;
@@ -1870,6 +2080,21 @@ static void on_dictation_end(bool ok)
         turn_fail(ok ? "MUSE STOPPED LISTENING" : "MUSE COULDN'T LISTEN");
         return;
     }
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (s_turn.dictate) {
+        if (!ok || s_turn.dict_error || timed_out) {
+            turn_fail("MUSE COULDN'T LISTEN");   /* the transcript so far stays readable, not final */
+            return;
+        }
+        /* the last transcript is the final one */
+        s_turn.chat_posted = true;
+        dict_settle(s_turn.gen);
+        ESP_LOGI(TAG, "dictation: done");
+        emit(MUSE_HATCH_EV_DONE, nullptr);
+        turn_finish();
+        return;
+    }
+#endif
     char heard[1024];
     snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] ? " " : "", s_turn.partial);
     post_chat(heard);
@@ -1877,7 +2102,19 @@ static void on_dictation_end(bool ok)
 
 /* ---- Turn: reply ---- */
 
+/* Message id, if it is this turn's: another's slot, kept only for its index, never matches (as a parent either). */
 static int find_msg(const char *id)
+{
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (!strcmp(s_turn.msgs[i].id, id)) {
+            return s_turn.msgs[i].foreign ? -1 : i;
+        }
+    }
+    return -1;
+}
+
+/* Message id's slot, another's kept for its index (foreign) too. */
+static int find_slot(const char *id)
 {
     for (int i = 0; i < s_turn.nmsgs; i++) {
         if (!strcmp(s_turn.msgs[i].id, id)) {
@@ -1892,45 +2129,145 @@ static bool is_user_id(const char *id)
     return id && id[0] && (!strcmp(id, s_turn.user_ids[0]) || !strcmp(id, s_turn.user_ids[1]));
 }
 
-static bool pending_played(const char *id)
+static bool id_listed(const char (*ids)[80], int n, const char *id)
 {
-    for (int i = 0; i < s_pending.nplayed; i++) {
-        if (!strcmp(id, s_pending.played[i])) {
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(id, ids[i])) {
             return true;
         }
     }
     return false;
 }
 
+/* Adds id to a list of the latest MAX_MSGS. */
+static void id_remember(char (*ids)[80], int *n, const char *id)
+{
+    if (id_listed(ids, *n, id)) {
+        return;
+    }
+    if (*n == MAX_MSGS) {
+        memmove(ids[0], ids[1], sizeof(ids[0]) * (MAX_MSGS - 1));
+        (*n)--;
+    }
+    strlcpy(ids[(*n)++], id, sizeof(ids[0]));
+}
+
+static bool pending_played(const char *id)
+{
+    return id_listed(s_pending.played, s_pending.nplayed, id);
+}
+
+/* The request's message id counts as played (the latest MAX_MSGS): never announced, and still its own. */
+static void pending_remember_played(const char *id)
+{
+    id_remember(s_pending.played, &s_pending.nplayed, id);
+}
+
+static bool pending_emptied(const char *id)
+{
+    return id_listed(s_pending.emptied, s_pending.nemptied, id);
+}
+
+/* Messages emptied on purpose and not given text again by a row since (the latest MAX_MSGS), whatever turn they were
+ * in: a late live event of one never brings its text back to a picker. */
+static char s_withdrawn[MAX_MSGS][80];
+static int s_nwithdrawn;
+
+static void withdrawn_forget(const char *id)
+{
+    for (int i = 0; i < s_nwithdrawn; i++) {
+        if (!strcmp(id, s_withdrawn[i])) {
+            memmove(s_withdrawn[i], s_withdrawn[i + 1], sizeof(s_withdrawn[0]) * (size_t)(s_nwithdrawn - i - 1));
+            s_nwithdrawn--;
+            return;
+        }
+    }
+}
+
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
-    return parent ? parent : cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    if (!parent) parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    const char *key = muse_chat_message_key(parent);   /* one message whichever form names it */
+    return key ? key : parent;
+}
+
+/* Once the ack names our message, replies to anything else are someone else's
+ * (a late turn's request includes the messages its earlier turns played). */
+static bool foreign_parent(const char *parent)
+{
+    return parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
+           !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)));
+}
+
+/* The user row `id` is another message's. Known once the ack names ours. */
+static bool foreign_row(const char *id)
+{
+    return id[0] && s_turn.acked && s_turn.user_ids[0][0] && !is_user_id(id);
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
+static void empty_done_message(int i);
+
+
 static int bind_msg(const char *id, cJSON *payload)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
     }
+    const char *parent = parent_id(payload);
     int i = find_msg(id);
+    if (i < 0 && parent && !strcmp(parent, id)) {
+        /* A piece naming its own message as its parent continues one already bound; otherwise it's skipped (not
+         * rejected), and the message's later events decide whose it is. */
+        return -1;
+    }
+    if (parent && !strcmp(parent, id)) {
+        parent = nullptr;   /* continuing one bound: it names no request */
+    }
+    if (i >= 0 && parent && parent[0] && !s_turn.acked && !s_turn.msgs[i].named[0]) {
+        strlcpy(s_turn.msgs[i].named, parent, sizeof(s_turn.msgs[i].named));
+    }
+    if (i >= 0 && foreign_parent(parent)) {
+        /* Taken for ours while it named no request, it names another's now: what it showed goes, and no more of
+         * it binds. */
+        msg_t &m = s_turn.msgs[i];
+        ESP_LOGI(TAG, "message %s names another request: not this note's reply", m.id);
+        empty_done_message(i);   /* its slot stays (a typed reader keeps its index), counted for nothing */
+        m.done = m.foreign = true;
+        muse_chat_reject(&s_turn.rejected, id);
+        return -1;
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
+    }
+    int f = find_slot(id);
+    if (f >= 0) {
+        /* Another's by the ack, its slot kept: a later event naming our message makes it ours after all (declined, not
+         * rejected), and nothing else binds to it. */
+        if (!parent || !parent[0] || foreign_parent(parent)) {
+            return -1;
+        }
+        s_turn.msgs[f].foreign = false;
+        return f;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    const char *parent = parent_id(payload);
-    /* Once the ack names our message, replies to anything else are someone else's
-     * (a late turn's request includes the messages its earlier turns played). */
-    if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
-        !(s_turn.incoming && pending_played(parent))) {
+    if (foreign_parent(parent)) {
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
-    if ((!parent || !parent[0]) && s_turn.rejected.overflow) {
+    bool parentless = !parent || !parent[0];
+    if (parentless && s_turn.rejected.overflow) {
         return -1;
+    }
+    if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
+        return -1;
+    }
+    if (parentless && foreign_row(s_turn.user_row)) {
+        muse_chat_reject(&s_turn.declined, id);
+        return -1;   /* not rejected: a later event naming our message still makes it ours */
     }
     if (s_turn.nmsgs == MAX_MSGS) {
         return -1;
@@ -1938,7 +2275,70 @@ static int bind_msg(const char *id, cJSON *payload)
     msg_t &m = s_turn.msgs[s_turn.nmsgs];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
+    if (!s_turn.acked) {   /* judged when the ack comes (take_ack) */
+        if (parentless) {
+            strlcpy(m.after, s_turn.user_row, sizeof(m.after));
+        } else {
+            strlcpy(m.named, parent, sizeof(m.named));
+        }
+    }
     return s_turn.nmsgs++;
+}
+
+/* Bound before the ack: by what the ack says, another message's reply. */
+static bool foreign_msg(const msg_t &m)
+{
+    if (m.named[0]) {
+        return !is_user_id(m.named) && find_msg(m.named) < 0;
+    }
+    return foreign_row(m.after);
+}
+
+static void on_message(const char *event, cJSON *payload, cJSON *line);
+static const char *msg_id(cJSON *payload, cJSON *event);
+
+/* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
+ * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
+static void take_ack(cJSON *obj)
+{
+    const char *keys[] = { "message_id", "reply_to_message_id" };
+    for (int k = 0; k < 2; k++) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
+        if (id) {
+            strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
+        }
+    }
+    s_turn.acked = true;
+    for (int i = 0; i < s_turn.nmsgs; i++) {   /* in order: a reply to one that is another's is another's too */
+        msg_t &m = s_turn.msgs[i];
+        if (m.foreign || !foreign_msg(m) || m.len || m.tts != TTS_NONE) {
+            continue;   /* (a finished row of another's with nothing in it goes too) */
+        }
+        muse_chat_reject(&s_turn.declined, m.id);   /* declined, so a row naming ours still binds */
+        m.foreign = true;   /* its slot stays: a typed turn's console reader keeps every index it was given */
+    }
+    int n = s_turn.nheld;
+    s_turn.nheld = 0;
+    char newest[sizeof(s_turn.user_row)];
+    strlcpy(newest, s_turn.user_row, sizeof(newest));
+    for (int i = 0; i < n; i++) {   /* in order, each judged by the user row it followed */
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        payload = payload ? payload : line;
+        const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+        const char *id = msg_id(payload, line);
+        int m = id ? find_msg(id) : -1;
+        /* A finished row that came meanwhile has the whole of it, unless it had no text (emptied on purpose aside);
+         * the pieces of one declined (another's, or one that didn't fit) go, while its row naming ours still binds. */
+        bool whole = m >= 0 && s_turn.msgs[m].done && (s_turn.msgs[m].len || s_turn.msgs[m].emptied);
+        bool piece = strcmp(event, "message.assistant") != 0;   /* a row is an upsert: it always replays */
+        if (!(piece && whole) && !(piece && id && muse_chat_is_rejected(&s_turn.declined, id))) {
+            strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
+            on_message(event, payload, line);
+        }
+        cJSON_Delete(line);
+    }
+    strlcpy(s_turn.user_row, newest, sizeof(s_turn.user_row));
 }
 
 /* The first n bytes of s without a UTF-8 character cut short at their end. */
@@ -2085,15 +2485,103 @@ static void show_ui_reply_page(void)
 }
 #endif
 
-static void message_done(int i, const char *final_text)
+/* Message i's public view was emptied on purpose: nothing of what streamed is
+ * kept to be shown, spoken or stored, and a caption showing it goes. */
+static void forget_reply_text(int i)
 {
     msg_t &m = s_turn.msgs[i];
-    if (m.done) {
+    m.len = 0;
+    m.tail[0] = '\0';
+    m.marker_prefix = 0;
+    m.inside_marker = m.closing_bracket = false;
+    if (s_turn.texts) {
+        s_turn.texts[i * TEXT_MAX] = '\0';
+    }
+    if (!s_reply_shown[0]) {
         return;
+    }
+    s_reply_shown[0] = '\0';
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text) {
+        muse_state_set_caption("%s", "");
+        show_ui_reply_page();   /* another message's page, if one has text */
+        return;
+    }
+#endif
+    for (int j = 0; j < s_turn.nmsgs; j++) {
+        if (s_turn.msgs[j].len) {
+            show_reply_start(s_turn.msgs[j]);   /* the next one's opening in its place */
+            return;
+        }
+    }
+    s_turn.taken_back = true;   /* the voice task's caption lookup says so too, should this event not get through */
+    emit(MUSE_HATCH_EV_REPLY, "");
+}
+
+/* Its final emptied message i after its first one didn't (a later row: rows are updated by id): its text goes from
+ * the caption, the speech not yet started, the console reader and the review page. */
+static void empty_done_message(int i)
+{
+    msg_t &m = s_turn.msgs[i];
+    if (m.emptied) {
+        return;
+    }
+    ESP_LOGI(TAG, "message %s emptied by a later row: dropping %u chars", m.id, (unsigned)m.len);
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    muse_review_drop(m.id);
+#endif
+    forget_reply_text(i);
+    m.emptied = true;
+    if (m.tts == TTS_QUEUED) {
+        m.tts = TTS_NONE;
+    } else if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
+        m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
+    }
+    if (s_turn.text) {
+        muse_hatch_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
+        muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":0", i);
+    }
+}
+
+/* row: final_text is a message row's (persisted, upserted by id), not a live done event's. */
+static void message_done(int i, const char *final_text, bool row = false)
+{
+    msg_t &m = s_turn.msgs[i];
+    bool emptied = final_text && !final_text[0];
+    if (m.done) {
+        if (emptied && row) {
+            empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
+        } else if ((m.emptied || (!m.given && !m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text &&
+                   final_text[0]) {
+            /* Given text again, or its first (its done event carried none): rows are upserted by id, so it finishes
+             * with it, as if it had come whole. */
+            ESP_LOGI(TAG, "message %s given text by a later row", m.id);
+            m.done = m.emptied = m.given = false;
+            m.console_bytes = 0;
+            if (m.tts == TTS_FINISHED) {
+                m.tts = TTS_NONE;   /* shown again, at its own pace */
+            }
+            message_done(i, final_text, true);
+            if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
+                /* Still in its old pacing slot: a fresh one for this text, from now. */
+                size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+                m.pcm_start = s_turn.pcm_out;
+                m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
+            }
+        }
+        return;
+    }
+    if (emptied) {
+        if (m.len || m.marker_prefix || m.inside_marker) {
+            ESP_LOGI(TAG, "message %s emptied by its final: dropping %u streamed chars", m.id, (unsigned)m.len);
+            forget_reply_text(i);
+        }
+        m.emptied = true;
     }
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
     }
+    m.given = m.given || (final_text && final_text[0]);
     if (m.marker_prefix) {
         append_visible(m, widget_open, m.marker_prefix);
         m.marker_prefix = 0;
@@ -2121,8 +2609,7 @@ static void message_done(int i, const char *final_text)
                 review_truncated = true;
             }
         }
-        muse_review_store_complete(s_turn.review, review,
-            review_truncated);
+        muse_review_store_reply(s_turn.review, m.id, review, review_truncated);
         free(visible);
     }
 #endif
@@ -2139,6 +2626,9 @@ static void message_done(int i, const char *final_text)
         if (final_text && final_text[0] && strlen(final_text) != n) {
             n = strlen(final_text);
             muse_hatch_console("final", final_text, "\"msg\":%d", i);
+        } else if (emptied && n) {
+            n = 0;
+            muse_hatch_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
         }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text && m.len && m.tts == TTS_NONE) {
@@ -2165,7 +2655,8 @@ static void add_reply_text(int i, const char *text)
     show_reply_start(m);   /* ignored once the speech starts */
 }
 
-static const char *msg_id(cJSON *payload, cJSON *event)
+/* The event's message id as Muse sent it (a picker's answer names its message so). */
+static const char *wire_msg_id(cJSON *payload, cJSON *event)
 {
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "message_id"));
     if (!id || !id[0]) {
@@ -2175,6 +2666,12 @@ static const char *msg_id(cJSON *payload, cJSON *event)
         id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "id"));
     }
     return id && id[0] ? id : nullptr;
+}
+
+/* The message the event is about, by the id it's known by whichever form names it (muse_chat_message_key()). */
+static const char *msg_id(cJSON *payload, cJSON *event)
+{
+    return muse_chat_message_key(wire_msg_id(payload, event));
 }
 
 /* True for Muse's status events, updating *busy when they say. */
@@ -2213,6 +2710,41 @@ static bool pending_held(const char *id)
     return false;
 }
 
+static const char *reply_text(cJSON *payload, const char *id, char **owned);
+
+/* A held row whose message a later row emptied on purpose (rows are updated by id), whatever runs meanwhile: it never
+ * plays, and its id stays the request's (a reply to it is still one), as a played message's does. */
+static void pending_retract(const char *event, cJSON *payload, cJSON *line)
+{
+    const char *id = strcmp(event, "message.assistant") ? nullptr : msg_id(payload, line);
+    if (!id || !pending_held(id) || cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"))) {
+        return;   /* a row not ready yet says nothing of its text */
+    }
+    char *owned;
+    const char *text = reply_text(payload, id, &owned);
+    bool emptied = text && !text[0];
+    free(owned);
+    if (!emptied) {
+        return;
+    }
+    int i = 0;
+    cJSON *row;
+    cJSON_ArrayForEach(row, s_pending.replies) {
+        if (!strcmp(id, msg_id(row, nullptr) ?: "")) {
+            cJSON_DeleteItemFromArray(s_pending.replies, i);
+            break;
+        }
+        i++;
+    }
+    id_remember(s_pending.emptied, &s_pending.nemptied, id);
+    ESP_LOGI(TAG, "held reply %s emptied by its row: it won't play", id);
+    if (!cJSON_GetArraySize(s_pending.replies)) {
+        cJSON_Delete(s_pending.replies);   /* nothing waiting to play: no wake for it */
+        s_pending.replies = nullptr;
+        s_incoming = false;
+    }
+}
+
 /* A transcript block that is reply text: not commentary, which isn't shown. */
 static bool reply_block(cJSON *block)
 {
@@ -2222,12 +2754,12 @@ static bool reply_block(cJSON *block)
     return type && !strcmp(type, "text") && text && text[0] && !(to && !strcasecmp(to, "commentary"));
 }
 
-/* The transcript's assistant message with this id, even one with no reply text,
+/* The transcript's assistant message with this id (the last, should it have two), even one with no reply text,
  * so another message isn't read in its place. Only when its messages carry no
  * ids: the last one with reply text. */
 static cJSON *reply_row(cJSON *rows, const char *id)
 {
-    cJSON *row, *block, *last = nullptr;
+    cJSON *row, *block, *last = nullptr, *own_row = nullptr;
     bool ids = false;
     cJSON_ArrayForEach(row, rows) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(row, "role"));
@@ -2235,8 +2767,11 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         const char *own = cJSON_GetStringValue(cJSON_GetObjectItem(row, "id"));
         if (own && own[0]) {
             ids = true;
-            if (!strncmp(own, "assistant-msg-", 14)) own += 14;
-            if (id && !strcmp(own, id)) return row;
+            own = muse_chat_message_key(own);   /* id is one too */
+            if (id && own && !strcmp(own, id)) {
+                own_row = row;
+                continue;
+            }
         }
         bool text = false;
         cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2244,21 +2779,19 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         }
         if (text) last = row;
     }
-    return ids ? nullptr : last;
+    return own_row ? own_row : ids ? nullptr : last;
 }
 
-/* A finished message's text. Canonical rows can carry only a transcript;
- * collect one assistant message's text into a bounded buffer; release it with free(). */
-static const char *reply_text(cJSON *payload, const char *id, char **owned)
+/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
+ * bounded buffer (release it with free()), "" for an entry with none; nullptr when it has no entry for the message. */
+static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *clipped)
 {
-    *owned = nullptr;
-    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
-    if (text && text[0]) return text;
-    text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (text && text[0]) return text;
-    cJSON *rows = cJSON_GetObjectItem(cJSON_GetObjectItem(payload, "transcript"), "messages");
+    *clipped = false;
+    if (cJSON_IsString(transcript)) return transcript->valuestring;
+    cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
-    if (!row) return nullptr;
+    if (!row || !cJSON_IsArray(cJSON_GetObjectItem(row, "content"))) return nullptr;   /* no entry it can read */
+    const char *text;
     cJSON *block;
     size_t used = 0;
     cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2278,9 +2811,35 @@ static const char *reply_text(cJSON *payload, const char *id, char **owned)
         memcpy(*owned + used, text, n);
         used += n;
         (*owned)[used] = '\0';
-        if (n < strlen(text) || used == TEXT_MAX - 1) return *owned;
+        if (n < strlen(text)) {
+            *clipped = true;   /* more than TEXT_MAX holds */
+            return *owned;
+        }
     }
-    return *owned;
+    return *owned ? *owned : "";
+}
+
+/* A finished message's text, or nullptr when the row doesn't say. An empty
+ * display_text or transcript is its public view emptied on purpose (Muse reads
+ * unmarked commentary back with an empty display_text; a retraction, a reduced
+ * answer): "", never other text in its place. Without display_text, the
+ * transcript (canonical rows can carry their text only there), then content.
+ * Release *owned with free(). */
+static const char *reply_text(cJSON *payload, const char *id, char **owned)
+{
+    *owned = nullptr;
+    cJSON *display = cJSON_GetObjectItem(payload, "display_text");
+    if (cJSON_IsString(display)) return display->valuestring;
+    bool clipped;
+    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &clipped);
+    const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+    if (clipped && content && strlen(content) > strlen(text)) {
+        free(*owned);   /* the transcript's copy is cut short: the whole text in its place */
+        *owned = nullptr;
+        return content;
+    }
+    if (text) return text;
+    return content && content[0] ? content : nullptr;
 }
 
 /* With no turn running: Muse's status, and the reply of a request still waiting on it. */
@@ -2293,7 +2852,7 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
     /* The request, or one of its messages (a reply to a reply). */
     bool ours = parent && parent[0] &&
                 (!strcmp(parent, s_pending.ids[0]) || !strcmp(parent, s_pending.ids[1]) || pending_played(parent) ||
-                 pending_held(parent));
+                 pending_held(parent) || pending_emptied(parent));
     bool status = !strcmp(event, "agent.status") || !strcmp(event, "task.status");
     if (status && parent && parent[0] && !ours) {
         return;   /* another request's status */
@@ -2307,13 +2866,18 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
     }
     const char *id = msg_id(payload, line);
     /* An id too long for a turn's message couldn't be played as itself. */
-    if (!ours || !id || strlen(id) >= sizeof(msg_t::id) || pending_played(id) || pending_held(id) ||
-        cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS ||
+    if (!ours || !id || strlen(id) >= sizeof(msg_t::id) || pending_played(id) ||
         cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"))) {
+        return;
+    }
+    if (pending_held(id) || cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS) {
         return;
     }
     char *owned;
     const char *text = reply_text(payload, id, &owned);
+    if (text && !text[0]) {
+        id_remember(s_pending.emptied, &s_pending.nemptied, id);   /* a reply to it is still the request's */
+    }
     if (!text || !text[0]) {
         free(owned);
         return;
@@ -2356,18 +2920,19 @@ static void pending_arm(void)
     bool same = s_turn.incoming && !memcmp(s_pending.ids, s_turn.user_ids, sizeof(s_pending.ids));
     if (!same) {
         memcpy(s_pending.ids, s_turn.user_ids, sizeof(s_pending.ids));
-        s_pending.nplayed = 0;
+        s_pending.nplayed = s_pending.nemptied = 0;
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (pending_played(s_turn.msgs[i].id)) {
-            continue;
+        const msg_t &m = s_turn.msgs[i];
+        if (m.foreign) {
+            continue;   /* another's, its slot kept for its index: no reply to it is this request's */
         }
-        if (s_pending.nplayed == MAX_MSGS) {
-            memmove(s_pending.played[0], s_pending.played[1], sizeof(s_pending.played[0]) * (MAX_MSGS - 1));
-            s_pending.nplayed--;
+        if (m.emptied || (!m.len && !m.given)) {
+            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text): a row may fill it */
+        } else {
+            pending_remember_played(m.id);
         }
-        strlcpy(s_pending.played[s_pending.nplayed++], s_turn.msgs[i].id, sizeof(s_pending.played[0]));
     }
     s_pending.active = s_pending.ids[0][0] || s_pending.ids[1][0];
     s_pending.busy = s_turn.agent_busy;
@@ -2417,6 +2982,7 @@ static void incoming_play(uint32_t gen)
 {
     pending_expire(now_us());   /* held through a disconnect or a long rest: maybe too late now */
     cJSON *replies = s_pending.replies;
+    bool any = cJSON_GetArraySize(replies) > 0;   /* none when the rows held were emptied since the wake */
     s_pending.replies = nullptr;
     s_incoming = false;   /* all of them play here */
     if (!turn_start(gen, false)) {
@@ -2428,7 +2994,9 @@ static void incoming_play(uint32_t gen)
     s_turn.chat_posted = s_turn.acked = s_turn.incoming = true;
     s_turn.agent_busy = s_pending.busy;
     s_turn.chat_us = s_turn.last_event_us = now_us();
-    s_pending.active = false;   /* delivered; the turn arms it again if Muse is still working */
+    if (any) {
+        s_pending.active = false;   /* delivered; the turn arms it again if Muse is still working */
+    }
     /* Each row was matched to its request when held, which may be an earlier one
      * than s_pending's now (a press came first): bind it under that request. */
     cJSON *row;
@@ -2450,6 +3018,22 @@ static void on_event(cJSON *line)
         return;   /* the subscription ack */
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+    if (!strcmp(event, "message.user")) {
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        /* On its own counter: its seq on either of the others would hide a later reply's events. A replay
+         * isn't the newest row. */
+        cJSON *seq = cJSON_GetObjectItem(line, "seq");
+        int64_t v = cJSON_IsNumber(seq) ? (int64_t)seq->valuedouble : 0;
+        if (v > 0 && v <= s_last_user_seq) {
+            return;
+        }
+        s_last_user_seq = v > s_last_user_seq ? v : s_last_user_seq;
+        const char *id = msg_id(payload, line);
+        if (s_turn.phase != P_IDLE) {   /* one while the note is still recorded counts too */
+            strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
+        }
+        return;
+    }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
     if (cJSON_IsNumber(seq)) {
         int64_t &last = strcmp(event, "message.assistant") ? s_last_seq : s_last_row_seq;
@@ -2483,9 +3067,32 @@ static void on_event(cJSON *line)
     if (!strcmp(event, "message.assistant") || !strcmp(event, "delta.message_done")) {
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
-        /* Done events can carry widgets without repeating the streamed text. */
-        const char *text = i >= 0 && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
-        if (muse_options_receive_message(payload, id, text) && s_turn.text) {
+        bool row = !strcmp(event, "message.assistant");
+        /* A live done after the message is done is a stale copy: only its row changes the picker it shows. */
+        bool stale = !row && i >= 0 && s_turn.msgs[i].done && muse_options_asks(id);
+        bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
+        /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
+        char *owned = nullptr;
+        const char *final_text = id && ready && (i >= 0 || row) ? reply_text(payload, id, &owned) : nullptr;
+        bool emptied = final_text && !final_text[0], given = final_text && final_text[0];
+        free(owned);
+        final_text = nullptr;   /* it may have been owned */
+        if (emptied && (row || i < 0 || !s_turn.msgs[i].done)) {   /* after it's done, only its row says so */
+            id_remember(s_withdrawn, &s_nwithdrawn, id);
+        } else if (row && given) {
+            withdrawn_forget(id);   /* given text again */
+        }
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+        if (emptied && row) {
+            muse_review_drop(id);   /* also a message of a turn that ended: the reply kept for review */
+        }
+#endif
+        /* Emptied by this event, or before and not given text again by a row since: its text is no question. */
+        bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
+        const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
+                                                                                      : nullptr;
+        /* A picker needs a message it names (never the canonical prefix alone). */
+        if (id && !stale && muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {
@@ -2493,7 +3100,11 @@ static void on_event(cJSON *line)
                 cJSON_free(widgets);
             }
         }
+        if (withdrawn && id) {
+            muse_options_message_emptied(id);   /* a question from its text goes, whether the row repeats widgets or not */
+        }
     }
+    pending_retract(event, payload, line);
     if (s_turn.phase == P_IDLE) {
         pending_event(event, payload, line);
         return;
@@ -2515,6 +3126,20 @@ static void on_event(cJSON *line)
 }
 
 /* A message event of the turn's reply, from the subscription or held (incoming_play). */
+/* Whether pieces of message id wait for the ack. */
+static bool held_has(const char *id)
+{
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        const char *held = msg_id(payload ? payload : line, line);
+        if (held && !strcmp(held, id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void on_message(const char *event, cJSON *payload, cJSON *line)
 {
     bool start = !strcmp(event, "delta.message_start");
@@ -2525,8 +3150,30 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         return;
     }
     const char *id = msg_id(payload, line);
+    /* A live event of a message emptied on purpose in an earlier turn doesn't make it this turn's reply; only its row
+     * with text again does. */
+    if (!full && id && find_msg(id) < 0 && id_listed(s_withdrawn, s_nwithdrawn, id)) {
+        return;
+    }
     /* A late turn missed the start of anything that was already streaming: it takes that from its finished row. */
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
+        return;
+    }
+    /* After a user row and before the ack nobody knows whose that row is, and a reply's pieces would show at once:
+     * they wait for the ack (take_ack), or go if too many. A finished row stands on its own, unless pieces of its
+     * message wait: then it waits behind them, so they replay into it in order; one still streaming
+     * (display_text_ready false) is a piece like the rest. A message bound already goes on as it was. */
+    bool finished = full && !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
+    int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
+    if (id && (!finished || (held_has(id) && s_turn.nheld < max)) && find_msg(id) < 0 && !s_turn.acked &&
+        s_turn.user_row[0] && s_turn.phase == P_WAIT_REPLY) {
+        cJSON *copy = s_turn.nheld < max ? cJSON_Duplicate(line, true) : nullptr;
+        if (copy) {
+            strlcpy(s_turn.held_after[s_turn.nheld], s_turn.user_row, sizeof(s_turn.held_after[0]));
+            s_turn.held[s_turn.nheld++] = copy;
+        } else {
+            muse_chat_reject(&s_turn.declined, id);   /* its finished row naming ours still binds */
+        }
         return;
     }
     int i = id ? bind_msg(id, payload) : -1;
@@ -2535,6 +3182,9 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
     msg_t &m = s_turn.msgs[i];
+    if (append && (m.emptied || m.done)) {
+        return;   /* finished, or emptied on purpose: a straggling piece adds nothing */
+    }
     if (append) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
         if (text && text[0] && s_turn.text) {
@@ -2556,7 +3206,7 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         if (done || !cJSON_IsFalse(ready)) {
             char *owned;
             const char *text = reply_text(payload, id, &owned);
-            message_done(i, text);
+            message_done(i, text, full);
             free(owned);
         }
     }
@@ -2567,15 +3217,7 @@ static void on_chat_ack(stream_t *s)
     s->line[s->len] = '\0';
     cJSON *root = cJSON_Parse(s->line);
     cJSON *result = cJSON_GetObjectItem(root, "result");
-    cJSON *obj = cJSON_IsObject(result) ? result : root;
-    const char *keys[] = { "message_id", "reply_to_message_id" };
-    for (int k = 0; k < 2; k++) {
-        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
-        if (id) {
-            strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
-        }
-    }
-    s_turn.acked = true;
+    take_ack(cJSON_IsObject(result) ? result : root);
     mark(M_ACK);
     ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
     cJSON_Delete(root);
@@ -2838,8 +3480,15 @@ static void check_turn(void)
         return;
     }
     bool text = s_turn.text;
-    bool complete = s_turn.nmsgs > 0;
+    int ours = 0;   /* messages that are this note's reply (not another's taken for it first) */
     for (int i = 0; i < s_turn.nmsgs; i++) {
+        ours += !s_turn.msgs[i].foreign;
+    }
+    bool complete = ours > 0;
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].foreign) {
+            continue;
+        }
         if (!s_turn.msgs[i].done || s_turn.msgs[i].tts == TTS_QUEUED || s_turn.msgs[i].tts == TTS_ACTIVE) {
             complete = false;
             break;
@@ -2848,7 +3497,7 @@ static void check_turn(void)
     if (t - s_turn.start_us > (text ? TEXT_TURN_CAP_US : TURN_CAP_US)) {
         ESP_LOGW(TAG, "turn hit the time cap");
         /* A voice turn that waited out the cap on a busy agent got no reply at all. */
-        if (!text && !s_turn.nmsgs) {
+        if (!text && !ours) {
             turn_fail("NO REPLY FROM MUSE");
             return;
         }
@@ -2856,7 +3505,7 @@ static void check_turn(void)
         turn_done(complete && !s_turn.agent_busy);
         return;
     }
-    if (!s_turn.nmsgs) {
+    if (!ours) {
         /* Muse says it's still on it: say so, and play its reply when it comes. */
         if (!text && s_turn.acked && s_turn.agent_busy && s_incoming_used && t - s_turn.chat_us > DETACH_US) {
             turn_detach();
@@ -2959,11 +3608,22 @@ static void stream_data(stream_t *s, ConstByteSpan data)
     case K_END_CALL:
         muse_voice_call_data(s->id, data.data(), data.size());
         break;
+    case K_CONTROL:
+        cr_data(data);
+        break;
 #endif
     default:
         break;
     }
 }
+
+#if CONFIG_MUSE_DICTATION_FIELD
+/* A dictation's stream ended: its transcript stands only after a 2xx answer. */
+static void dict_stream_end(const stream_t *s, bool ok)
+{
+    on_dictation_end(ok && s->status / 100 == 2);
+}
+#endif
 
 /* Returns false when the connection has to go. */
 static bool stream_end(stream_t *s, bool ok)
@@ -2974,6 +3634,12 @@ static bool stream_end(stream_t *s, bool ok)
         return false;
     case K_DICT:
         close_stream(s);
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.dictate) {
+            dict_stream_end(s, ok);
+            break;
+        }
+#endif
         on_dictation_end(ok);
         break;
     case K_CHAT:
@@ -3011,6 +3677,8 @@ static bool stream_end(stream_t *s, bool ok)
         muse_voice_call_stream_end(id, ok, status);
         break;
     }
+    case K_CONTROL:
+        return cr_stream_end(s, ok);
 #endif
     default:
         break;
@@ -3136,9 +3804,461 @@ static bool poll_socket(int64_t by = 0)
         if (!s_connected) {
             return false;   /* a handler hit a send failure */
         }
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (cr_send_failed()) {
+            return false;   /* (the call's control stream did: nothing more on this connection) */
+        }
+#endif
     }
     return true;
 }
+
+#if CONFIG_MUSE_REALTIME_VOICE
+/* ---- A call's hold on the device's commands (muse_call_register.h) ---- */
+
+#define CR_CHUNK (8 * 1024)   /* a control message goes up in body chunks of at most this */
+
+static struct {
+    muse_cr_state_t st;
+    int64_t ctrl_id;               /* POST /api/gadget/control on this connection (K_CONTROL), 0 none */
+    char reg_id[MUSE_CR_ID_MAX];   /* the link.register in flight; cleared by its answer, so a repeat is nothing */
+    bool superseded;               /* one sent here was replaced unanswered: its answer is never known */
+    int64_t sent_us;
+    unsigned link_regs;            /* Link's own registrations when it was sent (one since took the node back) */
+    bool may_hold;                 /* a link.register on this stream may hold the node: Link takes it back first */
+    int regs;                      /* link.registers on this stream since it last held nothing */
+    uint32_t gen;                  /* the call start it registers for */
+    bool asked;                    /* that start has sent its link.register on this connection */
+    int64_t wait_from;             /* that start's first link.register: it waits MUSE_CR_REGISTER_WAIT_US from then */
+    muse_cr_handback_t hb;         /* Link taking the node back (the call's end, or its stream or connection gone) */
+    int64_t linger_until;          /* handed back: the control stream closes then (0: not yet handed back) */
+    bool close_pending;            /* the control stream closes once the message being read returns */
+    bool drop;                     /* a send on the connection failed: it's dropped before anything else uses it */
+    bool unreachable;              /* the start's connection failed: placing it doesn't try again */
+    muse_cr_decoder_t dec;
+} s_cr;
+
+/* The control stream may hold the node: a link.register on it Muse took, or may yet (still unanswered, or replaced
+ * before its answer). */
+static bool cr_holds(void)
+{
+    return s_cr.may_hold || s_cr.reg_id[0] || s_cr.superseded;
+}
+
+static bool cr_send_failed(void)
+{
+    return s_cr.drop;
+}
+
+/* One control message on the stream. Once part of one may have gone and the rest can't, the stream is no use
+ * (it closes) and, when the connection failed, neither is that (it's dropped), as after any failed send. */
+static muse_cr_send_t cr_send(const char *json)
+{
+    if (s_cr.drop) {
+        return MUSE_CR_SEND_UNSENT;   /* (a send on this connection failed: nothing more goes on it) */
+    }
+    size_t len = 0;
+    uint8_t *framed = muse_cr_frame(json, &len);
+    if (!framed) {
+        return MUSE_CR_SEND_UNSENT;
+    }
+    muse_cr_send_t sent = MUSE_CR_SEND_OK;
+    for (size_t off = 0; off < len; off += CR_CHUNK) {
+        size_t n = len - off < CR_CHUNK ? len - off : CR_CHUNK;
+        BodyChunkView chunk{ ConstByteSpan(framed + off, n), false };
+        auto r = s_conn.session->StartOutboundBodyChunk(ServiceType::Gadget, s_cr.ctrl_id, chunk,
+                                                        ByteSpan(s_conn.svc, SCRATCH), ByteSpan(s_conn.env, SCRATCH));
+        if (!r.ok()) {
+            sent = off ? MUSE_CR_SEND_BROKEN : MUSE_CR_SEND_UNSENT;
+            break;
+        }
+        bool wrote = false;
+        if (!flush_outbound(&s_conn, &wrote)) {
+            s_cr.drop = true;
+            sent = off || wrote ? MUSE_CR_SEND_BROKEN : MUSE_CR_SEND_UNSENT;
+            break;
+        }
+    }
+    free(framed);
+    if (sent == MUSE_CR_SEND_BROKEN) {
+        s_cr.close_pending = true;
+    }
+    return sent;
+}
+
+static muse_cr_send_t cr_send_answer(void *, const char *json)
+{
+    return cr_send(json);
+}
+
+/* The control stream is gone: its slot, its bytes and its state (Link taking the node back goes on: s_cr.hb). */
+static void cr_forget(void)
+{
+    close_stream(find_stream(s_cr.ctrl_id));
+    s_cr.ctrl_id = 0;
+    s_cr.st = MUSE_CR_NONE;
+    s_cr.reg_id[0] = '\0';
+    s_cr.superseded = false;
+    s_cr.may_hold = false;
+    s_cr.regs = 0;
+    s_cr.linger_until = 0;
+    s_cr.close_pending = false;
+    muse_cr_decoder_reset(&s_cr.dec);
+}
+
+/* The call is done with the control stream (Link holds the node again, or never let go of it). */
+static void cr_close(void)
+{
+    if (s_cr.ctrl_id && s_connected && !s_cr.drop) {
+        int64_t id = s_cr.ctrl_id;
+        close_stream(find_stream(id));
+        ResetView rv{ ResetCode::Cancelled, StringView("call ended") };
+        auto r = s_conn.session->StartOutboundReset(ServiceType::Gadget, id, rv, ByteSpan(s_conn.svc, SCRATCH),
+                                                    ByteSpan(s_conn.env, SCRATCH));
+        if (r.ok() && !flush_outbound(&s_conn)) {
+            s_cr.drop = true;
+        }
+    }
+    cr_forget();
+}
+
+/* Asks Link's own session to take the node back (the call's end, or its stream or connection gone). false: Link is
+ * down (it registers when it reconnects), nothing to wait for. */
+static bool cr_hand_back(const char *why)
+{
+    if (muse_cr_handback_start(&s_cr.hb, muse_call_register_platform(), now_us()) == MUSE_CR_HB_DOWN) {
+        ESP_LOGI(TAG, "call: %s: Link is down; it takes the commands back when it registers", why);
+        return false;
+    }
+    ESP_LOGI(TAG, "call: %s: Link takes the commands back", why);
+    return true;
+}
+
+/* Sends Link's link.register on this connection (opening its control stream first). false: none sent, and the call
+ * goes on without. */
+static bool cr_register(bool again)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    char id[MUSE_CR_ID_MAX] = "";
+    char *json = p->message(s_vm.vm_id, id);
+    if (!json) {
+        return false;
+    }
+    bool ok = true;
+    if (!s_cr.ctrl_id) {
+        stream_t *slot = nullptr;
+        for (auto &st : s_streams) {
+            if (st.kind == K_NONE) {
+                slot = &st;
+                break;
+            }
+        }
+        ok = false;
+        int64_t sid = s_conn.next_id++;
+        if (slot) {
+            ApplicationRequestView req;
+            req.verb = StringView("POST");
+            req.path = StringView("/api/gadget/control");
+            req.end_body = false;
+            auto r = s_conn.session->StartOutboundApplicationRequest(ServiceType::Gadget, sid, req,
+                                                                     ByteSpan(s_conn.svc, SCRATCH),
+                                                                     ByteSpan(s_conn.env, SCRATCH));
+            ok = r.ok() && flush_outbound(&s_conn);
+            s_cr.drop |= r.ok() && !ok;
+        }
+        if (ok) {
+            /* Taken as open_stream() takes a slot: its line buffer, allocated once, stays with it. */
+            slot->id = sid;
+            slot->kind = K_CONTROL;
+            slot->status = 0;
+            slot->msg = -1;
+            slot->len = 0;
+            slot->overflow = false;
+            shrink_line(slot);
+            s_cr.ctrl_id = sid;
+        }
+    }
+    size_t len = strlen(json);
+    unsigned link_regs = p->link_registrations ? p->link_registrations() : 0;   /* (one during the send shows) */
+    muse_cr_send_t sent = ok ? cr_send(json) : MUSE_CR_SEND_UNSENT;
+    free(json);
+    if (sent != MUSE_CR_SEND_OK) {
+        ESP_LOGW(TAG, "call: couldn't send link.register: the call goes on, the commands stay with Link");
+        s_cr.st = MUSE_CR_REFUSED;
+        s_cr.may_hold |= sent == MUSE_CR_SEND_BROKEN;   /* (it may all have gone: the stream's close hands it back) */
+        return false;
+    }
+    s_cr.superseded |= s_cr.reg_id[0] != '\0';   /* (the one before, unanswered, may still be taken) */
+    strlcpy(s_cr.reg_id, id, sizeof(s_cr.reg_id));
+    s_cr.st = MUSE_CR_SENT;
+    s_cr.sent_us = now_us();
+    if (!s_cr.wait_from) {
+        s_cr.wait_from = s_cr.sent_us;   /* the start's wait runs from its first link.register */
+    }
+    s_cr.linger_until = 0;
+    s_cr.link_regs = link_regs;
+    s_cr.may_hold = true;
+    s_cr.regs++;
+    ESP_LOGI(TAG, "call: sent link.register on the voice call's connection (%u bytes)%s", (unsigned)len,
+             again ? ", again" : "");
+    return true;
+}
+
+/* The call no longer holds the commands: Link's own session registers again, then the control stream closes (or at
+ * once, when the stream holds nothing or Link can't). */
+static void cr_let_go(const char *why)
+{
+    if (!cr_holds()) {
+        cr_close();
+        return;
+    }
+    s_cr.st = MUSE_CR_HANDING_BACK;
+    s_cr.linger_until = 0;
+    if (!cr_hand_back(why)) {
+        cr_close();
+    }
+}
+
+/* A close asked for while a message was read, or after a broken send: never inside muse_cr_feed. */
+static void cr_close_pending(void)
+{
+    bool held = cr_holds();
+    cr_close();
+    if (held) {
+        cr_hand_back("the call's control stream closed");   /* (afresh: an earlier ask may predate this stream's) */
+    }
+}
+
+/* One message on the control stream; false: read no more of it (it closes). */
+static bool cr_message(void *, const char *json, size_t len)
+{
+    if (s_cr.close_pending || s_cr.drop) {
+        return false;
+    }
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    char code[48];
+    muse_cr_msg_t kind = muse_cr_classify(json, len, s_cr.reg_id, code, sizeof(code));
+    switch (kind) {
+    case MUSE_CR_MSG_ACCEPTED:
+    case MUSE_CR_MSG_REFUSED: {
+        bool accepted = kind == MUSE_CR_MSG_ACCEPTED;
+        muse_cr_state_t was = s_cr.st;
+        s_cr.reg_id[0] = '\0';   /* answered: the same answer again is nothing to this call */
+        s_cr.st = muse_cr_answered(was, accepted);
+        if (!accepted && s_cr.regs <= 1) {
+            s_cr.may_hold = false;   /* the stream's only link.register, refused: it holds nothing */
+        }
+        if (was == MUSE_CR_HANDING_BACK && accepted) {
+            /* Muse took this registration after Link's own again, maybe: Link registers once more, so it's the last */
+            ESP_LOGI(TAG, "call: link.register accepted after the call let go");
+            s_cr.linger_until = 0;
+            if (!cr_hand_back("a late registration")) {
+                s_cr.may_hold = false;   /* (Link registers when it reconnects) */
+                s_cr.close_pending = true;
+            }
+        } else if (s_cr.st == was) {
+            ESP_LOGI(TAG, "call: link.register %s%s", accepted ? "accepted" : "refused",
+                     was == MUSE_CR_HANDING_BACK ? " after the call let go" : " (no longer waited for)");
+        } else if (accepted) {
+            ESP_LOGI(TAG, "call: registered on the voice call's connection%s: Muse's commands for the call come here",
+                     was == MUSE_CR_UNANSWERED ? " (late)" : "");
+        } else {
+            ESP_LOGW(TAG, "call: link.register refused (%s): the call goes on, the commands stay with Link",
+                     code[0] ? code : "no code");
+        }
+        break;
+    }
+    case MUSE_CR_MSG_INVOKE: {
+        char *result = p->invoke ? p->invoke(json, len) : nullptr;
+        if (result && muse_cr_answer(p, result, s_cr.ctrl_id != 0, cr_send_answer, nullptr) == MUSE_CR_ANSWER_NONE) {
+            ESP_LOGW(TAG, "call: couldn't send a command's result");
+        }
+        free(result);
+        break;
+    }
+    case MUSE_CR_MSG_UNPAIRED:
+        ESP_LOGW(TAG, "call: the Muse removed this device; Link handles it");
+        break;
+    default:
+        break;
+    }
+    return !s_cr.close_pending && !s_cr.drop;   /* (nothing more is read on a stream or connection that failed) */
+}
+
+static void cr_data(ConstByteSpan data)
+{
+    if (!s_cr.close_pending && !s_cr.drop &&
+        !muse_cr_feed(&s_cr.dec, data.data(), data.size(), cr_message, nullptr)) {
+        /* closing it drops the node from this connection: Link registers again */
+        ESP_LOGW(TAG, "call: a control message too large: the call's control stream closes");
+        s_cr.close_pending = true;
+    }
+    if (s_cr.close_pending) {
+        cr_close_pending();
+    }
+}
+
+/* The VM ended (or refused) the control stream: it dropped the node from this connection with it. */
+static bool cr_stream_end(stream_t *s, bool ok)
+{
+    (void)s;
+    bool held = cr_holds();
+    bool waiting = s_cr.st == MUSE_CR_SENT;
+    cr_forget();
+    if (held) {
+        ESP_LOGW(TAG, "call: the call's control stream %s", ok ? "closed" : "failed");
+        cr_hand_back("the control stream went");   /* (afresh: an earlier ask may predate this stream's) */
+    }
+    if (waiting) {
+        s_cr.st = MUSE_CR_REFUSED;   /* the call it waited for goes on */
+        ESP_LOGW(TAG, "call: link.register refused (control stream): the call goes on, the commands stay with Link");
+    }
+    return true;
+}
+
+/* (from disconnect()) The connection is gone, and the node with it if it held it: Link registers again at once. */
+static void cr_connection_gone(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    bool held = p && cr_holds();
+    s_cr.ctrl_id = 0;   /* (its slot went with the others) */
+    s_cr.st = MUSE_CR_NONE;
+    s_cr.reg_id[0] = '\0';
+    s_cr.superseded = false;
+    s_cr.may_hold = false;
+    s_cr.regs = 0;
+    s_cr.linger_until = 0;
+    s_cr.close_pending = false;
+    s_cr.drop = false;
+    s_cr.asked = false;   /* a start still waiting registers again on the next connection */
+    muse_cr_decoder_reset(&s_cr.dec);
+    if (held) {
+        cr_hand_back("the connection went during the call");   /* (afresh, as above) */
+    }
+}
+
+/* Link registered on its own session after the call's registration went (it reconnected): the call registers again,
+ * so it's the newest (an unanswered one too; its wait doesn't restart). */
+static void cr_follow_link(const muse_call_register_platform_t *p)
+{
+    if (muse_cr_held(s_cr.st) && p->link_registrations && p->link_registrations() != s_cr.link_regs) {
+        ESP_LOGI(TAG, "call: Link registered again during the call: registering again on the call's connection");
+        cr_register(true);
+    }
+}
+
+/* Each pass, connected or not: Link taking the node back (its retries), and, once it has, the control stream's last
+ * moments. */
+static void cr_handback_poll(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p) {
+        return;
+    }
+    int64_t t = now_us();
+    if (s_cr.hb.active) {
+        int tries = s_cr.hb.tries;
+        switch (muse_cr_handback_poll(&s_cr.hb, p, t)) {
+        case MUSE_CR_HB_DONE:
+            if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                s_cr.may_hold = false;   /* Link's registration is the newest */
+                s_cr.regs = s_cr.reg_id[0] ? 1 : 0;   /* (bar one here still unanswered: cr_holds) */
+                if (s_cr.ctrl_id) {
+                    /* a command Muse sent here before Link took the node back is still on its way: answered here */
+                    ESP_LOGI(TAG, "call: Link owns the commands again; the call's control stream closes in %d ms",
+                             (int)(MUSE_CR_LINGER_US / 1000));
+                    s_cr.linger_until = t + MUSE_CR_LINGER_US;
+                } else {
+                    ESP_LOGI(TAG, "call: Link owns the commands again");
+                    cr_close();
+                }
+            } else if (s_cr.ctrl_id && muse_cr_held(s_cr.st)) {
+                ESP_LOGI(TAG, "call: Link took the last call's commands back after this call registered: again");
+                cr_register(true);
+            } else {
+                ESP_LOGI(TAG, "call: Link owns the commands again");
+            }
+            break;
+        case MUSE_CR_HB_DOWN:
+            ESP_LOGI(TAG, "call: Link went down; it takes the commands back when it registers");
+            if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                cr_close();
+            }
+            break;
+        case MUSE_CR_HB_GAVE_UP:
+            ESP_LOGW(TAG, "call: Link's link.register not answered in %d tries", MUSE_CR_HANDBACK_TRIES);
+            if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                cr_close();
+            }
+            break;
+        case MUSE_CR_HB_WAITING:
+            if (s_cr.hb.tries != tries) {
+                ESP_LOGW(TAG, "call: Link's link.register not answered: asking again (%d of %d)", s_cr.hb.tries,
+                         MUSE_CR_HANDBACK_TRIES);
+            }
+            break;
+        }
+    }
+    if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.linger_until && t >= s_cr.linger_until) {
+        bool held = cr_holds();   /* (a link.register here still unanswered: Muse may take it after Link's) */
+        cr_close();
+        if (held) {
+            cr_hand_back("the call's control stream closed with its link.register unanswered");
+        }
+    }
+}
+
+static void cr_poll_once(const muse_call_register_platform_t *p)
+{
+    if (s_cr.drop) {
+        return;
+    }
+    if (s_cr.close_pending) {
+        cr_close_pending();
+    }
+    if (!s_cr.ctrl_id && s_cr.st == MUSE_CR_NONE) {
+        return;
+    }
+    int64_t t = now_us();
+    /* (not before the start's own wait: a call that replaced one waits from its own start) */
+    muse_cr_state_t st = muse_cr_poll(s_cr.st, s_cr.wait_from > s_cr.sent_us ? s_cr.wait_from : s_cr.sent_us, t);
+    if (st != s_cr.st) {
+        s_cr.st = st;
+        ESP_LOGW(TAG, "call: link.register not answered in %d ms: the call goes on, the commands stay with Link",
+                 (int)(MUSE_CR_REGISTER_WAIT_US / 1000));
+    }
+    if (s_cr.st == MUSE_CR_HANDING_BACK) {
+        return;   /* (cr_handback_poll) */
+    }
+    if (!muse_voice_call_busy()) {
+        cr_let_go("the call ended");
+        return;
+    }
+    cr_follow_link(p);
+    for (char *later; s_cr.ctrl_id && !s_cr.close_pending && p->later && (later = p->later());) {
+        muse_cr_answer_t went = muse_cr_answer(p, later, true, cr_send_answer, nullptr);
+        free(later);
+        if (went != MUSE_CR_ANSWER_CALL) {
+            ESP_LOGW(TAG, "call: couldn't send a later result%s", went == MUSE_CR_ANSWER_LINK ? ": Link sent it" : "");
+            break;
+        }
+    }
+}
+
+/* Each pass, connected: the wait's bound, Link taking the node back meanwhile, later results, the call's end.
+ * false: a send on the connection failed, this pass or earlier: drop it before anything else uses it. */
+static bool cr_poll(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p) {
+        return true;
+    }
+    cr_poll_once(p);
+    bool ok = !s_cr.drop;
+    s_cr.drop = false;
+    return ok;
+}
+#endif
 
 /* ---- Task ---- */
 
@@ -3206,6 +4326,51 @@ static bool call_busy(void)
 #endif
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* Dictation into a field: the streaming dictation request whatever VOICE_NOTE says, and the transcript is the result
+ * (on_dictation_line). */
+static void dictate_begin(uint32_t gen)
+{
+    if (!turn_start(gen, false)) {
+        return;
+    }
+    s_turn.dictate = true;
+    char path[64];
+    snprintf(path, sizeof(path), "/api/voice/dictation?sample_rate_hz=%d", DICT_RATE);
+    s_turn.dict_id = open_stream(K_DICT, "POST", path, nullptr, "application/x-ndjson", nullptr, false);
+    if (!s_turn.dict_id) {
+        disconnect("dictation open failed");
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    s_turn.phase = P_LISTEN;
+}
+
+/* What carries a listening turn's mic audio: a voice note, or the dictation stream, which a dictation into a field
+ * always uses. None once a cancel or another turn's start has been asked for (s_gen moved on): the mic's buffer then
+ * holds the next turn's audio, which never goes to this turn's request. */
+static bool listen_pump(void)
+{
+    if (s_turn.gen != s_gen.load()) {
+        return true;
+    }
+    return VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
+}
+
+/* CMD_DICTATE: starts the dictation if it is still the one asked for last and not from before a settings change;
+ * one from before it ends with an error, so its caller isn't left waiting. */
+static void dictate_cmd(uint32_t gen)
+{
+    if (dictation_current(gen)) {
+        dictate_begin(gen);
+    } else if (gen == s_gen.load() && s_turn.phase == P_IDLE) {
+        s_turn.gen = gen;
+        s_turn.text = false;   /* (a typed turn's flag would send the error to the console) */
+        emit(MUSE_HATCH_EV_ERROR, "SETTINGS CHANGED");
+    }
+}
+#endif
+
 static void handle(const cmd_t &cmd)
 {
     switch (cmd.type) {
@@ -3236,6 +4401,11 @@ static void handle(const cmd_t &cmd)
             turn_begin(cmd.gen);
         }
         break;
+#if CONFIG_MUSE_DICTATION_FIELD
+    case CMD_DICTATE:
+        dictate_cmd(cmd.gen);
+        break;
+#endif
     case CMD_END:
         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase == P_LISTEN) {
             s_turn.end_requested = true;
@@ -3376,6 +4546,9 @@ static void hatch_task(void *arg)
          * turn or for waking (CMD_WAKE) instead of watching it. A call
          * wakes it too. */
         int wait_ms = call_busy() ? 2
+#if CONFIG_MUSE_REALTIME_VOICE
+                      : s_cr.hb.active || s_cr.linger_until ? 20   /* (Link taking a call's commands back) */
+#endif
                       : !s_connected ? (s_resting ? -1 : 200)
                       : s_turn.phase != P_IDLE ? 2
                       : s_resting ? 500 : 20;
@@ -3393,6 +4566,9 @@ static void hatch_task(void *arg)
         }
 #endif
         pending_expire(now_us());   /* connected or not */
+#if CONFIG_MUSE_REALTIME_VOICE
+        cr_handback_poll();   /* connected or not */
+#endif
         if (!s_connected) {
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
@@ -3419,9 +4595,19 @@ static void hatch_task(void *arg)
             drop_connection("receive failed");
             continue;
         }
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (!cr_poll()) {
+            drop_connection("call control send failed");
+            continue;
+        }
+#endif
         bool sent = true;
         if (s_turn.phase == P_LISTEN) {
+#if CONFIG_MUSE_DICTATION_FIELD
+            sent = listen_pump();
+#else
             sent = VOICE_NOTE ? record_note() : pump_mic();
+#endif
         }
         if (!sent) {
             drop_connection("send failed");
@@ -3547,6 +4733,9 @@ extern "C" void muse_hatch_chat_connect(void)
 
 extern "C" void muse_hatch_chat_forget(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_forget();
+#endif
     post(CMD_FORGET, 0);
 }
 
@@ -3569,11 +4758,41 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_RESEND_NOTES
     s_last_fail = MUSE_CHAT_FAIL_NONE;
 #endif
+    s_turn_guard = nullptr;   /* each note's own: a saved one's resend has none */
     uint32_t gen = ++s_gen;
     xStreamBufferReset(s_in);
     drain_out();
     post(CMD_BEGIN, gen);
 }
+
+#if CONFIG_MUSE_DICTATION_FIELD
+extern "C" bool muse_dictate_begin(void)
+{
+    uint32_t gen = dict_begin();   /* from here on, never the last dictation's transcript */
+    xStreamBufferReset(s_in);
+    drain_out();
+    cmd_t cmd{ CMD_DICTATE, gen, nullptr };
+    return s_cmds && xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(100)) == pdTRUE;
+}
+
+extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (cap) {
+        size_t n = strnlen(s_dict_text, sizeof(s_dict_text) - 1);
+        size_t k = n < cap - 1 ? n : cap - 1;
+        while (k > 0 && k < n && (static_cast<unsigned char>(s_dict_text[k]) & 0xC0) == 0x80) {
+            k--;   /* a whole character */
+        }
+        memcpy(out, s_dict_text, k);
+        out[k] = '\0';
+    }
+    if (final) {
+        *final = s_dict_final;
+    }
+    return s_dict_n;
+}
+#endif
 
 extern "C" void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {
@@ -3595,8 +4814,16 @@ extern "C" void muse_hatch_turn_end(void)
     post(CMD_END, s_gen.load());
 }
 
+extern "C" void muse_hatch_turn_guard(bool (*wanted)(void))
+{
+    s_turn_guard = wanted;
+}
+
 extern "C" void muse_hatch_turn_cancel(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_release();   /* a cancelled dictation's lines on their way can't finish its transcript */
+#endif
     uint32_t gen = s_gen.load();
     ++s_gen;
     post(CMD_CANCEL, gen);
@@ -3644,12 +4871,78 @@ extern "C" void muse_session_call_reset(int64_t id)
 
 extern "C" bool muse_session_call_connect(void)
 {
+    if (s_cr.unreachable) {
+        s_cr.unreachable = false;   /* (muse_session_call_register() just tried for this start) */
+        return false;
+    }
     return ensure_connected();
 }
 
 extern "C" void muse_session_call_wake(void)
 {
-    post(CMD_WAKE, 0);
+    if (s_cmds) {
+        cmd_t cmd{ CMD_WAKE, 0, nullptr };
+        xQueueSend(s_cmds, &cmd, 0);   /* never waits: a full queue wakes the session anyway */
+    }
+}
+
+extern "C" bool muse_session_call_register(uint32_t gen)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p || !p->message || muse_settings_hatch_token_len()) {
+        return false;   /* (a Muse token of the person's own: not Link's account, so not its device) */
+    }
+    if (s_cr.gen != gen) {
+        s_cr.gen = gen;
+        s_cr.asked = false;
+        s_cr.wait_from = 0;
+        if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
+            /* A call that replaced one: its connection is checked now, so placing the call doesn't replace it */
+            if (!ensure_connected()) {
+                s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
+                return false;
+            }
+            if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
+                /* still registered here, or the answer on its way (waited for from now) */
+                s_cr.asked = true;
+                s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
+            }
+        }
+    }
+    if (!s_cr.asked && s_cr.st == MUSE_CR_HANDING_BACK) {
+        /* Link still taking the last call's commands back: this call takes them at once, on the same stream, and
+         * Link isn't asked again (the ask out is still watched) */
+        s_cr.st = MUSE_CR_NONE;
+        s_cr.linger_until = 0;
+        muse_cr_handback_last(&s_cr.hb);
+    }
+    /* Link registering after this call did (the last call's hand-back answered late, or a reconnect): it registers
+     * again before it's placed. A hand-back already answered is done with before this call registers. */
+    cr_handback_poll();
+    cr_follow_link(p);
+    if (s_cr.drop) {
+        s_cr.drop = false;
+        drop_connection("call control send failed");   /* (the start registers again on the next connection) */
+    }
+    bool late = s_cr.wait_from && now_us() - s_cr.wait_from > MUSE_CR_REGISTER_WAIT_US;
+    if (!s_cr.asked && !late) {
+        if (!ensure_connected()) {
+            s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
+            return false;
+        }
+        if (s_cr.wait_from && now_us() - s_cr.wait_from > MUSE_CR_REGISTER_WAIT_US) {
+            return false;   /* reconnected after the wait: placed on this connection as it is */
+        }
+        s_cr.asked = true;
+        if (!cr_register(false)) {
+            if (s_cr.drop && !s_cr.wait_from) {
+                s_cr.wait_from = now_us();   /* (a send that failed: the retry is bounded too) */
+            }
+            return s_cr.drop;   /* none sent: placed; a send that failed: again on the next connection */
+        }
+        muse_cr_handback_last(&s_cr.hb);   /* (one for a lost connection: this call takes the node instead) */
+    }
+    return !muse_cr_settled(s_cr.st, s_cr.wait_from, now_us());
 }
 #endif
 
@@ -3747,10 +5040,14 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 /* Both caption paging and the rim follow the message at the playback cursor. */
 static int reply_message_at(size_t played)
 {
+    /* The one that started last by then: a message paced again (given text after another started) comes after it. */
     int message = -1;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         const msg_t &m = s_turn.msgs[i];
-        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played) message = i;
+        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played &&
+            (message < 0 || m.pcm_start >= s_turn.msgs[message].pcm_start)) {
+            message = i;
+        }
     }
     return message;
 }
@@ -3788,6 +5085,10 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
             if (s_turn.msgs[i].len) {
                 return muse_hatch_caption_at(s_turn.texts + i * TEXT_MAX, 0, out, cap);
             }
+        }
+        if (s_turn.taken_back && cap) {
+            out[0] = '\0';   /* the reply shown was taken back: nothing in its place */
+            return true;
         }
         return false;
     }

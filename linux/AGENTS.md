@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
-| `muse_api.py` | `fetch_vms` and device token refresh |
+| `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
@@ -226,6 +226,12 @@ never has a command's parameters, output or error message.
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
+- Never make `get_device_info` wait on the network: the app gives up after
+  about 3 s (#371), and `network.is_online()` can take longer than its
+  timeout. Its `network_ready`, and the network `wifi_scan` offers, come from
+  the latest answer of `pair._SystemNetwork`'s probe thread: setup opens with
+  the first answer, or as offline after 2 s, and it probes again every 10 s.
+  Provisioning checks live, on its own thread.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
 
@@ -237,10 +243,35 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
+- A 502, 503 or 504 from the edge on the upgrade means it couldn't reach the
+  VM: a suspended VM has no route until something wakes it, and `fetch_vms`
+  doesn't. (Any other 5xx is the edge's own trouble, which no wake fixes: the
+  session fails as before.) The session ends `Outcome.UNREACHABLE` and the
+  service sends `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
+  still the one the session ran with and the service isn't stopping, at most
+  once every 30 s whichever VM, then reconnects on its usual backoff. A
+  refused wake (401, 403) or one the API has no wake for (404) is logged once
+  and holds that VM's next wake off for 10 minutes. A limited wake (429, or a
+  503 with a `Retry-After`) waits its `Retry-After` (delta-seconds, or an
+  HTTP-date counted from the response's `Date`, else from this clock once it's
+  set), at least 30 s and at most an hour; a 429 without one waits twice the
+  last such wait (60 s, 120 s, ... up to an hour), until the API answers a
+  wake with a 2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff
+  growing). Every one of these waits runs up to a quarter longer at random, as
+  on the ESP32. Each VM keeps its own holds while the service moves to another
+  and back. All of it is one owner's: another owner (paired over the last with
+  the service running) starts afresh, and an answer that lands once the
+  pairing has changed holds nothing off. None of these is ever taken for a
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake"),
+  except that it reads only the IMF-fixdate form of an HTTP-date (the one
+  servers send), keeps holds for at most eight VMs (as many as a pairing
+  lists), and while all eight are live holds a ninth VM's wake off rather than
+  drop one.
+- `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
-  refresh only on a 307 or 308. Any other redirect fails the request, which
+  refresh or a wake only on a 307 or 308. Any other redirect fails the request, which
   the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
   Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
@@ -428,8 +459,14 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
-  When BlueZ has no adapter or can't turn it on (rfkill blocks it, say), it
-  raises `pair.BluetoothUnavailable` before `on_open`; the message says what to do.
+  It uses the first Bluetooth LE adapter, in BlueZ's order, that turns on, and
+  only those with an advertising slot free while any has one. When none can
+  serve setup, it tries every adapter in that order, those known to be full
+  last (one just attached may not have published its LE manager yet). If none
+  turns on, it lists them again and tries any it hasn't that isn't known to be
+  full. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
+  raises `pair.BluetoothUnavailable` before `on_open`; the message says what
+  to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
@@ -498,7 +535,7 @@ listed here. Everything else is internal and can change.
                     guide=Path("guide.md").read_text())
   ```
 - `link_client.Outcome` says how a session ended: `CLOSED`, `AUTH_REJECTED`, `FORBIDDEN`,
-  `UNPAIRED` or `STOPPED`.
+  `UNREACHABLE`, `UNPAIRED` or `STOPPED`.
 
 ### LinkSession
 
@@ -573,6 +610,16 @@ run_command=...)` is one encrypted session with a Muse VM.
   `streamed`, `done` and `bound`, which is true when the reply is known to
   answer this request. Both texts have their control characters removed,
   except tab and newline.
+- A reply's final text is its `display_text`; without one, its transcript: a
+  transcript string, or the message's own row's reply text, never commentary;
+  `content` only when the transcript has no row for the message (an empty
+  `content` says nothing). An empty `display_text` or transcript (an own row
+  with no reply text) is Muse emptying the reply on purpose: its `text` is
+  `""`. Once a reply is done, only its row (`message.assistant`) changes it: a
+  live `delta.message_done` after that changes nothing, nor does a row with
+  `display_text_ready: false`, which only shows a draft of a reply under way
+  and never empties one. These are the ESP32 clients' rules too
+  (`../protocols/test-vectors/reply-text-v1.json`, which all of them replay).
 - `complete(now)` says when Muse is done answering. `settled(now)` says when
   Muse finished the task, every reply is done and the grace period passed.
   Pass a `time.monotonic()` value as `now`.
@@ -580,8 +627,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   ignore_parentless_until=0.0)` follows a request on the chat `session_id`.
   Set `owns_chat` when the gadget owns that chat. Its acknowledgement must
   then confirm the same `session_id` and `is_thread: true`.
-- `replies` maps each answer's message ID to its latest `Reply`.
-  `abandon_reply(message_id)` stops waiting for one reply.
+- `replies` maps each answer's message ID to its latest `Reply`. A message's
+  id and the `assistant-msg-<id>` its canonical transcript rows name it by
+  are one message, kept under the id first seen; the prefix alone names none.
+  A piece naming its own message as its parent continues a reply already
+  taken (on a chat the gadget owns, it can start one), and is otherwise
+  skipped: the message's later events decide whose it is.
+  `abandon_reply(message_id)` stops waiting for one reply, named either way.
 - `acknowledge(response, follow_up=True)` binds one more user message to the
   request. Call `expect_follow_up()` before you send it. Until that
   acknowledgement arrives, the turn is neither complete nor settled.
@@ -644,6 +696,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   either. This doesn't change the call's idle tracking. No `Working(False)`
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
+- `InputSuppressed()` reports `hatch.voice.input_suppressed` only when
+  the reply gate clears the current caller item. Ignore stale, duplicate
+  and invalid IDs. The event has no payload.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
   or playing, was discarded: a barge-in, the caller talking over the reply, a
   continuation replacing it, or the call ending. `response_ids` names the
@@ -671,7 +726,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   before; `queued_bytes` raising (a stopped device) ends the call as a failed
   `write()` does. While a declared output still holds audible audio, the
   half-duplex mic gate stays shut and the end-of-call drain waits, and that
-  audio counts as activity for the idle timeout until it has played.
+  audio counts as activity for the idle timeout until it has played, unless
+  the output takes none of it for as long as its room takes to play plus a
+  frame (it has stalled).
 
 ## Say Muse, never Hatch
 

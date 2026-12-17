@@ -1462,13 +1462,14 @@ class PairingFreshPress(unittest.TestCase):
         board = (MUSE / "muse_board.c").read_text()
         source = (MUSE / "muse_input.c").read_text()
         link = (MUSE / "muse_link.c").read_text()
+        settle = block((MUSE / "muse_link.h").read_text(), "#define MUSE_LINK_PRESS_SETTLE_MS", "\n") + "\n"
         echoear = (MUSE / "boards/board_echoear.c").read_text()
         capabilities = (MUSE / "board_capabilities.c").read_text()
         code = MUSE_HARNESS
         code += block(board, "#define DEBOUNCE_SAMPLES", "#define DEBOUNCE_POLL_MS")
         code += block(board, "static bool raw_pressed(", "\nvoid muse_gpio_buttons_wait(")
         code += block(source, "/* Talk button: push-to-talk", "\n/* Keyboard menus")
-        code += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
+        code += settle + block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
         code += "\n#if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2\n" + VOCAT_CAPACITIVE_FAKES
         code += block(echoear, "static unsigned poll_buttons(", "/* Both variants")
         code += block(capabilities, "static const char *const s_capacitive_events[]", "void board_capabilities_init(")
@@ -1486,7 +1487,7 @@ class PairingFreshPress(unittest.TestCase):
                         str(out / "muse.c"), "-o", str(out / "vocat")], check=True)
         cover = COVER_HARNESS
         cover += block(link, "/* The prompt's showings", "\nconst char *muse_link_state_name(")
-        cover += block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
+        cover += settle + block(link, "/* Longer than a press takes", "\nvoid muse_link_reset_setup(")
         cover += COVER_CASES
         (out / "cover.c").write_text(cover)
         subprocess.run([*cls.cc, *flags, str(out / "cover.c"), "-o", str(out / "cover")], check=True)

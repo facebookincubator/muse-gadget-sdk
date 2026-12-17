@@ -103,6 +103,23 @@ class TaskFinished:
 TurnEvent = Union[AgentStatus, Reply, TaskFinished]
 
 
+def _final_text(payload: dict, message_id: str) -> Optional[str]:
+    """A finished message's public text, or None when the event doesn't say.
+
+    An empty ``display_text`` or transcript (a transcript string, or the message's own row with no reply text) is
+    Muse emptying the message's public view on purpose: "", never other text in its place. Without ``display_text``,
+    the transcript; ``content`` only when the transcript has no row for the message.
+    """
+    display = payload.get("display_text")
+    if isinstance(display, str):
+        return display
+    text = _own_transcript_text(payload.get("transcript"), message_id)
+    if text is not None:
+        return text
+    content = payload.get("content")
+    return content if isinstance(content, str) and content else None
+
+
 def _update_reply(reply: Reply, name: str, payload: dict) -> Reply:
     text, streamed, done = reply.text, reply.streamed, reply.done
     if name == "delta.text_append" and payload.get("text") and not done:
@@ -110,17 +127,15 @@ def _update_reply(reply: Reply, name: str, payload: dict) -> Reply:
             delta = _strip_controls(payload["text"])
             text += delta
             streamed += delta
-    if name in ("delta.message_done", "message.assistant"):
-        completed_text = payload.get("display_text")
-        if not isinstance(completed_text, str):
-            transcript = payload.get("transcript")
-            completed_text = (transcript if isinstance(transcript, str)
-                              else transcript_text(transcript, reply.message_id))
-            if not completed_text and not isinstance(transcript, str):
-                completed_text = payload.get("content")
-        if isinstance(completed_text, str):
+    # Once a reply is done, only its row (message.assistant, upserted by id) changes it: a live done event after
+    # that is a stale copy, so it neither restores text a row emptied nor empties text a row gave. A row not ready
+    # yet says nothing final: it can show a draft of a reply under way, never empty one or change one that's done.
+    if name == "message.assistant" or (name == "delta.message_done" and not done):
+        ready = name == "delta.message_done" or payload.get("display_text_ready") is not False
+        completed_text = _final_text(payload, reply.message_id)
+        if completed_text is not None and (ready or (completed_text and not done)):
             text = _strip_controls(completed_text)
-        if name == "delta.message_done" or payload.get("display_text_ready") is not False:
+        if ready:
             done = True
     reply = Reply(reply.message_id, text, streamed, done, reply.bound)
     if (len(text.encode("utf-8")) > _MAX_TEXT_BYTES
@@ -150,17 +165,13 @@ class ReplayScope:
         keys = ("message_id", "id", "task_id")
         if include_parents:
             keys += ("reply_to_message_id", "parent_message_id")
-        for key in keys:
-            value = payload.get(key)
+        values = [(key, payload.get(key)) for key in keys] + [("message_id", event.get("message_id"))]
+        for key, value in values:
             if isinstance(value, str) and value:
                 if len(value) > _MAX_ID_BYTES:
                     raise ValueError("Muse returned an oversized chat identifier")
-                result.add(("task" if key == "task_id" else "message", value))
-        value = event.get("message_id")
-        if isinstance(value, str) and value:
-            if len(value) > _MAX_ID_BYTES:
-                raise ValueError("Muse returned an oversized chat identifier")
-            result.add(("message", value))
+                # A message is one id whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
+                result.add(("task", value) if key == "task_id" else ("message", _bare_message_id(value) or value))
         return result
 
     def retire(self, ids: Iterable[tuple[str, str]]) -> None:
@@ -195,27 +206,61 @@ def _acknowledged_message_ids(response: dict) -> set[str]:
     return user_ids
 
 
-def transcript_text(value, message_id: Optional[str] = None) -> str:
-    """Read only assistant text content from Muse's structured transcript."""
+_CANONICAL_ROW_PREFIX = "assistant-msg-"   # how Muse's canonical transcript rows name the message they hold
+
+
+def _bare_message_id(message_id) -> Optional[str]:
+    """The id a message is known by, whichever form names it: without the canonical rows' prefix, which an event's own
+    id may carry too. None if it isn't one (the prefix alone names no message)."""
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    if message_id.startswith(_CANONICAL_ROW_PREFIX):
+        return message_id[len(_CANONICAL_ROW_PREFIX):] or None
+    return message_id
+
+
+def _reply_texts(content) -> list:
+    """A row's reply text: its non-empty text blocks, never commentary (a hidden aside isn't shown)."""
+    if not isinstance(content, list):
+        return []
+    return [item["text"] for item in content
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+            and item["text"]
+            and not (isinstance(item.get("recipient"), str) and item["recipient"].strip().lower() == "commentary")]
+
+
+def _assistant_rows(value) -> list:
+    messages = value.get("messages", []) if isinstance(value, dict) else []
+    if not isinstance(messages, list):
+        return []
+    return [message for message in messages if isinstance(message, dict) and message.get("role") == "assistant"]
+
+
+def _own_transcript_text(value, message_id: str) -> Optional[str]:
+    """The transcript's text for ``message_id``: a transcript string as it is, else its own row's reply text ("" for a
+    row with none); None when there's no row of the message it can read (rows without an id never are)."""
     if isinstance(value, str):
         return value
-    if not isinstance(value, dict):
-        return ""
-    messages = value.get("messages", [])
-    if not isinstance(messages, list):
-        return ""
-    assistants = [message for message in messages
-                  if isinstance(message, dict) and message.get("role") == "assistant"]
+    wanted = _bare_message_id(message_id)
+    own = [message for message in _assistant_rows(value)
+           if wanted is not None and _bare_message_id(message.get("id")) == wanted]
+    if not own or not isinstance(own[-1].get("content"), list):
+        return None
+    return "\n".join(_reply_texts(own[-1]["content"]))
+
+
+def transcript_text(value, message_id: Optional[str] = None) -> str:
+    """Read only assistant reply text from Muse's structured transcript.
+
+    With ``message_id``, only that message's own row counts (rows without an id never do), even one with no reply
+    text, so another message's text is never read in its place; without, the last assistant row with reply text."""
+    if isinstance(value, str):
+        return value
     if message_id is not None:
-        assistants = [message for message in assistants if message.get("id") == message_id]
-    if not assistants:
-        return ""
-    content = assistants[-1].get("content", [])
-    if not isinstance(content, list):
-        return ""
-    texts = [item["text"] for item in content
-             if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
-    return "\n".join(texts)
+        return _own_transcript_text(value, message_id) or ""
+    replies = [texts for texts in (_reply_texts(message.get("content")) for message in _assistant_rows(value))
+               if texts]
+    return "\n".join(replies[-1]) if replies else ""
 
 
 class MuseTurn:
@@ -259,6 +304,7 @@ class MuseTurn:
         self._unanswered_follow_up_ids: set[str] = set()
         self._follow_up_task_ids: set[str] = set()
         self._ignored_messages: dict[str, None] = {}
+        self._reply_keys: dict[str, str] = {}   # each reply's message, whichever form names it -> its key in _replies
 
     @property
     def replies(self) -> Mapping[str, Reply]:
@@ -349,7 +395,12 @@ class MuseTurn:
 
     def abandon_reply(self, message_id: str) -> None:
         """Stop waiting for one reply, such as one the gadget cannot read: it counts as done."""
-        self._replies[message_id] = replace(self._replies[message_id], done=True)
+        key = self._reply_key(message_id) or message_id
+        self._replies[key] = replace(self._replies[key], done=True)
+
+    def _reply_key(self, message_id) -> Optional[str]:
+        """The key in ``replies`` of the message ``message_id`` names, in either of its forms; None if none."""
+        return self._reply_keys.get(_bare_message_id(message_id))
 
     def complete(self, now: float) -> bool:
         """Muse is done answering: every reply is done and Muse is idle, finished or quiet.
@@ -384,8 +435,8 @@ class MuseTurn:
         status = payload.get("status")
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         message_id = payload.get("message_id")
-        reply = self._replies.get(message_id) if isinstance(message_id, str) else None
-        parent_reply = self._replies.get(parent) if isinstance(parent, str) else None
+        reply = self._replies.get(self._reply_key(message_id))
+        parent_reply = self._replies.get(self._reply_key(parent))
         parent_linked = parent in self._user_ids or (parent_reply is not None and parent_reply.bound)
         # Shared chats also carry statuses for other requests. Reject an explicit
         # foreign parent before it can change completion, activity or follow-ups.
@@ -433,37 +484,48 @@ class MuseTurn:
 
     def _message(self, name: str, event: dict, payload: dict, scoped: bool) -> list[TurnEvent]:
         message_id = payload.get("message_id") or event.get("message_id") or payload.get("id")
-        if not isinstance(message_id, str) or not message_id or payload.get("role") == "user":
+        # One identity per message: the live events' bare id and the canonical rows' "assistant-msg-" form are one
+        # message, for finding, binding, finishing, ignoring and emptying it. The reply keeps the id first seen.
+        identity = _bare_message_id(message_id)
+        if identity is None or payload.get("role") == "user":
             return []
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
-        reply = self._replies.get(message_id)
-        if (parent and parent not in self._user_ids and parent not in self._replies
-                and not (scoped and parent == message_id)):
+        key = self._reply_keys.get(identity, message_id)
+        reply = self._replies.get(key)
+        if _bare_message_id(parent) == identity:
+            # A piece naming its own message as its parent continues a reply already taken (or any on the gadget's own
+            # chat); otherwise it's skipped, and the message's later events decide whose it is.
+            if reply is None and not scoped:
+                return []
+            parent = None
+        parent_key = self._reply_key(parent)
+        if parent and parent not in self._user_ids and parent_key is None:
             if reply is None:
-                self._ignore(message_id)
+                self._ignore(identity)
             return []
         if reply is None:
-            if message_id in self._ignored_messages or (
+            if identity in self._ignored_messages or (
                     not parent and time.monotonic() < self._ignore_parentless_until):
-                self._ignore(message_id)
+                self._ignore(identity)
                 return []
             if len(self._replies) >= _MAX_MESSAGES:
                 raise ValueError("Muse returned too many messages for one request")
             reply = Reply(message_id)
         bound = reply.bound or scoped
         if parent:
-            parent_reply = self._replies.get(parent)
+            parent_reply = self._replies.get(parent_key)
             bound = scoped or parent in self._user_ids or (parent_reply is not None and parent_reply.bound)
         self.last_activity = time.monotonic()
         reply = _update_reply(replace(reply, bound=bound), name, payload)
-        self._replies[message_id] = reply
+        self._replies[key] = reply
+        self._reply_keys[identity] = key
         if name == "delta.message_done" or (
                 name == "message.assistant" and payload.get("display_text_ready") is not False):
             self._unanswered_follow_up_ids.discard(parent)
         return [reply]
 
     def _ignore(self, message_id: str) -> None:
-        """Drop every later event of ``message_id``, even one that names no parent."""
+        """Drop every later event of the message ``message_id`` (its bare id), even one that names no parent."""
         self._ignored_messages.pop(message_id, None)
         self._ignored_messages[message_id] = None
         if len(self._ignored_messages) > _MAX_IGNORED_MESSAGES:

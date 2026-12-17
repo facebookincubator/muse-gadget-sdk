@@ -44,6 +44,9 @@
 #if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
 #include "voice.h"   // vol= (the bench volume)
 #endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+#include "wake_word.h"   // wake.on, wake.off and status
+#endif
 
 // The chip's own USB port, where it has one and the log goes to it.
 #define USJ_CONSOLE (SOC_USB_SERIAL_JTAG_SUPPORTED && \
@@ -130,6 +133,10 @@ bool sdk_token_console_command(const char *line) {
 #if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
     // The bench volume (RAM only); the Muse boards' console has its own.
     if (voice_volume_word(line)) return true;
+#endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+    // wake, wake.on and wake.off, and the status the web flasher reads.
+    if (wake_word_console(line)) return true;
 #endif
     // hang=task|int (the watchdogs' hardware check: a task or interrupt watchdog reset
     // on purpose, muse_restart_test_hang). USB only: the Nordic UART doesn't

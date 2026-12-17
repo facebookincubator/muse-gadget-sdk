@@ -70,9 +70,13 @@ bool muse_ui_run_in_lvgl(void (*fn)(const char *arg), const char *arg);
 
 /* Slide back to the face (e.g. when a talk starts). */
 void muse_ui_show_face(void);
+/* The passcode keypad came up or went (its own module, LVGL's task): a touch already down then presses nothing on
+ * what's shown now, and one that goes down after does (the frame's own check would come a frame late). */
+void muse_ui_cards_changed(void);
 /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
 void muse_ui_set_swipe_enabled(bool enabled);
-/* Temporarily applies a brightness while a slider is dragged. */
+/* Temporarily applies a brightness while a slider is dragged; < 0 ends the preview without writing the panel (the
+ * screen's own level returns with its next lit frame, so a dark screen stays dark). */
 void muse_ui_preview_brightness(int pct);
 /* Whether this screen's replies follow the Text size setting: a bigger
  * screen's reading page, or a small one's full-screen reply. */
@@ -132,6 +136,8 @@ void muse_ui_request_snapshot(void);
 bool muse_ui_update_prompt_shown(void);
 /* A card that asks for a press or a code is up: pairing, an update, or the passcode keypad. Any task. */
 bool muse_ui_card_shown(void);
+/* The Settings > Display > Rotation row the screen runs: the saved one once the board applied it at boot, else 0. */
+int muse_ui_rotation(void);
 #if CONFIG_LV_USE_SNAPSHOT
 /* Bench-only, from any task: select the touch tile without pretending a/s
  * are touch-menu navigation. No effect on non-touch boards. */

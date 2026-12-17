@@ -607,6 +607,7 @@ typedef struct {
     char key[72];               /* the VM's message_id, or "" */
     int role;                   /* GADGET_ROLE_ */
     bool done, cut;
+    bool persisted;             /* its ready row came: a live done after it doesn't change its text */
     bool told_text;             /* a CHAT_TEXT is out that the app hasn't read the text since */
     bool dirty;                 /* clean is out of date */
     bool history;               /* from GET /chat/history */
@@ -625,7 +626,11 @@ typedef struct {
     int count;
     int32_t next_id;
     int busy;                   /* -1 until a status says */
-    uint64_t last_seq;
+    /* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+     * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+    uint64_t last_seq, last_user_seq, last_reply_seq;
+    char gone[2][72];           /* replies emptied by their row before any of them was kept: their live events too */
+    unsigned ngone;
     uint32_t conn;
     chat_post_fn post;
     void *post_ctx;
@@ -639,7 +644,9 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
     }
     s->next_id = next_id > 0 ? next_id : 1;
     s->busy = -1;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
+    memset(s->gone, 0, sizeof(s->gone));
+    s->ngone = 0;
     s->conn = 0;
     s->post = post;
     s->post_ctx = ctx;
@@ -649,7 +656,7 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
 static void chat_store_connected(chat_store_t *s)
 {
     s->conn++;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
 }
 
 static bool tell(chat_store_t *s, int what, int value)
@@ -741,7 +748,7 @@ static chat_msg_t *chat_add(chat_store_t *s, int pos, int role, const char *key,
     s->next_id = s->next_id >= 0x7FFFFFF0 ? 1 : s->next_id + 1;
     snprintf(m->key, sizeof(m->key), "%s", key);
     m->role = role;
-    m->done = m->cut = m->told_text = false;
+    m->done = m->cut = m->told_text = m->persisted = false;
     m->dirty = true;
     m->history = history;
     m->conn = s->conn;
@@ -832,11 +839,13 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         if (strcmp(r->type, "event")) {
             return;
         }
+        uint64_t *last = !strcmp(r->event, "message.user") ? &s->last_user_seq
+                         : !strcmp(r->event, "message.assistant") ? &s->last_reply_seq : &s->last_seq;
         if (r->seq) {
-            if (r->seq <= s->last_seq) {
+            if (r->seq <= *last) {
                 return;   /* seen already */
             }
-            s->last_seq = r->seq;
+            *last = r->seq;
         }
     }
     const char *ev = r->event;
@@ -879,6 +888,18 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
+    bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
+    bool row = final && !done_ev && ready;   /* the message's own row, not a live event */
+    bool emptied = row && r->text_rank == 3 && !r->text_len;
+    if (!m && r->id[0]) {
+        bool gone = !strcmp(r->id, s->gone[0]) || !strcmp(r->id, s->gone[1]);
+        if (emptied && !gone) {
+            snprintf(s->gone[s->ngone++ % 2], sizeof(s->gone[0]), "%s", r->id);
+        }
+        if (emptied || (gone && !row)) {
+            return;   /* its live events after its emptied row don't bring it back; only a row with text does */
+        }
+    }
     if (!m) {
         if ((final || append) && !r->text_len) {
             return;
@@ -898,8 +919,13 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
-    bool changed = r->text_len && chat_set_text(m, r->text, r->text_len, r->text_cut);
-    bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
+    /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. The row
+     * outranks a live done coming after it, which may carry what streamed. */
+    bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&
+                   chat_set_text(m, r->text, r->text_len, r->text_cut);
+    if (row && (r->text_len || emptied)) {
+        m->persisted = true;   /* a row with text, or emptied on purpose: one with none at all leaves it as it was */
+    }
     if (ready && (!m->done || changed)) {
         m->done = true;
         tell(s, GADGET_CHAT_DONE, m->id);

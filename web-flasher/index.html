@@ -113,6 +113,7 @@ limitations under the License.
       border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.5rem;
     }
     .settings-grid output { min-width: 3.5rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .settings-grid [hidden] { display: none; }
     fieldset.bare { border: 0; padding: 0; margin: 0; min-width: 0; }
     .button-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
     .device-line { margin: 0.75rem 0 0; font-size: 0.9rem; }
@@ -234,7 +235,7 @@ limitations under the License.
 
     <details class="card" id="settings">
       <summary data-i18n="settings.summary">Device settings</summary>
-      <p class="note" data-i18n="settings.intro">Read a gadget's screen and sound settings over USB and change them. For boards with the Muse screen UI, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.</p>
+      <p class="note" data-i18n="settings.intro">Read a gadget's settings over USB and change them: screen and sound on boards with the Muse screen UI, and the "Hey Muse" wake word on boards that have one, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.</p>
       <div class="button-row">
         <button id="settings-connect" class="button secondary" data-i18n="settings.connect" disabled>Connect to gadget</button>
         <button id="settings-reload" class="button secondary" hidden data-i18n="settings.reload">Reload</button>
@@ -244,29 +245,33 @@ limitations under the License.
       <form id="settings-form" hidden>
         <fieldset id="settings-fields" class="bare">
           <div class="settings-grid">
-            <label for="set-brightness" data-i18n="setting.brightness">Brightness</label>
-            <div class="control">
+            <label id="label-brightness" for="set-brightness" data-i18n="setting.brightness">Brightness</label>
+            <div id="control-brightness" class="control">
               <input id="set-brightness" type="range" min="10" max="100" step="1">
               <output id="out-brightness" for="set-brightness"></output>
             </div>
-            <label for="set-sleep" data-i18n="setting.sleep">Screen sleep</label>
-            <div class="control">
+            <label id="label-sleep" for="set-sleep" data-i18n="setting.sleep">Screen sleep</label>
+            <div id="control-sleep" class="control">
               <input id="set-sleep" type="number" min="0" max="3600" step="1" inputmode="numeric" required>
               <span class="note" data-i18n="setting.sleepUnit">seconds; 0 keeps it on</span>
             </div>
-            <label for="set-volume" data-i18n="setting.volume">Speaker volume</label>
-            <div class="control">
+            <label id="label-volume" for="set-volume" data-i18n="setting.volume">Speaker volume</label>
+            <div id="control-volume" class="control">
               <input id="set-volume" type="range" min="0" max="100" step="1">
               <output id="out-volume" for="set-volume"></output>
             </div>
-            <label for="set-speaker" data-i18n="setting.speaker">Speaker</label>
-            <div class="control">
+            <label id="label-speaker" for="set-speaker" data-i18n="setting.speaker">Speaker</label>
+            <div id="control-speaker" class="control">
               <input id="set-speaker" type="checkbox"> <span class="note" data-i18n="setting.speakerOn">On</span>
             </div>
-            <label for="set-mic_gain" data-i18n="setting.mic_gain">Microphone gain</label>
-            <div class="control">
+            <label id="label-mic_gain" for="set-mic_gain" data-i18n="setting.mic_gain">Microphone gain</label>
+            <div id="control-mic_gain" class="control">
               <input id="set-mic_gain" type="range" min="0" max="36" step="1">
               <output id="out-mic_gain" for="set-mic_gain"></output>
+            </div>
+            <label id="label-wake_word" for="set-wake_word" data-i18n="setting.wake_word">Wake word</label>
+            <div id="control-wake_word" class="control">
+              <input id="set-wake_word" type="checkbox"> <span class="note" data-i18n="setting.wake_wordOn">Listen for "Hey Muse"</span>
             </div>
           </div>
         </fieldset>

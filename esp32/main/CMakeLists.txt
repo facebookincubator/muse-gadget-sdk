@@ -44,6 +44,8 @@ set(GADGET_SRCS
     "mg_face_core.c"
     "mg_face_jpeg.c"
     "session_image_core.c"
+    "daily_wake.c"
+    "daily_wake_core.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"
@@ -63,6 +65,7 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
 endif()
 
 set(GADGET_REQUIRES
+    muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash
     network_proxy
     muse_restart
@@ -160,11 +163,19 @@ if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
 endif()
 
+# A product component can implement error_report.h in place of
+# error_report.c (docs/product-integration.md).
+idf_build_get_property(error_report_component PRODUCT_ERROR_REPORT_COMPONENT)
+if(error_report_component)
+    if(NOT error_report_component MATCHES "^[A-Za-z0-9_]+$" OR error_report_component STREQUAL "main")
+        message(FATAL_ERROR "PRODUCT_ERROR_REPORT_COMPONENT must name one external component")
+    endif()
+    list(APPEND GADGET_REQUIRES ${error_report_component})
 # Just before ota.c: libmain's objects link in this order (main.c pulls this
 # one in), so ota.c's retained OTA boot request links after the crash record and
 # does not move it. An image that an OTA or rollback moves to reads the record
 # at the address the last one wrote it.
-if(CONFIG_HOMEHUB_ERROR_REPORT)
+elseif(CONFIG_HOMEHUB_ERROR_REPORT)
     list(FIND GADGET_SRCS "ota.c" ota_index)
     list(INSERT GADGET_SRCS ${ota_index} "error_report.c")
 endif()
@@ -212,6 +223,12 @@ if(CONFIG_HOMEHUB_VOICE)
         "voice_player.c"
     )
     include("voice_board_select.cmake")
+    if(CONFIG_MUSE_WAKEWORD_ENABLE AND NOT CONFIG_MUSE_ENABLED)
+        # "Hey Muse" on the Link voice path: the runner and session helpers
+        # come from components/muse_wakeword (it registers empty when the
+        # wake word is off, so the requirement below is always safe).
+        list(APPEND GADGET_SRCS "wake_word.c")
+    endif()
 endif()
 
 idf_component_register(
@@ -331,9 +348,9 @@ endif()
 # error_report.c records the fault in retained RAM before ESP-IDF's panic
 # handler prints and resets.
 if(CONFIG_HOMEHUB_ERROR_REPORT)
-    # error_report.c notes the fault from muse_restart's panic wrapper
-    # (muse_crashrec_panic_hook): a second --wrap=esp_panic_handler would
-    # define the wrapper twice.
+    # error_report.c, or the product's PRODUCT_ERROR_REPORT_COMPONENT, notes the
+    # fault from muse_restart's panic wrapper (muse_crashrec_panic_hook): a
+    # second --wrap=esp_panic_handler would define the wrapper twice.
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,-u,muse_crashrec_panic_hook")
 endif()
 

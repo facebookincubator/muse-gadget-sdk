@@ -596,11 +596,18 @@ statuses, `link_pairing.c` session, `app.c` phases):
   gadget whole; its commit record carries the erase (flag 0x40) until it's
   done, and boot finishes it first if a power loss or a failed erase left it
   owed (`mg_setup_owner_resume()`). `auth_ok` goes out only once that erase
-  is done: one that fails answers `error_storage`, so the new owner never
-  saves a setting the owed erase would take later. A first setup keeps what
-  was set before it but drops a crash breadcrumb from before it, before its
-  commit, live copy too (`mg_app_crash_forget()`; not erased, nothing is
-  stored).
+  is done: one that fails answers `error_storage` and unpairs as Forget does,
+  so nothing of the new setup stays and its session ends (their settings go
+  first: if they, or the set itself, still can't, the new set stays with the
+  erase owed). While it's owed (after a boot that couldn't finish it too),
+  nothing saves the settings or the clock (`mg_setup_store_owner_due()`), nor
+  a crash breadcrumb at boot (`mg_health_persist()`, before the store's load,
+  reads the record itself: `mg_setup_store_owner_due_before_load()`), so
+  the owed erase never takes what the new owner set, and an owner's forget
+  never reads their clock offset back from a copy it couldn't erase. A first
+  setup keeps what was set before it but drops a crash breadcrumb from before
+  it, before its commit, live copy too (`mg_app_crash_forget()`; not erased,
+  nothing is stored).
 - **Reset**: on a cold boot (power-on, the reset pin; never a wake from
   System OFF, so a talk from off can't do it),
   hold the button `CONFIG_MG_RESET_HOLD_MS` (5 s) until the LED flickers

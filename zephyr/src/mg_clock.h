@@ -46,6 +46,9 @@
 
 /* Loads the persisted offset and flags. */
 void mg_clock_load(void);
+/* An owner's forget: their offset and flags go from RAM, never read back
+ * from a stored copy whose erase failed. */
+void mg_clock_forget(void);
 /* Writes a waiting offset/flags change (setup's commit, a planned power off). */
 void mg_clock_flush(void);
 /* This connection's token proof matched: clock offset/flags it set before
