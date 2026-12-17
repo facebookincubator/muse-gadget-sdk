@@ -76,7 +76,7 @@ static void check_approval_header(const char *text)
 
 static void check_volume_caption_priority(void)
 {
-    muse_state_set_caption("");
+    muse_state_set_caption("%s", "");
     muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
     update_status(MUSE_MODE_IDLE, 7.0f);
     volume_watch();   /* seed the change counter, as the frame does */
