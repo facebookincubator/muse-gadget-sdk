@@ -1239,6 +1239,13 @@ static void a_stale_emptied_done_after_a_widget_only_row_leaves_it(void) {
     now += 4000000; pump();
     assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
 }
+/* A widget-only done, then its message's row naming itself as the parent, with text: the text shows. */
+static void a_self_parented_row_after_a_widget_only_done_shows(void) {
+    begin(); release(); note_ack();
+    delta("message_done","a","note","[[hatch_widget:w]]");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"parent_message_id\":\"a\",\"display_text\":\"Four.\"}}\n");
+    assert_replied("Four.");
+}
 static void widget_references_match_stripped_rows(void) {
     parity_snap_t plain, wid;
 
@@ -1446,6 +1453,7 @@ int main(int argc,char **argv) {
     case 65: a_widget_only_final_named_anothers_or_emptied_goes(); break;
     case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
     case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
+    case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1685,3 +1693,6 @@ int main(int argc,char **argv) {
 
     def test_a_stale_emptied_done_after_a_widget_only_row_leaves_it(self):
         self.run_case(67)
+
+    def test_a_self_parented_row_after_a_widget_only_done_shows(self):
+        self.run_case(70)

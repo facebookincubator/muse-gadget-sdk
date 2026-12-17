@@ -727,9 +727,10 @@ static void subscription_event(void)
     if (s_row.seq) *last = s_row.seq;
     if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
     if (!strcmp(s_row.reply_to, s_row.msg)) {
-        /* A piece naming its own message as its parent continues one already taken (streaming, or queued); otherwise
-         * it's skipped, and the message's later events decide whose it is. */
-        if (strcmp(s_delta.msg, s_row.msg) && !id_in(s_queued, s_row.msg)) return;
+        /* A piece naming its own message as its parent continues one already taken (streaming, or its final went to
+         * the voice task, a widget-only one too); otherwise it's skipped, and the message's later events decide whose
+         * it is. */
+        if (strcmp(s_delta.msg, s_row.msg) && !finished(s_row.msg)) return;
         s_row.reply_to[0] = '\0';
     }
     bool append = !strcmp(s_row.event, "delta.text_append");
