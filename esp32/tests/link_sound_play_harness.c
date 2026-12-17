@@ -277,6 +277,14 @@ static noise_ctrl_req_hdr_cb g_hdr_cb;
 static char g_content_range[64];
 static void *g_ctx;
 static int64_t g_id;
+// A scripted reply for one request (by request number), overriding the fake daemon's.
+static struct scripted_reply {
+    bool on;
+    int status;
+    size_t pos, end;
+    const char *cr, *etag, *clen;   // etag "": none sent; NULL: the daemon's own
+} g_script[MAX_REQUESTS];
+static const char *g_reply_etag, *g_clen;
 static bool g_answering, g_head_sent;
 static int g_status;
 static size_t g_pos, g_end;
@@ -345,6 +353,16 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
         snprintf(g_content_range, sizeof(g_content_range), "bytes */%zu", g_cr_star_total);
     }
     if ((g_cr_from && g_requests < g_cr_from) || (g_cr_until && g_requests > g_cr_until)) g_content_range[0] = '\0';
+    g_reply_etag = g_clen = NULL;
+    if (g_script[g_requests - 1].on) {
+        struct scripted_reply *s = &g_script[g_requests - 1];
+        g_status = s->status;
+        g_pos = s->pos;
+        g_end = s->end;
+        snprintf(g_content_range, sizeof(g_content_range), "%s", s->cr ? s->cr : "");
+        g_reply_etag = s->etag;
+        g_clen = s->clen;
+    }
     return ++g_id;
 }
 
@@ -370,7 +388,12 @@ static void vm_tick(void) {
     if (!g_head_sent && g_content_range[0] && !g_no_content_range) {
         g_hdr_cb(g_ctx, "Content-Range", strlen("Content-Range"), g_content_range, strlen(g_content_range));
     }
-    if (!g_head_sent && g_etag[0] && g_status != 404) {
+    if (!g_head_sent && g_clen) {
+        g_hdr_cb(g_ctx, "Content-Length", strlen("Content-Length"), g_clen, strlen(g_clen));
+    }
+    if (!g_head_sent && g_reply_etag) {
+        if (g_reply_etag[0]) g_hdr_cb(g_ctx, "ETag", strlen("ETag"), g_reply_etag, strlen(g_reply_etag));
+    } else if (!g_head_sent && g_etag[0] && g_status != 404) {
         g_hdr_cb(g_ctx, "ETag", strlen("ETag"), g_etag, strlen(g_etag));
     }
     g_head_sent = true;
@@ -565,6 +588,7 @@ static void reset(size_t file_len) {
     g_owner = 5;
     g_clip_requests = 0;
     g_jobs = 0;
+    memset(g_script, 0, sizeof(g_script));
     g_now_us = 1000000;
 }
 
@@ -679,6 +703,53 @@ static void test_content_range_holds_the_file_still(void) {
         CHECK(g_requests == 1 && !g_decodes, "stopped at the first range");
         expect_dropped();
     }
+}
+
+static void script(int request, int status, size_t pos, size_t end, const char *cr) {
+    g_script[request] = (struct scripted_reply){true, status, pos, end, cr, NULL, NULL};
+}
+
+static void test_a_short_or_mislabelled_range_isnt_the_file(void) {
+    // A 206 shorter than asked, with no size: the rest is asked for, not taken as the end.
+    reset(40000);
+    g_no_content_range = true;
+    script(0, 206, 0, 1000, NULL);
+    expect_played(play("a.mp3"), 40000, false);
+    // Content-Range must name the bytes that came, its end included.
+    const char *ends[] = {"bytes 0-0/40000", "bytes 0-39999/40000"};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        reset(40000);
+        script(0, 206, 0, MAX_BODY, ends[i]);
+        expect_error(play("a.mp3"), "download_failed", "the VM sent another part of the file than was asked for");
+        CHECK(!g_decodes, "nothing decoded");
+        expect_dropped();
+    }
+    // A 200 shorter than its Content-Length, and a 416 naming bytes that weren't read.
+    reset(40000);
+    script(0, 200, 0, 1000, NULL);
+    g_script[0].clen = "40000";
+    expect_error(play("a.mp3"), "download_failed", "the VM sent another part of the file than was asked for");
+    expect_dropped();
+    reset(40000);
+    g_cr_from = 2;
+    script(1, 416, 0, 0, "bytes */40000");
+    expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
+    expect_dropped();
+    // Once an ETag is seen every later range names it, the one it first appears on included.
+    reset(40000);
+    snprintf(g_etag, sizeof(g_etag), "\"v1\"");
+    script(1, 206, MAX_BODY, 2 * MAX_BODY, "bytes 16384-32767/40000");
+    g_script[1].etag = "";
+    expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
+    expect_dropped();
+    reset(40000);
+    script(1, 206, MAX_BODY, 2 * MAX_BODY, "bytes 16384-32767/40000");
+    g_script[1].etag = "\"v1\"";
+    script(2, 206, 2 * MAX_BODY, 40000, "bytes 32768-39999/40000");
+    g_script[2].etag = "\"v2\"";
+    expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
+    CHECK(!strcmp(g_if_range[2], "\"v1\""), "If-Range '%s'", g_if_range[2]);
+    expect_dropped();
 }
 
 static void test_a_daemon_that_ignores_range(void) {
@@ -1157,6 +1228,7 @@ int main(void) {
     test_a_file_of_whole_ranges_ends_at_its_size();
     test_content_range_holds_the_file_still();
     test_once_sized_every_range_must_say_so();
+    test_a_short_or_mislabelled_range_isnt_the_file();
     test_an_etag_holds_a_same_size_file_still();
     test_a_daemon_that_ignores_range();
     test_a_missing_file_and_other_statuses();

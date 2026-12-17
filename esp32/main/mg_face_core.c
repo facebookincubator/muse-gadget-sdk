@@ -100,6 +100,7 @@ void face_head_header(face_head_t *h, const char *name, size_t name_len, const c
             if (ranged) {
                 h->range_start_ok = true;
                 h->range_start = first;
+                h->range_end = last;
             }
         }
     } else if (name_is(name, name_len, "Content-Length")) {

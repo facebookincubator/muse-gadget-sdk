@@ -81,7 +81,8 @@ typedef struct {
     int status;
     bool complete, too_large, not_sent, timed_out;
     bool sized, start_ok;   /* Content-Range gave the file's size, and the range's start */
-    uint32_t total, start;
+    uint32_t total, start, end, content_length;
+    bool have_length;
     char etag[FACE_ETAG_MAX];   /* strong only */
 } reply_t;
 
@@ -258,6 +259,9 @@ static void get_range(const job_t *job, const char *url, size_t off, uint8_t *bu
     out->total = s_rx.head.total;
     out->start_ok = s_rx.head.range_start_ok;
     out->start = s_rx.head.range_start;
+    out->end = s_rx.head.range_end;
+    out->content_length = s_rx.head.content_length;
+    out->have_length = s_rx.head.have_length;
     snprintf(out->etag, sizeof(out->etag), "%s", s_rx.head.etag);
     xSemaphoreGive(s_rx.lock);
     out->not_sent = !id;
@@ -307,7 +311,7 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
                                                   : "the connection to the VM dropped");
         }
         if (r.status == 416) {
-            if (sized) {
+            if (sized || (r.sized && r.total != len)) {
                 return fail(o, "download_failed", MSG_CHANGED);
             }
             break;   /* starts at the end: an empty file, or the last range was full */
@@ -318,9 +322,9 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
         if (r.status != 206 && !(r.status == 200 && len == 0)) {
             return fail(o, "download_failed", "the VM answered HTTP %d", r.status);
         }
-        if (!len) {
+        if (!etag[0]) {
             snprintf(etag, sizeof(etag), "%s", r.etag);
-        } else if (etag[0] && r.etag[0] && strcmp(r.etag, etag)) {
+        } else if (strcmp(r.etag, etag)) {
             return fail(o, "download_failed", MSG_CHANGED);
         }
         if (r.status == 206 && (sized || r.sized)) {
@@ -335,15 +339,18 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
             if (total > SOUND_MAX_BYTES) {
                 return fail(o, "too_large", MSG_TOO_LARGE);
             }
-            if (r.len != (total - len < want ? total - len : want)) {
+            if (r.len != (total - len < want ? total - len : want) || !r.len || r.end != len + r.len - 1) {
                 return fail(o, "download_failed", MSG_OTHER_PART);
             }
+        }
+        if (r.status == 200 && r.have_length && r.content_length != r.len) {
+            return fail(o, "download_failed", MSG_OTHER_PART);
         }
         if (!room) {
             break;   /* the byte past the cap: none */
         }
         len += r.len;
-        if (r.status == 200 || r.len < want || (sized && len == total)) {
+        if (r.status == 200 || !r.len || (sized && len == total)) {
             break;
         }
     }

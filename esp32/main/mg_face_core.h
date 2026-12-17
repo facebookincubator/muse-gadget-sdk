@@ -70,6 +70,7 @@ typedef struct {
     char etag[FACE_ETAG_MAX]; /* strong only ("" for none or W/) */
     bool range_start_ok;      /* a 206's Content-Range starts where asked */
     uint32_t range_start;
+    uint32_t range_end;
 } face_head_t;
 
 void face_head_reset(face_head_t *h);
