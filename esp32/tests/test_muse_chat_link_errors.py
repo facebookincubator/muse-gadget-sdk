@@ -960,8 +960,8 @@ static void widget_references(void) {
     begin(); release(); note_ack();
     final("w1","note","Here is your summary. [[hatch_widget:widget-00000000-0000-4000-8000-000000000000]]");
     assert_replied("Here is your summary.");
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_REPLY);
     assert(!strcmp(text,"Here is your summary.") && !strstr(text,"[["));
     now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
 
@@ -1045,9 +1045,9 @@ static void widget_references(void) {
     assert(s_turn.phase==T_REPLY && s_turn.replied && s_turn.quiet && !s_turn.text[0]);
     now += 4000000; pump();
     assert(s_turn.phase==T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_DONE);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_NONE);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_DONE);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_NONE);
 
     now = 1000000;
     begin(); release(); note_ack();
@@ -1056,8 +1056,8 @@ static void widget_references(void) {
     now = s_turn.t_end + REPLY_TIMEOUT_US + 1;
     pump();
     assert(s_turn.phase==T_IDLE && !strcmp(s_turn.error, "NO REPLY FROM MUSE"));
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_ERROR);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_ERROR);
 
     /* 7. Repro 1: a question followed by a widget-only delta.message_done keeps the question
      * and settles normally (raw display_text is non-empty, not emptied on purpose). */
@@ -1092,7 +1092,7 @@ static void widget_references(void) {
     final("f1","","Wrong answer");
     pump();
     assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 
     /* 10. Pre-ACK foreign widget-only row followed by a pre-ACK parentless done for the same
      * message: the persisted widget row outranks the live done so its foreign parent stays and
@@ -1104,7 +1104,7 @@ static void widget_references(void) {
     note_ack();
     pump();
     assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 
     /* 11. Question arriving as a live done, then its persisted widget-only row before pump():
      * coalescing preserves the waiting question text instead of overwriting it with empty. */
@@ -1137,7 +1137,7 @@ static void widget_references(void) {
     note_ack();
     pump();
     assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 
     /* 14. Draft streamed, Final shown, then widget-only persisted row for the same message:
      * keeps "Final" instead of reviving the older streamed "Draft" from s_delta. */
@@ -1188,8 +1188,8 @@ typedef struct {
 static void parity_drain_evs(parity_snap_t *s) {
     s->nev = 0;
     while (s->nev < 8) {
-        int e = muse_hatch_turn_event(s->ev_txt[s->nev], sizeof(s->ev_txt[0]));
-        if (e == MUSE_HATCH_EV_NONE) break;
+        int e = muse_chat_turn_event(s->ev_txt[s->nev], sizeof(s->ev_txt[0]));
+        if (e == MUSE_CHAT_EV_NONE) break;
         s->evs[s->nev++] = e;
     }
 }
@@ -1215,7 +1215,7 @@ static void a_widget_only_final_named_anothers_or_emptied_goes(void) {
         pump(); now += 4000000; pump();
         assert(s_turn.phase==T_REPLY && !s_turn.replied);
         final("b","note","Noon"); assert_replied("Noon");
-        muse_hatch_turn_cancel();
+        muse_chat_turn_cancel();
     }
 }
 /* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
@@ -1304,7 +1304,7 @@ static void widget_references_match_stripped_rows(void) {
         parity_drain_evs(s);
     }
     parity_assert_same(&plain, &wid);
-    assert(!strcmp(wid.text, "Hello") && wid.t_show == 4400000 && wid.nev == 3 && wid.evs[1] == MUSE_HATCH_EV_REPLY && !strcmp(wid.ev_txt[1], "Hello"));
+    assert(!strcmp(wid.text, "Hello") && wid.t_show == 4400000 && wid.nev == 3 && wid.evs[1] == MUSE_CHAT_EV_REPLY && !strcmp(wid.ev_txt[1], "Hello"));
 
     /* 4a. Envelope display_text + payload widget-only content: payload content is rank 2 (never retracts). */
     for (int pass = 0; pass < 2; pass++) {
@@ -1335,14 +1335,14 @@ static void widget_references_match_stripped_rows(void) {
     sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"display_text\":\"[[hatch_widget:e2]]\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"text\":\"Hello\"}}\n");
     pump();
     assert(s_turn.phase == T_REPLY && s_turn.replied && !strcmp(s_turn.text, "Hello"));
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 
     now = 6000000;
     begin(); release(); note_ack();
     sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"display_text\":\"\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"text\":\"Hello\"}}\n");
     pump();
     assert(!s_turn.text[0] && !s_turn.replied);
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 
     /* 5. Widget-only reply settles quietly at ~3 s (SETTLE_US); follow-up text arriving before
      * SETTLE_US starts the reading clock (t_show) at the first visible text. */
@@ -1353,7 +1353,7 @@ static void widget_references_match_stripped_rows(void) {
     now += 4000000; pump();
     assert(s_turn.phase == T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
     parity_drain_evs(&wid);
-    assert(wid.nev == 2 && wid.evs[0] == MUSE_HATCH_EV_SENT && wid.evs[1] == MUSE_HATCH_EV_DONE);
+    assert(wid.nev == 2 && wid.evs[0] == MUSE_CHAT_EV_SENT && wid.evs[1] == MUSE_CHAT_EV_DONE);
 
     now = 7000000;
     begin(); release(); note_ack();
@@ -1377,7 +1377,7 @@ static void widget_retraction_matches_stripped_review(void) {
     assert(!strcmp(s_turn.text, "First Second") && nkept == 2 && !strcmp(kept[0], "a") && !strcmp(kept[1], "b"));
     final("a","note",""); pump();
     assert(!strcmp(s_turn.text, "Second") && nkept == 1 && !strcmp(kept[0], "b"));
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
 }
 #endif
 int main(int argc,char **argv) {
