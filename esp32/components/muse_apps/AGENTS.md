@@ -270,7 +270,7 @@ of Link's three slots: a chat subscription plus another request. Requests
 carry `x-request-id` and `x-app-id`; refusals log status and the start of the
 body. State files are written whole in one multipart `POST /fs/upload`, the
 gadget's write route (`/fs/write` is the owner's). Chat holds eight
-messages (about 70 KB of the budget), with one unread `CHAT_TEXT` at a time.
+messages (about 80 KB of the budget), with one unread `CHAT_TEXT` at a time.
 
 Installed apps use the 2 MB `apps` LittleFS partition, up to 24 apps. Each
 `<sha256>.wasm` is written before `catalog.json` names it; the catalog is
