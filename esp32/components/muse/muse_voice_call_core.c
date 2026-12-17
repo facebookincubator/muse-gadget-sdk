@@ -1203,6 +1203,13 @@ uint8_t muse_vc_reply_gate_take_flush(muse_vc_reply_gate_t *g)
     return f;
 }
 
+bool muse_vc_reply_gate_take_dropped(muse_vc_reply_gate_t *g)
+{
+    bool d = g->dropped;
+    g->dropped = false;
+    return d;
+}
+
 const char *muse_vc_reply_gate_open_response(const muse_vc_reply_gate_t *g)
 {
     return g->response[0] && g->response_open ? g->response : NULL;
@@ -1232,6 +1239,7 @@ void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g)
 {
     gate_silence(g);
     g->item[0] = '\0';
+    g->dropped = false;
     g->n_hold = 0;
     g->hold_full = false;
     g->hold_last[0] = '\0';
@@ -1457,8 +1465,13 @@ void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev
         break;
     case MUSE_VC_EV_INPUT_SUPPRESSED:
         if (g->item[0] && take_id(ev->item_id, item, sizeof(item)) && !strcmp(item, g->item)) {
-            /* Side speech: no turn, nothing for it plays. */
+            /* Side speech, or committed input Muse abandoned: no turn,
+             * nothing for it plays. If it was what the latest hold said,
+             * the caller has to say it again. */
             gate_silence(g);
+            if (!strcmp(item, g->hold_last)) {
+                g->dropped = true;
+            }
             g->item[0] = '\0';
         }
         break;
@@ -1507,6 +1520,21 @@ static bool turn_started(muse_vc_turns_t *t, const muse_vc_event_t *ev, char ite
     int seen = turn_seen(t, submission, item);
     if (seen) {
         return seen > 0;
+    }
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (t->dropped[i][0] && !strcmp(t->dropped[i], item)) {
+            /* The item was suppressed before its turn arrived: the turn is
+             * acknowledged but never opens (nothing will settle it). It moves
+             * to the settled ring, so a repeat matches as settled. */
+            t->dropped[i][0] = '\0';
+            memcpy(t->settled[t->settled_next].submission, submission, sizeof(submission));
+            memcpy(t->settled[t->settled_next].item, item, MUSE_VC_TURN_ID_MAX);
+            t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+            if (t->n_settled < MUSE_VC_MAX_TURNS) {
+                t->n_settled++;
+            }
+            return true;
+        }
     }
     if (t->n_active == MUSE_VC_MAX_TURNS) {
         return false;
@@ -1564,6 +1592,50 @@ static bool settled_before(const muse_vc_turns_t *t, const muse_vc_event_t *ev)
             return true;
         }
     }
+    return false;
+}
+
+/* Moves active turn `at` to the settled ring. */
+static void retire_at(muse_vc_turns_t *t, int at)
+{
+    t->settled[t->settled_next] = t->active[at];
+    t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+    if (t->n_settled < MUSE_VC_MAX_TURNS) {
+        t->n_settled++;
+    }
+    memmove(&t->active[at], &t->active[at + 1], (size_t)(t->n_active - at - 1) * sizeof(t->active[0]));
+    t->n_active--;
+}
+
+/* input_suppressed ended the caller's turn for `item`: retires that item's
+ * own caller turn, the first one that named it, if it's still active. A
+ * delayed alias (a later turn for an item an earlier turn named, older work
+ * reporting back) and other items' turns stay. Returns true if one retired. */
+static bool retire_suppressed(muse_vc_turns_t *t, const char *item)
+{
+    for (int i = 0; i < t->n_settled; i++) {
+        if (!strcmp(t->settled[i].item, item)) {
+            return false;   /* its caller turn already settled: what's open is an alias */
+        }
+    }
+    for (int i = 0; i < t->n_active; i++) {
+        if (!strcmp(t->active[i].item, item)) {
+            retire_at(t, i);
+            return true;
+        }
+    }
+    /* No turn yet (the suppression came first): remember the item apart from
+     * the settled ring - a flood of these must never evict a settled turn,
+     * whose entry protects a delayed alias - so a turn arriving for it later
+     * never opens. Muse won't settle a dropped input's turn, and an open one
+     * would show WORKING and hold off the idle end of the call for good. */
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (!strcmp(t->dropped[i], item)) {
+            return false;   /* already remembered */
+        }
+    }
+    memcpy(t->dropped[t->dropped_next], item, MUSE_VC_TURN_ID_MAX);
+    t->dropped_next = (uint8_t)((t->dropped_next + 1) % MUSE_VC_MAX_TURNS);
     return false;
 }
 
@@ -1686,6 +1758,16 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             c->speaking = false;
             c->speaking_item[0] = '\0';
         }
+        if (ev->kind == MUSE_VC_EV_INPUT_SUPPRESSED) {
+            /* Muse ended the caller's turn for that input and won't answer
+             * it: its turn retires, so the call doesn't show WORKING or stay
+             * busy waiting for a reply that never comes. */
+            char item[MUSE_VC_TURN_ID_MAX];
+            if (take_id(ev->item_id, item, sizeof(item)) && retire_suppressed(c->turns, item) &&
+                c->awaiting_reply && !strcmp(item, c->reply_item)) {
+                c->awaiting_reply = false;
+            }
+        }
         muse_vc_call_activity(c, now_us);
         return 0;
     case MUSE_VC_EV_TURN_STARTED: {
@@ -1703,7 +1785,7 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             c->speaking = false;
             c->speaking_item[0] = '\0';
         }
-        if (strcmp(item, c->reply_item) != 0 && !item_seen_before(c->turns, item)) {
+        if (strcmp(item, c->reply_item) != 0 && c->turns->n_active != was_active && !item_seen_before(c->turns, item)) {
             /* A new caller turn. A delayed reply's turn names an earlier
              * item; early media the reply adopts was created unmarked. */
             c->awaiting_reply = true;

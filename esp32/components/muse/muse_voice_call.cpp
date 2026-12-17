@@ -142,6 +142,7 @@ enum : uint32_t {
 struct call_ev_t {
     muse_voice_call_ev_t type;
     uint32_t gen;
+    uint32_t press;   /* presses requested when it was queued (say-again only) */
     bool local_hangup;
     char text[EV_TEXT];
 };
@@ -292,6 +293,7 @@ static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup 
     ev.type = type;
     ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
+    ev.press = s_press;   /* the press the session has processed: the hold this event is about */
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
     }
@@ -1316,6 +1318,14 @@ static void on_line(void *ctx, const char *line, size_t len)
         if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
             s_st |= ST_HEARD;
         }
+        if (muse_vc_reply_gate_take_dropped(s_gate)) {
+            /* Muse dropped what the last hold said (side speech, or input a
+             * dead provider session held) and won't answer it: nothing is
+             * coming, so the voice task stops waiting and asks again. */
+            s_st &= ~ST_HEARD;
+            ESP_LOGI(TAG, "input dropped by Muse: asking the caller to say it again");
+            emit(MUSE_VOICE_CALL_EV_SAY_AGAIN, nullptr);
+        }
         if (muse_vc_reply_gate_done(s_gate, &ev)) {
             s_st |= ST_REPLY_DONE;   /* this reply's own turn or response, never an older one's */
         }
@@ -2105,6 +2115,11 @@ extern "C" muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t 
     call_ev_t ev;
     while (s_events && xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
+            if (ev.type == MUSE_VOICE_CALL_EV_SAY_AGAIN && ev.press != s_press_req.load()) {
+                /* The cue names a hold from before the newest press: the
+                 * caller is already saying it again, so it never shows. */
+                continue;
+            }
             if (ev.type == MUSE_VOICE_CALL_EV_ENDED) {
                 v_call = v_ptt = v_talking = false;
             }
