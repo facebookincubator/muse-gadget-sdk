@@ -114,7 +114,9 @@ int main(int argc, char **argv)
                     chat_msg_t *m = &s->msgs[s->order[i]];
                     size_t n;
                     const char *text = chat_text_of(m, &n);
-                    if (m->role == GADGET_ROLE_MUSE) printf("%s%d:%.*s", i ? "\x1f" : "", m->done, (int)n, text);
+                    if (m->role != GADGET_ROLE_MUSE) continue;
+                    printf("%s%d:", i ? " " : "", m->done);
+                    for (size_t k = 0; k < n; k++) printf("%02x", (unsigned char)text[k]);   /* a line break too */
                 }
                 printf("\n");
                 free(s);
@@ -151,11 +153,12 @@ class ReplyTextVectors(unittest.TestCase):
                         for case in cases).encode()
         for piece in (0, 1, 7):   # whole lines, and lines split in pieces, as frames split them
             out = build_and_run(REPLAY_HARNESS, [str(piece)], stdin, {"chat_section.inc": section}).decode()
-            lines = out.split("\n")[:len(cases)]
+            lines = out.split("\n")
+            self.assertEqual(len(lines), len(cases) + 1)   # a line a case, and the last line's end
             for case, got in zip(cases, lines):
                 with self.subTest(case=case["name"], piece=piece):
-                    shown = [m.split(":", 1) for m in got.split("\x1f")] if got else []
-                    self.assertEqual([text for _, text in shown], case["replies"])
+                    shown = [m.split(":", 1) for m in got.split()]
+                    self.assertEqual([bytes.fromhex(text).decode() for _, text in shown], case["replies"])
                     self.assertTrue(all(done == "1" for done, _ in shown), "every reply is done")
 
 
