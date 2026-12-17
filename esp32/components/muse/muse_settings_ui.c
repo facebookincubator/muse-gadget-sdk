@@ -929,6 +929,11 @@ static lv_obj_t *dev_row(lv_obj_t *list, const char *text)
     return label(c, s_font_value, COLOR_ACCENT, "");
 }
 
+/* ---- The firmware's last reset and restart ----
+ * With CONFIG_MUSE_SETTINGS_RESTART_HOOKS the firmware defines both, in any of its files, and there are no defaults
+ * here: a default would satisfy the link, and hooks in a file nothing else needs would be left out. Off, as on every
+ * board here, these: */
+#if !CONFIG_MUSE_SETTINGS_RESTART_HOOKS
 /* Why the chip last reset, for About. */
 static const char *reset_name(esp_reset_reason_t r)
 {
@@ -946,16 +951,16 @@ static const char *reset_name(esp_reset_reason_t r)
     }
 }
 
-/* The firmware's own record (muse_restart) may replace this with more detail. */
-__attribute__((weak)) const char *muse_settings_ui_last_reset(void)
+const char *muse_settings_ui_last_reset(void)
 {
     return reset_name(esp_reset_reason());
 }
 
-__attribute__((weak)) void muse_settings_ui_restart(void)
+void muse_settings_ui_restart(void)
 {
     muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off LVGL's stack */
 }
+#endif
 
 /* ---------- navigation ---------- */
 
