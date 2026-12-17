@@ -71,6 +71,20 @@ menu "Muse"
             local feedback. This does not provide a personal face or mouth rig.
             No camera view, Wi-Fi listener, or video transport is enabled.
 
+    config MUSE_AVATAR_CALL_PLAYBACK
+        bool "Keep avatar clips moving during voice calls (experimental)"
+        depends on MUSE_AVATAR_ANIMATIONS
+        default n
+        help
+            Opt-in: during a live voice call, the idle clip keeps playing
+            through the listening and speaking phases instead of pausing.
+            Decode starts are paced at the lower of 8 fps and the clip
+            rate, with at least 20 ms of rest after a slow decode, so a
+            16 fps clip plays at half speed and call audio keeps its CPU.
+            Voice notes still pause playback, and the avatar sync yield
+            still stops the clip worker first. Off by default: listening
+            and speaking pause decoding, as before.
+
     config MUSE_AVATAR_ANIMATIONS_PACK
         string "Clip pack built into the app (development)"
         depends on MUSE_AVATAR_ANIMATIONS

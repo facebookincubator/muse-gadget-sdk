@@ -71,7 +71,7 @@ HARNESS = r'''
 static pthread_t worker_thread;
 static void nap(void) {struct timespec ts={0,20000};nanosleep(&ts,NULL);}
 /* 11 and 13: sync asks the worker to yield. 14: an upload begins from another task while a clip plays. */
-#define YIELDS (scenario==11 || scenario==13)
+#define YIELDS (scenario==11 || scenario==13 || scenario==26)
 static int64_t clock_us=1000000,decode_cost=20000,starts[64],pause_start;
 static int scenario,phase,pause_ticks,allocations,opens,closes,decoded;
 static size_t heap_total,heap_used,heap_min_free=(size_t)-1;
@@ -86,7 +86,7 @@ struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
 bool muse_state_asleep(void) {return false;}
-bool muse_voice_in_call(void) {return scenario==7 || scenario==12;}
+bool muse_voice_in_call(void) {return scenario==7 || scenario==12 || (scenario>=24 && scenario<=26) || scenario==28;}
 static bool video_shown;   /* 19: the camera's view opened over the avatar */
 bool muse_video_is_open(void) {return video_shown;}
 int64_t esp_timer_get_time(void) {return clock_us;}
@@ -155,6 +155,8 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
 void vTaskDelay(TickType_t ticks) {
     if(scenario==14) {nap();if(!pthread_equal(pthread_self(),worker_thread))return;}   /* the uploader's waits: real time only */
     clock_us+=(int64_t)ticks*1000;
+    /* 26: sync yields mid call-playback, after speaking frames have shown. */
+    if(scenario==26 && phase==1 && ticks==2 && atomic_load(&s_frames)>=6 && !atomic_load(&s_yields))atomic_fetch_add(&s_yields,1);   /* inside the pace wait */
     if(scenario==15 && !pinned && atomic_load(&s_frames)==3)pinned=muse_avatar_motion_acquire();
     if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=4) {
         muse_avatar_release(pinned);pinned=NULL;phase=2;released_at=clock_us;frames_at_release=atomic_load(&s_frames);
@@ -170,7 +172,7 @@ void vTaskDelay(TickType_t ticks) {
     }
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
-        if(YIELDS)atomic_fetch_add(&s_yields,1); /* sync asking, from its own task */
+        if(YIELDS && scenario!=26)atomic_fetch_add(&s_yields,1); /* sync asking, from its own task */
         if(scenario==19)video_shown=true;
         if(scenario==16) {
             /* Playing: what it holds is the pack, scratch and decoder, and stopping it frees that and the frame
@@ -182,7 +184,7 @@ void vTaskDelay(TickType_t ticks) {
             assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
             phase=2;
         }
-        if(scenario==3 || scenario==7 || scenario==12)mode=MUSE_MODE_SPEAKING;
+        if(scenario==3 || scenario==7 || scenario==12 || (scenario>=24 && scenario!=28))mode=MUSE_MODE_SPEAKING;
         if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
@@ -197,10 +199,13 @@ void vTaskDelay(TickType_t ticks) {
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && atomic_load(&s_frames)>=14)selected=MUSE_AVATAR_BUILTIN;
-    if(YIELDS && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if(YIELDS && scenario!=26 && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==26 && phase>=2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==28 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
     if((scenario==20 || scenario==21) && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if((scenario==24 || scenario==25) && atomic_load(&s_frames)>=9)selected=MUSE_AVATAR_BUILTIN;
 }
 static atomic_bool worker_go;   /* 14: the worker runs once its thread is known */
 static void *worker_main(void *arg) {(void)arg;while(!atomic_load(&worker_go))nap();void (*fn)(void *)=queued;queued=NULL;fn(NULL);return NULL;}
@@ -209,8 +214,8 @@ static void start_worker(void) {
     assert(queued);void (*fn)(void *)=queued;queued=NULL;fn(NULL);
 }
 int main(int argc,char **argv) {
-    assert(argc==2);scenario=atoi(argv[1]);if(scenario==2)decode_cost=70000;
-    if(scenario==8)decode_cost=150000; /* over two frame intervals: decoding never catches up */
+    assert(argc==2);scenario=atoi(argv[1]);if(scenario==2 || scenario==24 || scenario==28)decode_cost=70000;
+    if(scenario==8 || scenario==25)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     /* 10: barely room above the 512 KiB reserve for pack, decoder, frames and
      * scratch. 11: a 1.75C online, where playback leaves sync under its
      * 1 MiB reserve until the worker yields. */
@@ -224,6 +229,7 @@ int main(int argc,char **argv) {
     if(scenario==15)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
+    if(scenario==28)mode=MUSE_MODE_LISTENING;   /* tick must start the worker in a call */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
     if(scenario==21) {
         /* A good clip whose frame a fragmented heap can't place once: tried again later, not failed for good. */
@@ -329,6 +335,22 @@ int main(int argc,char **argv) {
     if(scenario==19) {assert(s_frame && atomic_load(&s_loaded)==0 && clock_us-pause_start<1000000 && opens==closes);}
     /* A call pause past the 60 s hold releases the pack and decoder. */
     if(scenario==12) {assert(s_frame && atomic_load(&s_loaded)==0 && decoded==3 && clock_us-pause_start>60000000);}
+    /* Opt-in call playback (built with CONFIG_MUSE_AVATAR_CALL_PLAYBACK): speaking in a call
+     * keeps decoding, starts paced at 8 fps on a 16 fps pack, every picture decoded. */
+    if(scenario==24) {assert(atomic_load(&s_frames)>=9 && (unsigned)decoded==atomic_load(&s_frames) && !atomic_load(&s_skipped) && starts[5]-starts[4]>=125000 && starts[6]-starts[5]>=125000 && !allocations);}
+    /* A decode slower than the pace still rests at least 20 ms before the next start. */
+    if(scenario==25) {assert(atomic_load(&s_frames)>=9 && starts[7]-starts[6]>=170000 && starts[8]-starts[7]>=170000 && !allocations);}
+    /* Sync yield during call playback: worker steps aside, then resumes. */
+    if(scenario==26) {
+        /* Yielded mid-playback: decoder, pack and scratch gone, one frame kept. */
+        assert(s_frame && atomic_load(&s_loaded)==0 && allocations==2 && atomic_load(&s_frames)==6 && decoded==6);
+        unsigned before=atomic_load(&s_frames);
+        /* Resume while still speaking in the call: tick restarts the worker. */
+        assert(muse_avatar_motion_yield(false));phase=2;start_worker();
+        assert(atomic_load(&s_frames)>=before+3 && atomic_load(&s_frames)>=10 && !allocations);
+    }
+    /* Listening in a call from stopped: tick starts paced playback. */
+    if(scenario==28) {assert(atomic_load(&s_frames)>=6 && starts[2]-starts[1]>=125000 && starts[3]-starts[2]>=125000 && !allocations);}
     if(scenario==4) {
         assert(s_frame && atomic_load(&s_retry_after)>clock_us && decoded==3);
         muse_avatar_motion_enable(false);assert(!s_frame && !allocations);
@@ -359,11 +381,11 @@ int main(int argc,char **argv) {
         start_worker();
         assert(decoded==6 && opens==2 && opens==closes && !s_frame && !allocations);
     }
-    if(scenario==1 || scenario==3 || scenario==5) {
+    if(scenario==1 || scenario==3 || scenario==5 || scenario==27) {
         assert(s_frame && s_frame->view.revision==frozen_revision && atomic_load(&s_loaded)==0);
         const muse_avatar_image_t *held=muse_avatar_motion_acquire();assert(held==&s_frame->view);muse_avatar_release(held);
-        if(scenario==3 || scenario==5) {
-            muse_pose_t voice={.mode=scenario==3?MUSE_MODE_SPEAKING:MUSE_MODE_IDLE};muse_avatar_motion_tick(&voice);assert(!queued && s_frame);
+        if(scenario==3 || scenario==5 || scenario==27) {
+            muse_pose_t voice={.mode=(scenario==3 || scenario==27)?MUSE_MODE_SPEAKING:MUSE_MODE_IDLE};muse_avatar_motion_tick(&voice);assert(!queued && s_frame);
             atomic_store(&s_installing,false);
             mode=MUSE_MODE_IDLE;phase=3;start_worker();assert(!s_frame && !allocations && opens==closes);
         } else {
@@ -475,6 +497,26 @@ class AvatarMotionRuntime(unittest.TestCase):
             for scenario in scenarios:
                 with self.subTest(scenario=scenario):
                     (stage / 'pack.dat').write_bytes(pack)   # each starts with the pack installed (17 clears it)
+                    subprocess.run([exe, str(scenario)], check=True, timeout=10,
+                        env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+
+    def test_call_playback_opt_in(self):
+        """CONFIG_MUSE_AVATAR_CALL_PLAYBACK: paced speaking playback, slow-decode rest,
+        sync yield during it, and a voice note (not in a call) still pausing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            stage_motion(stage)
+            (stage / 'test.c').write_text(HARNESS)
+            unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
+            pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
+            exe = str(stage / 'motion')
+            subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
+                '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
+                *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-DCONFIG_MUSE_AVATAR_CALL_PLAYBACK=1', '-I', tmp,
+                str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
+            for scenario in (24, 25, 26, 27, 28):
+                with self.subTest(scenario=scenario):
+                    (stage / 'pack.dat').write_bytes(pack)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
