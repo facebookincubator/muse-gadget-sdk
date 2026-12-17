@@ -74,6 +74,45 @@ static void check_approval_header(const char *text)
     }
 }
 
+static void check_volume_caption_priority(void)
+{
+    muse_state_set_caption("");
+    muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
+    update_status(MUSE_MODE_IDLE, 7.0f);
+    volume_watch();   /* seed the change counter, as the frame does */
+    muse_settings_set_volume_by(40, MUSE_VOL_BY_PHONE);
+    volume_watch();
+    update_status(MUSE_MODE_IDLE, 8.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Set by phone: 40%"));
+    assert(!lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
+
+    sim_time_advance_us(2000000);
+    muse_settings_set_volume_by(0, MUSE_VOL_BY_PHONE);
+    volume_watch();
+    update_status(MUSE_MODE_IDLE, 10.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Set by phone: muted"));
+    sim_time_advance_us(2000000);
+    update_status(MUSE_MODE_IDLE, 12.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Set by phone: muted"));
+    sim_time_advance_us(MUSE_HINT_MS * 1000LL - 2000000 + 100000);
+    update_status(MUSE_MODE_IDLE, 13.1f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+
+    muse_settings_set_volume_by(55, MUSE_VOL_BY_BENCH);
+    volume_watch();
+    update_status(MUSE_MODE_IDLE, 14.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Set by bench: 55%"));
+    muse_state_set_presence(MUSE_PRESENCE_IDLE, "online");
+    update_status(MUSE_MODE_IDLE, 15.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Set by bench: 55%"));
+    sim_time_advance_us(MUSE_HINT_MS * 1000LL + 100000);
+    update_status(MUSE_MODE_IDLE, 18.1f);
+    assert(lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
+    muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
+    update_status(MUSE_MODE_IDLE, 19.0f);
+    assert(lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -124,6 +163,8 @@ int main(int argc, char **argv)
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
     update_status(MUSE_MODE_IDLE, 5.0f);
     assert(!strcmp(lv_label_get_text(s_caption_lbl), "Spoken reply"));
+
+    check_volume_caption_priority();
 
     /* An approval wakes this face to say so. */
     muse_state_set_asleep(true);

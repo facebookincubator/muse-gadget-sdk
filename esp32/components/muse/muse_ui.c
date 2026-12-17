@@ -4414,11 +4414,14 @@ static void volume_watch(void)
     }
     if (muse_board->audio_init) {
         int v = muse_settings_speaker_on() ? muse_settings_volume() : 0;
+        char caption[96];
         if (v) {
-            muse_state_set_caption("%s: %d%%", by, v);
+            snprintf(caption, sizeof(caption), muse_lang_message("%s: %d%%"), by, v);
         } else {
-            muse_state_set_caption("%s: muted", by);
+            snprintf(caption, sizeof(caption), muse_lang_message("%s: muted"), by);
         }
+        /* A local notification takes the caption briefly, then research can resume. */
+        muse_state_set_hint(caption);
         ESP_LOGI(TAG, "volume %d%% (%s): on the caption line", v, by);
     }
 }
