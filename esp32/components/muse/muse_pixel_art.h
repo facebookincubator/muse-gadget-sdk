@@ -57,6 +57,7 @@ typedef struct {
 uint32_t muse_pixel_pack_crc(const void *data, size_t size);
 /* zlib-style incremental CRC for an RGB565 span followed by optional A8. */
 uint32_t muse_pixel_crc_append(uint32_t previous,const void *data,size_t size);
+/* Fills *out in place: it holds the pack only when this returns true. */
 bool muse_pixel_pack_parse(const uint8_t *data, size_t size, muse_pixel_pack_t *out);
 bool muse_pixel_pack_frame(const muse_pixel_pack_t *pack, unsigned action, unsigned frame,
                            muse_pixel_frame_view_t *out);

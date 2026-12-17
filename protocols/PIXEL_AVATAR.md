@@ -28,7 +28,8 @@ With avatar sync, the key hashes the URL and strong ETag of the still copy that 
 The key does not use the identity revision, so a rename keeps the pack.
 Without avatar sync, the key hashes `muse-pixel-face-v1`, its NUL terminator, and the stored JPEG bytes.
 The SDK installer reads the current key from the paired gadget before compilation or installation.
-It takes the key from `pixel.assets` or `pixel.image` and never computes it from credentials.
+It takes the key from `pixel.image`'s `source_key` or `pixel.assets` and never computes it.
+The key is never a credential.
 
 ## Version 1 payload
 
@@ -111,6 +112,12 @@ A `happy` or `tap` action follows the reaction age and resets when a new reactio
 The UI redraws the canvas when an action or frame changes.
 Each render strip uses the same pinned pack and pose for the full read.
 
+## Device integration
+
+Opt-in `CONFIG_MUSE_PIXEL_AVATAR` requires avatar sync or the avatar face (`CONFIG_MUSE_AVATAR_FACE`), LVGL UI and PSRAM; default is off. Without avatar sync, the avatar face's stored picture is the pack's source and the Watch face's Pixel choice shows the pack. A new installed data pack does not require firmware rebuilding once the renderer is installed. The existing original still and H.264 source remain independent fallbacks. A pixel-appearance selection chooses the installed pack; generic runtime transforms must not imply real audio for text-only replies. No individual anatomy is inferred.
+
+USB maintenance commands are separate from the public API: expose only numeric diagnostics and opaque keys. Export the current canonical personal still with checksummed bounded RGB565 chunks, compile on the host, and install via a bounded serial begin/chunk/commit transaction. Validate exact generation/owner binding, CRCs and bounds before atomic publication; timeout/abort releases staging buffers. Pairing/VM changes make previous private data unavailable. Persist pack safely without formatting existing files data; preserve last valid data on interrupted updates. Cold boot must load a matching local pack independently of cloud connection, with bounded retries after temporary storage/allocation failures. HTTP 502 must not force the unrelated default character once a validated personal pixel pack is available.
+
 ## Host conversion and installation
 
 The v1 image compiler accepts bounded static PNG, JPEG, and WebP inputs.
@@ -127,6 +134,8 @@ The compiler accepts at most 30 frames per action and 120 frames per pack.
 It limits animation frame durations to 20..5,000 ms.
 It rejects actions over 30 seconds and packs over 65,536 bytes.
 Ordered still images use a default duration of 100 ms.
+Reject decompression bombs and arbitrary URL fetches.
+Preserve identity and alpha; do not invent missing limbs or faces.
 
 From the SDK root, compile a pack for the current paired device:
 

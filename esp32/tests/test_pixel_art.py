@@ -93,6 +93,7 @@ ANIMATION_HARNESS = r'''
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 int main(int argc,char **argv) {
     assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);size_t n=(size_t)ftell(f);rewind(f);
     uint8_t *data=malloc(n);assert(data && fread(data,1,n,f)==n);fclose(f);
@@ -154,6 +155,14 @@ int main(int argc,char **argv) {
 
     muse_pixel_frame_view_t static_frame;
     assert(!muse_pixel_pack_frame(&pack,MUSE_PIXEL_ACTION_IDLE,255,&static_frame));
+
+    /* A frame chosen against a pack before its replacement (one this pack lacks) draws the idle image. */
+    static uint16_t idle_px[32*32],stale_px[32*32];
+    muse_pixel_pose_t still={.mode=1,.action=MUSE_PIXEL_ACTION_IDLE,.frame=0};
+    muse_pixel_pose_t stale={.mode=1,.action=MUSE_PIXEL_ACTION_IDLE,.frame=200};
+    assert(muse_pixel_art_blit(&pack,32,&still,0,idle_px,32,0,31,0,31));
+    assert(muse_pixel_art_blit(&pack,32,&stale,0,stale_px,32,0,31,0,31));
+    assert(!memcmp(idle_px,stale_px,sizeof(idle_px)));
     free(data);puts("PASS animation bounds, action priority, loop timing, one-shot hold, and missing-action fallback");
 }
 '''
@@ -171,6 +180,22 @@ class PixelArt(unittest.TestCase):
                             str(MUSE / 'muse_pixel_art.c'), '-o', str(executable)], check=True)
             subprocess.run([str(executable), str(root / 'asset.msp')], check=True, timeout=60,
                            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+
+    def test_packs_are_parsed_in_place(self):
+        # A parsed pack is about 1.1 KB: never a local on the console's 5 KB stack or the pack worker's.
+        backend = (ROOT / 'main/pixel_avatar.c').read_text()
+        art = (MUSE / 'muse_pixel_art.c').read_text()
+        parse = art[art.index('bool muse_pixel_pack_parse('):art.index('bool muse_pixel_pack_frame(')]
+        for source in (backend, parse):
+            self.assertNotRegex(source, r'\bmuse_pixel_pack_t\s+\w+\s*[;=]')
+        self.assertIn('muse_pixel_pack_parse(bytes,size,&model->view.pack)', backend)
+
+    def test_a_pose_mode_clock_restarts_with_the_pose_mode(self):
+        # A reply waiting shows idle under speaking: when speech resumes, its clip starts again rather than at the
+        # turn's elapsed time (the end of a one-shot).
+        ui = (MUSE / 'muse_ui.c').read_text()
+        self.assertIn('if(mode_ms>pixel_now-s_pixel_mode_since_ms)mode_ms=pixel_now-s_pixel_mode_since_ms;', ui)
+        self.assertIn('.mode_ms=mode_ms,', ui)
 
     def test_animation_parser_timing_priorities_and_fallback(self):
         colors = (

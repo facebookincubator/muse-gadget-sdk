@@ -33,8 +33,10 @@ bool muse_pixel_pack_parse(const uint8_t *data, size_t size, muse_pixel_pack_t *
     unsigned width=u16(data+12), height=u16(data+14), colors=u16(data+16);
     if (width<16 || width>MUSE_PIXEL_EDGE_MAX || height<16 || height>MUSE_PIXEL_EDGE_MAX) return false;
     size_t pixels=(size_t)width*height;
-    muse_pixel_pack_t parsed={.data=data,.source_key=data+24,.size=size,
-        .width=(uint16_t)width,.height=(uint16_t)height};
+    /* Parsed in place (the pack is about 1.1 KB, too big for a console task's stack twice over): *out is
+     * only the pack when this returns true. */
+    memset(out,0,sizeof(*out));
+    out->data=data;out->source_key=data+24;out->size=size;out->width=(uint16_t)width;out->height=(uint16_t)height;
     if (!memcmp(data,"MSPIX01\0",8)) {
         if (!colors || colors>MUSE_PIXEL_PALETTE_MAX || size!=64+2*colors+2*pixels) return false;
         const uint8_t *palette=data+64, *indices=palette+2*colors, *alpha=indices+pixels;
@@ -44,12 +46,12 @@ bool muse_pixel_pack_parse(const uint8_t *data, size_t size, muse_pixel_pack_t *
             visible |= alpha[i]!=0;
         }
         if (!visible) return false;
-        parsed.palette=palette;parsed.indices=indices;parsed.alpha=alpha;
-        parsed.colors=(uint16_t)colors;parsed.format=1;
-        *out=parsed;return true;
+        out->palette=palette;out->indices=indices;out->alpha=alpha;
+        out->colors=(uint16_t)colors;out->format=1;
+        return true;
     }
     if (memcmp(data,"MSPIX02\0",8) || !colors || colors>MUSE_PIXEL_ACTIONS_MAX) return false;
-    parsed.format=2;parsed.action_count=(uint16_t)colors;
+    out->format=2;out->action_count=(uint16_t)colors;
     size_t off=64;unsigned total_frames=0;uint16_t coverage=0;
     for (unsigned i=0;i<colors;i++) {
         if (size-off<8) return false;
@@ -58,7 +60,7 @@ bool muse_pixel_pack_parse(const uint8_t *data, size_t size, muse_pixel_pack_t *
         if (id>=MUSE_PIXEL_ACTIONS_MAX || flags>1 || !frames ||
             frames>MUSE_PIXEL_ACTION_FRAMES_MAX || reserved || (coverage&(1u<<id)) ||
             total_frames+frames>MUSE_PIXEL_FRAMES_MAX || (id==MUSE_PIXEL_ACTION_IDLE && flags!=1)) return false;
-        muse_pixel_action_t *action=&parsed.action[id];
+        muse_pixel_action_t *action=&out->action[id];
         action->first_frame=(uint16_t)total_frames;action->frame_count=(uint16_t)frames;action->loop=flags==1;
         coverage|=(uint16_t)(1u<<id);
         for (unsigned f=0;f<frames;f++) {
@@ -77,16 +79,16 @@ bool muse_pixel_pack_parse(const uint8_t *data, size_t size, muse_pixel_pack_t *
                 visible|=alpha[px]!=0;
             }
             if (!visible) return false;
-            parsed.frame[total_frames++]=(muse_pixel_frame_t){(uint32_t)off,(uint16_t)duration,(uint16_t)frame_colors};
+            out->frame[total_frames++]=(muse_pixel_frame_t){(uint32_t)off,(uint16_t)duration,(uint16_t)frame_colors};
             action->duration_ms+=duration;off+=bytes;
         }
     }
     if (off!=size || !(coverage&(1u<<MUSE_PIXEL_ACTION_IDLE))) return false;
-    parsed.coverage=coverage;parsed.frame_count=(uint16_t)total_frames;
+    out->coverage=coverage;out->frame_count=(uint16_t)total_frames;
     muse_pixel_frame_view_t idle;
-    if (!muse_pixel_pack_frame(&parsed,MUSE_PIXEL_ACTION_IDLE,0,&idle)) return false;
-    parsed.palette=idle.palette;parsed.indices=idle.indices;parsed.alpha=idle.alpha;parsed.colors=idle.colors;
-    *out=parsed;return true;
+    if (!muse_pixel_pack_frame(out,MUSE_PIXEL_ACTION_IDLE,0,&idle)) return false;
+    out->palette=idle.palette;out->indices=idle.indices;out->alpha=idle.alpha;out->colors=idle.colors;
+    return true;
 }
 
 bool muse_pixel_pack_frame(const muse_pixel_pack_t *pack,unsigned action,unsigned frame,
@@ -231,8 +233,10 @@ bool muse_pixel_art_blit(const muse_pixel_pack_t *pack,int canvas_px,
     muse_pixel_frame_view_t frame;
     if (!pack || !pack->palette || !pack->indices || !pack->alpha || !dst || x0<0 || y0<0 ||
         x1<x0 || y1<y0 || x1>=canvas_px || y1>=canvas_px || stride_px<x1-x0+1 ||
-        !muse_pixel_geometry(pack,canvas_px,pose,&g) ||
-        !muse_pixel_pack_frame(pack,pose->action,pose->frame,&frame)) return false;
+        !muse_pixel_geometry(pack,canvas_px,pose,&g)) return false;
+    /* A frame chosen against the pack before a replacement (fewer frames, or a still) draws its idle image. */
+    if (!muse_pixel_pack_frame(pack,pose->action,pose->frame,&frame) &&
+        !muse_pixel_pack_frame(pack,MUSE_PIXEL_ACTION_IDLE,0,&frame)) return false;
     for (int y=y0;y<=y1;y++) {
         uint16_t *row=dst+(size_t)(y-y0)*stride_px;
         for (int x=x0;x<=x1;x++) {

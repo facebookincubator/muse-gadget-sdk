@@ -741,6 +741,9 @@ static muse_pixel_geometry_t s_pixel_geometry PIXEL_UI_PSRAM;
 static muse_pixel_playback_t s_pixel_playback PIXEL_UI_PSRAM;
 static uint32_t s_pixel_revision PIXEL_UI_PSRAM;
 static uint32_t s_pixel_happy_seq PIXEL_UI_PSRAM,s_pixel_reaction_start_ms PIXEL_UI_PSRAM;
+/* When the pose's own mode last changed (a reply waiting shows idle under speaking): its clock, not the turn's. */
+static uint32_t s_pixel_mode_since_ms PIXEL_UI_PSRAM;
+static uint8_t s_pixel_mode_plus1 PIXEL_UI_PSRAM;
 static float s_pixel_last_happy PIXEL_UI_PSRAM;
 static bool s_pixel_visible PIXEL_UI_PSRAM;
 #endif
@@ -4564,6 +4567,9 @@ static void frame_tick_body(void)
             s_pixel_happy_seq=happy_seq;s_pixel_reaction_start_ms=pixel_now;
         }
         s_pixel_last_happy=pose.happy;
+        if(s_pixel_mode_plus1!=(uint8_t)pose.mode+1) {s_pixel_mode_plus1=(uint8_t)pose.mode+1;s_pixel_mode_since_ms=pixel_now;}
+        uint32_t mode_ms=(uint32_t)(pose.mode_t<0?0:(uint64_t)(pose.mode_t*1000.0f));
+        if(mode_ms>pixel_now-s_pixel_mode_since_ms)mode_ms=pixel_now-s_pixel_mode_since_ms;
         muse_pixel_pose_t p={
             .time_ms=pixel_now,
             .happy=(uint16_t)(pose.happy<0?0:pose.happy>1?1000:pose.happy*1000),
@@ -4572,7 +4578,7 @@ static void frame_tick_body(void)
             .working=pose.working>0,
             .reply_has_audio=muse_voice_in_call(),
             .tap=pose.happy>0.01f && pixel_now-s_pixel_reaction_start_ms<850,
-            .mode_ms=(uint32_t)(pose.mode_t<0?0:(uint64_t)(pose.mode_t*1000.0f)),
+            .mode_ms=mode_ms,   /* a clip that resumes after a gap (speaking) starts again, not at its end */
             .reaction_ms=pixel_now-s_pixel_reaction_start_ms,
             .reaction_seq=happy_seq,
         };
