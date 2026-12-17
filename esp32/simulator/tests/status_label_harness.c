@@ -47,7 +47,30 @@ static const lv_font_t *check_fits(const char *text)
     lv_area_t a;
     lv_obj_get_coords(s_caption_lbl, &a);
     assert(a.y1 >= s_h / 2);
+    if (muse_board->round) {
+        /* Every corner of the band inside the circle, as the header's check:
+         * the chord at whichever edge sits further from the center. */
+        double r = (s_w < s_h ? s_w : s_h) / 2.0;
+        double dtop = fabs(s_h / 2.0 - a.y1), dbot = fabs((a.y2 + 1) - s_h / 2.0);
+        double d = dtop > dbot ? dtop : dbot;
+        assert(d < r && lv_obj_get_width(s_caption_lbl) <= 2 * sqrt(r * r - d * d) + 1);
+    }
     return font;
+}
+
+/* A board's own caption (a reset warning, a volume line) keeps the line while
+ * Muse researches; activity returns once it clears. */
+static void check_local_caption_priority(void)
+{
+    muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
+    update_status(MUSE_MODE_IDLE, 3.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+    muse_state_set_caption("Release to reset");
+    update_status(MUSE_MODE_IDLE, 3.5f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Release to reset"));
+    muse_state_set_caption("%s", "");
+    update_status(MUSE_MODE_IDLE, 4.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
 }
 
 static void show_ready(void)
@@ -165,6 +188,7 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(s_caption_lbl), "Spoken reply"));
 
     check_volume_caption_priority();
+    check_local_caption_priority();
 
     /* An approval wakes this face to say so. */
     muse_state_set_asleep(true);

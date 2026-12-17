@@ -55,7 +55,8 @@ static uint32_t s_caption_version;   /* the UI's redraws: only a change of text 
 /* The owned caption's token (muse_state_set_caption_owned), until any other
  * caption is set, the same text or a hint too; 0: none (s_lock). */
 static uint32_t s_caption_owner, s_caption_owners;
-static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none pending */
+static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none running */
+static volatile int64_t s_hint_dur_us;     /* a hint not yet pulled by a display: its stay, once pulled */
 static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
 static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
 static uint32_t s_presence_version;
@@ -157,10 +158,13 @@ static void format_caption(const char *fmt, va_list ap)
     muse_text_to_caption(s_caption_buf, sizeof(s_caption_buf));   /* replies have curly quotes and dashes */
 }
 
-/* Sets the caption and its expiry (0: none) in one step, so a hint's timer
- * can never land on a caption set after it. owned: a new owner token, which
- * names this write alone; any other write ends the last one's. */
-static uint32_t set_caption(int64_t until_us, bool owned, const char *fmt, va_list ap)
+/* Sets the caption, and for a hint how long it shows (0: a plain caption), in
+ * one step, so a hint's timer can never land on a caption set after it. A
+ * hint's time starts when a display first pulls it (muse_state_caption), so
+ * one set while something covers the caption line still shows for its whole
+ * stay. owned: a new owner token, which names this write alone; any other
+ * write ends the last one's. */
+static uint32_t set_caption(int64_t dur_us, bool owned, const char *fmt, va_list ap)
 {
     xSemaphoreTake(s_format_lock, portMAX_DELAY);
     format_caption(fmt, ap);
@@ -177,7 +181,8 @@ static uint32_t set_caption(int64_t until_us, bool owned, const char *fmt, va_li
         token = s_caption_owners;
     }
     s_caption_owner = token;
-    s_hint_until_us = until_us;
+    s_hint_until_us = 0;
+    s_hint_dur_us = dur_us;
     portEXIT_CRITICAL(&s_lock);
     xSemaphoreGive(s_format_lock);
     return token;
@@ -230,7 +235,7 @@ static void set_hint(uint32_t duration_ms, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    (void)set_caption(esp_timer_get_time() + duration_ms * 1000LL, false, fmt, ap);
+    (void)set_caption(duration_ms * 1000LL, false, fmt, ap);
     va_end(ap);
 }
 
@@ -247,7 +252,7 @@ void muse_state_set_hint_for(const char *text, uint32_t duration_ms)
 bool muse_state_hint_pending(void)
 {
     portENTER_CRITICAL(&s_lock);
-    bool pending = s_hint_until_us && esp_timer_get_time() <= s_hint_until_us;
+    bool pending = s_hint_dur_us || (s_hint_until_us && esp_timer_get_time() <= s_hint_until_us);
     portEXIT_CRITICAL(&s_lock);
     return pending;
 }
@@ -256,6 +261,12 @@ bool muse_state_caption(char *out, size_t out_len, uint32_t *version)
 {
     bool changed = false;
     portENTER_CRITICAL(&s_lock);
+    if (s_hint_dur_us && s_caption[0]) {
+        /* The hint's stay starts at the first pull: set while something covers
+         * the caption line (the menu, an app), it still shows whole. */
+        s_hint_until_us = esp_timer_get_time() + s_hint_dur_us;
+        s_hint_dur_us = 0;
+    }
     if (s_hint_until_us && esp_timer_get_time() > s_hint_until_us) {
         s_hint_until_us = 0;
         if (s_caption[0]) {

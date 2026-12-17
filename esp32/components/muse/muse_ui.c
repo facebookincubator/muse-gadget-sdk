@@ -1208,8 +1208,12 @@ static int caption_band_h(void)
 #define SMALL_BAND_W 160
 #define SMALL_BAND_Y (-34)
 #else
-#define SMALL_BAND_W s_w
-#define SMALL_BAND_Y ((s_tall || s_tv) ? -30 : -3)
+/* On a round panel the band keeps every corner inside the circle, as the
+ * SpotPear's hand-set numbers do for its 240 px circle: two thirds of the
+ * width, raised so the band's bottom edge sits on that chord. */
+#define SMALL_BAND_W (muse_board->round ? 2 * (s_w / 3) : s_w)
+#define SMALL_BAND_Y (muse_board->round ? -(s_h - (int)(1.745f * (s_w / 2.0f))) \
+                                        : ((s_tall || s_tv) ? -30 : -3))
 #endif
 
 #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_LATEST_REPLY
@@ -4172,11 +4176,22 @@ static void update_status(muse_mode_t mode, float now)
         fresh = true;   /* the caption moves between labels */
     }
     /* Activity is a caption below Muse, rather than a long header above it.
-     * Keep the live caption intact so hints, replies and review can take over,
-     * and it returns when Muse finishes or the subscription disconnects. */
+     * It covers only what was on the line when it began (the stored reply
+     * caption, which returns when Muse finishes or the subscription
+     * disconnects); anything written while it shows - a board's own warning,
+     * a hint, a reply, review - takes the line at once. */
     static bool was_activity;
-    bool activity = presence == MUSE_PRESENCE_BUSY && !s_home && answer < 0 &&
-                    !muse_passcode_ui_locked_face() && !muse_state_hint_pending();
+    static bool s_covering;              /* activity covers (or covered) the line this busy phase */
+    static uint32_t s_covered_version;   /* the caption version it covers */
+    bool busy_line = presence == MUSE_PRESENCE_BUSY && !s_home && answer < 0 &&
+                     !muse_passcode_ui_locked_face() && !muse_state_hint_pending();
+    if (!busy_line) {
+        s_covering = false;
+    } else if (!s_covering) {
+        s_covering = true;
+        s_covered_version = s_caption_version;
+    }
+    bool activity = busy_line && (!caption[0] || s_caption_version == s_covered_version);
     if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
     if (activity != was_activity || (activity && presence_changed)) fresh = true;
     was_activity = activity;
