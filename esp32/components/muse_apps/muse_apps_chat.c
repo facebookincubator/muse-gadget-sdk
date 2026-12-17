@@ -937,6 +937,9 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
+    if (!ready && m->done) {
+        return;   /* once done, only a ready row changes it, whichever form names it */
+    }
     /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. The row
      * outranks a live done coming after it, which may carry what streamed. */
     bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&

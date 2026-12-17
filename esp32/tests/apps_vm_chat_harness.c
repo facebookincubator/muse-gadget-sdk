@@ -295,6 +295,13 @@ static void test_an_emptied_row_takes_back_the_draft(void)
                0);
     chat_msg_t *rl = chat_by_key(s, "r123456789012345678901234567890123456789012345678901234567890123456789");
     CHECK(rl && !strcmp(chat_text_of(rl, &(size_t){0}), ""), "a long draft withdrawn by its canonical row: %s", rl ? chat_text_of(rl, &(size_t){0}) : "(none)");
+    /* Done, then its canonical row not ready yet: the done's text stays. */
+    feed_lines(s, row,
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"r2\",\"text\":\"Published\"},\"seq\":40,\"type\":\"event\"}\n"
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"Draft\",\"display_text_ready\":false,\"message_id\":\"assistant-msg-r2\"},\"seq\":994,\"type\":\"event\"}\n",
+               0);
+    chat_msg_t *r2 = chat_by_key(s, "r2");
+    CHECK(r2 && !strcmp(chat_text_of(r2, &(size_t){0}), "Published"), "a done reply after its unready canonical row: %s", r2 ? chat_text_of(r2, &(size_t){0}) : "(none)");
     free(s);
     free(row);
 }
