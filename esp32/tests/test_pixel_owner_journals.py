@@ -122,7 +122,7 @@ class PixelOwnerJournals(unittest.TestCase):
         (cls.stage / 'fakes.h').write_text(fakes)
         (cls.stage / 'config_store.h').write_text(
             '#include "' + str(ROOT / 'main/config_store.h') + '"\n')
-        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'esp_heap_caps.h',
+        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'muse_avatar_motion.h', 'esp_heap_caps.h',
                      'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'freertos/FreeRTOS.h',
                      'freertos/task.h', 'freertos/semphr.h', 'freertos/idf_additions.h'):
             p = cls.stage / name

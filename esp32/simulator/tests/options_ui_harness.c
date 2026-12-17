@@ -120,6 +120,16 @@ int main(int argc, char **argv)
     assert(!muse_options_pending());
     tap(reopen);
     assert(!lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
+    /* A new question arriving while a finger is down on the scrim: that finger's lift leaves the new picker open. */
+    touch(s_w/2,32,true);
+    strcpy(q.message_id,"arrived-while-pressed");
+    assert(muse_options_publish(&q)); frame();
+    touch(s_w/2,32,false); frame();
+    assert(muse_options_ui_open() && lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
+    muse_options_t current;
+    assert(muse_options_snapshot(&current) && !strcmp(current.message_id,q.message_id));
+    answer=find(lv_layer_top(),"Pasta"); assert(answer);
+    panel=lv_obj_get_parent(lv_obj_get_parent(answer));
     /* The whole picker owns vertical scrolling, never the face's tile navigation. */
     touch(s_w/2,s_h/2,true); touch(s_w/2,s_h/2-60,true); touch(s_w/2,s_h/2-60,false);
     assert(!muse_options_pending() && lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face));

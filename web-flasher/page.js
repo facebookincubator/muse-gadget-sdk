@@ -23,7 +23,7 @@ import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
 import { createTokenMemory } from "./token-memory.js";
 import { readGadgetVersion } from "./version-read.js";
-import { DeviceSettingsSession, SETTINGS, brightnessMin, statusRows } from "./device-settings.js";
+import { DeviceSettingsSession, SETTINGS, brightnessMin, settingValue, statusRows } from "./device-settings.js";
 import {
   LocalizedError, hasString, initLanguage, language, message, render, renderRich, setLanguage, t, translatePage,
 } from "./i18n.js";
@@ -783,10 +783,13 @@ $("save-log").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 
-// Device settings: reads ">status" and changes the five settings
-// device-settings.js allows, each confirmed by the gadget and read back.
-const SETTING_KEYS = Object.keys(SETTINGS);
+// Device settings: reads ">status" and changes the settings
+// device-settings.js allows that the gadget reports, each confirmed by the
+// gadget and read back.
 const field = (key) => $(`set-${key}`);
+// The settings this page has a control for: an older index.html (cached) has
+// no Wake word row.
+const SETTING_KEYS = Object.keys(SETTINGS).filter((key) => field(key));
 let settings = null;   // the open DeviceSettingsSession
 let confirmed = null;  // the gadget's last status
 let settingsBusy = false;
@@ -794,12 +797,13 @@ let settingsClosing = null;   // close() of the last session, until it finishes
 const draft = () =>
   Object.fromEntries(SETTING_KEYS.map((key) => [
     key,
-    key === "speaker" ? field(key).checked : field(key).value === "" ? NaN : Number(field(key).value),
+    SETTINGS[key].boolean ? field(key).checked : field(key).value === "" ? NaN : Number(field(key).value),
   ]));
+const reported = (key) => settingValue(confirmed, key) !== undefined;
 const edits = () => {
   if (!confirmed) return [];
   const values = draft();
-  return SETTING_KEYS.filter((key) => values[key] !== confirmed.device[key]);
+  return SETTING_KEYS.filter((key) => reported(key) && values[key] !== settingValue(confirmed, key));
 };
 const renderSettings = () => {
   const online = Boolean(settings?.online);
@@ -864,8 +868,14 @@ const showSettings = (status) => {
   if (status) {
     field("brightness").min = brightnessMin(status);   // the gadget's own floor, if it has one
     for (const key of SETTING_KEYS) {
-      if (key === "speaker") field(key).checked = status.device[key];
-      else field(key).value = status.device[key];
+      // Only the settings this board reports: the rest are hidden and left
+      // out of the form's checks.
+      const shown = reported(key);
+      field(key).disabled = !shown;
+      for (const el of [$(`control-${key}`), $(`label-${key}`)]) if (el) el.hidden = !shown;   // an older page has neither
+      if (!shown) continue;
+      if (SETTINGS[key].boolean) field(key).checked = settingValue(status, key);
+      else field(key).value = settingValue(status, key);
     }
   }
   renderSettings();

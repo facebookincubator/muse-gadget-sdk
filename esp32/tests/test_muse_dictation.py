@@ -61,6 +61,8 @@ class Dictation(unittest.TestCase):
         resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
         pump_at = source.index('static bool pump_mic(void)')
         pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
+        goes_at = source.index('static bool note_goes_on(void)')
+        goes = source[goes_at:source.index('\n}\n', goes_at) + 3]
         note_at = source.index('static bool record_note(void)')
         note = source[note_at:source.index('\n}\n', note_at) + 3].replace('record_note(', 'real_record_note(')
         cmds_at = source.index('enum cmd_type_t')
@@ -104,6 +106,7 @@ static int64_t reset_id;
 static void *find_stream(int64_t id) { return id && id == s_open_dict ? &s_open_dict : nullptr; }
 static bool send_reset(int64_t id) { resets++; reset_id = id; s_open_dict = 0; return true; }
 static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};   /* a note's guard (none in these cases) */
 /* pump_mic's side: the mic's stream buffer, the clock and the request body. */
 static void *s_in;
 static int16_t s_mic[8000];
@@ -164,7 +167,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + resampling + whole + store + lines + dse + read + start + pump + note + api + forget + cancel + r'''
+''' + resampling + whole + store + lines + dse + read + start + pump + goes + note + api + forget + cancel + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);

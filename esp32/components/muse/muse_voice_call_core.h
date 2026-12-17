@@ -251,8 +251,9 @@ bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us);
  * MUSE_VC_TALK_OVER_DB over both the prediction and the room's floor is "over". The uplink has two states, never
  * toggled per frame (a talker chopped frame by frame never reaches the server's voice detector): attenuated until
  * MUSE_VC_TALK_ON_FRAMES of the last 10 frames are over (a talker, ~200 ms), then in full, unbroken, until Muse stops
- * (muse_vc_talk_quiet: a pause, or the barge-in's flush) or a second passes with no frame over (and at least
- * MUSE_VC_TALK_MIN_US in full). */
+ * (muse_vc_talk_quiet: a pause, or the reply's end) or a second passes with no frame over (and at least
+ * MUSE_VC_TALK_MIN_US in full). A barge-in's flush (muse_vc_talk_barge) puts it in full at once: the caller is
+ * talking, and the reply is gone. */
 #define MUSE_VC_TALK_OVER_DB 6.0f
 #define MUSE_VC_TALK_COUPLE_PAD_DB 3.0f
 #define MUSE_VC_TALK_ON_FRAMES 8
@@ -277,8 +278,10 @@ typedef struct {
 void muse_vc_talk_reset(muse_vc_talk_t *t);
 /* One speaker frame's rms dBFS (-100: silence), as it's written. */
 void muse_vc_talk_play(muse_vc_talk_t *t, float play_db);
-/* Muse stopped (a pause, the reply's end, a flush): the uplink goes back to attenuated for its next words. */
+/* Muse stopped (a pause, the reply's end): the uplink goes back to attenuated for its next words. */
 void muse_vc_talk_quiet(muse_vc_talk_t *t);
+/* A barge-in flushed the reply: the uplink in full from now, through what's still audible of it, until Muse stops. */
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us);
 /* One mic frame's rms dBFS while Muse is audible: true while it passes (a talker), false while attenuated. learning:
  * the gate still holds the mic (the call's first reply): the frame only teaches the floor and the coupling. */
 bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning);
@@ -523,6 +526,9 @@ void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_v
 void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us);
 uint32_t muse_vc_call_head(muse_vc_call_t *c, int status, int64_t now_us);
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us);
+/* Whether ev ends the caller's speech on `item`: its speech stop or suppression, or a turn for it; for unnamed speech
+ * (""), any stop or suppression, as muse_vc_call_event takes them. */
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item);
 /* A live call where Muse still has work open: a caller turn that hasn't
  * settled. Muse waiting on the caller (a boundary settlement with delegated
  * work open, such as a spoken approval, until the next turn) isn't working. */

@@ -21,7 +21,8 @@ if(CONFIG_MUSE_WASM_APPS)
         "muse_apps.c"          # the runtime: app task, lifecycle, budget, manifest, app.* commands
         "muse_apps_stubs.c"    # a weak default for every import (muse_apps_api.h)
         "muse_apps_sys.c"      # sys_*, muse_*
-        "muse_apps_vm.c")      # whole files on the VM: app.run's download
+        "muse_apps_vm.c"       # whole files on the VM: app.run's download
+        "muse_apps_tjpgd.c")   # LVGL's TJpgDec under private names, for ui.c's JPEG images
     # The installed apps (store, catalog), the gadget's own files (flash) and
     # the launcher (launcher, icons) beside the API's modules.
     foreach(module ui text lvgl lvgl_cb lvgl_draw canvas chat files dev store catalog launcher icons flash capabilities)

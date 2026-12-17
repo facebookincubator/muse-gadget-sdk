@@ -214,6 +214,8 @@ struct ev_t {
 static QueueHandle_t s_cmds, s_events;
 static StreamBufferHandle_t s_in, s_out;
 static std::atomic<uint32_t> s_gen{0};
+/* The guard of the note muse_hatch_turn_begin() started (muse_hatch_turn_guard), NULL for none. */
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 static std::atomic<bool> s_resting{false};
 
 /* ---- Connection ---- */
@@ -288,6 +290,10 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
+    bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
+    bool foreign;            /* taken for ours, it named another's request later: not this note's reply */
+    /* Bound before the ack: the request a piece of it named, else the user row it followed (judged at the ack). */
+    char named[80], after[80];
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -318,6 +324,9 @@ struct turn_t {
     int64_t pace_us;
 #endif
     bool end_requested, end_sent, chat_posted, acked;
+    /* The newest user row seen this turn, compared with ours once the ack names them: a reply naming no request
+     * after another message's row may be its answer. */
+    char user_row[80];
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
     uint64_t sent24;         /* 24 kHz frames sent to dictation */
@@ -338,6 +347,11 @@ struct turn_t {
     char partial[512];
     char user_ids[2][80];
     muse_chat_rejected_t rejected;
+    muse_chat_rejected_t declined;   /* replies naming no request taken for another message's: so are their pieces */
+    /* Reply events after a user row before the ack, held until it says whose that row is (take_ack). */
+    struct cJSON *held[16];
+    char held_after[16][80];   /* the user row each followed */
+    int nheld;
     msg_t msgs[MAX_MSGS];
     int nmsgs;
     bool agent_busy;
@@ -484,6 +498,7 @@ static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
 static int64_t s_last_seq;
 static int64_t s_last_row_seq;   /* message rows are numbered in the chat's own order, apart from live events */
+static int64_t s_last_user_seq;  /* ...and user rows on their own: a newer user row can come before Muse's */
 
 static int64_t now_us(void)
 {
@@ -1227,7 +1242,7 @@ static bool resolve_vm(char *err, size_t err_cap)
 
 static bool open_subscription(void)
 {
-    s_last_seq = s_last_row_seq = 0;
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
     return s_conn.sub_id != 0;
@@ -1472,6 +1487,10 @@ static void turn_finish(void)
         s_option_sending = false;
     }
     turn_reset_streams();
+    for (int i = 0; i < s_turn.nheld; i++) {   /* a turn ended before its ack: what waited for it goes */
+        cJSON_Delete(s_turn.held[i]);
+    }
+    s_turn.nheld = 0;
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
@@ -1539,6 +1558,9 @@ static bool turn_start(uint32_t gen, bool text
     }
     uint8_t *chunk = s_turn.chunk, *mp3 = s_turn.mp3, *note = s_turn.note;
     char *texts = s_turn.texts;
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON_Delete(s_turn.held[i]);
+    }
     s_turn = turn_t{};
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
@@ -1769,15 +1791,31 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 }
 #endif
 
+/* Whether the note may send its next part: false once it's cancelled (the generation moves: a press, a mute, the next
+ * turn) or its guard says no (muse_hatch_turn_guard: a hands-free note's listening turned off). It stops there, and
+ * its request is reset (by that cancel's command, or here for the guard), so Muse never gets the note, even with
+ * parts still queued behind a slow upload. */
+static bool note_goes_on(void)
+{
+    if (s_gen.load() != s_turn.gen) {
+        return false;   /* cancelled, or the next turn asked for: the mic's audio is no longer this note's, and that
+                         * turn's own command ends this one */
+    }
+    bool (*wanted)(void) = s_turn_guard.load();
+    if (wanted && !wanted()) {
+        turn_fail("LISTENING TURNED OFF");   /* the voice task hears why its note ended */
+        return false;
+    }
+    return true;
+}
+
 /* Moves the mic into the note request; on release, sends the rest and waits for the reply. */
 static bool record_note(void)
 {
     for (;;) {
-#if CONFIG_MUSE_DICTATION_FIELD
-        if (s_turn.gen != s_gen.load()) {
-            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this note's */
+        if (!note_goes_on()) {
+            return true;
         }
-#endif
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1797,6 +1835,9 @@ static bool record_note(void)
         }
     }
     if (!s_turn.end_requested && s_turn.pcm_bytes < NOTE_MAX_BYTES) {
+        return true;
+    }
+    if (!note_goes_on()) {
         return true;
     }
     mark(M_RELEASE);
@@ -2061,7 +2102,19 @@ static void on_dictation_end(bool ok)
 
 /* ---- Turn: reply ---- */
 
+/* Message id, if it is this turn's: another's slot, kept only for its index, never matches (as a parent either). */
 static int find_msg(const char *id)
+{
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (!strcmp(s_turn.msgs[i].id, id)) {
+            return s_turn.msgs[i].foreign ? -1 : i;
+        }
+    }
+    return -1;
+}
+
+/* Message id's slot, another's kept for its index (foreign) too. */
+static int find_slot(const char *id)
 {
     for (int i = 0; i < s_turn.nmsgs; i++) {
         if (!strcmp(s_turn.msgs[i].id, id)) {
@@ -2134,32 +2187,87 @@ static void withdrawn_forget(const char *id)
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
-    return parent ? parent : cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    if (!parent) parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    const char *key = muse_chat_message_key(parent);   /* one message whichever form names it */
+    return key ? key : parent;
+}
+
+/* Once the ack names our message, replies to anything else are someone else's
+ * (a late turn's request includes the messages its earlier turns played). */
+static bool foreign_parent(const char *parent)
+{
+    return parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
+           !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)));
+}
+
+/* The user row `id` is another message's. Known once the ack names ours. */
+static bool foreign_row(const char *id)
+{
+    return id[0] && s_turn.acked && s_turn.user_ids[0][0] && !is_user_id(id);
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
+static void empty_done_message(int i);
+
+
 static int bind_msg(const char *id, cJSON *payload)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
     }
+    const char *parent = parent_id(payload);
     int i = find_msg(id);
+    if (i < 0 && parent && !strcmp(parent, id)) {
+        /* A piece naming its own message as its parent continues one already bound; otherwise it's skipped (not
+         * rejected), and the message's later events decide whose it is. */
+        return -1;
+    }
+    if (parent && !strcmp(parent, id)) {
+        parent = nullptr;   /* continuing one bound: it names no request */
+    }
+    if (i >= 0 && parent && parent[0] && !s_turn.acked && !s_turn.msgs[i].named[0]) {
+        strlcpy(s_turn.msgs[i].named, parent, sizeof(s_turn.msgs[i].named));
+    }
+    if (i >= 0 && foreign_parent(parent)) {
+        /* Taken for ours while it named no request, it names another's now: what it showed goes, and no more of
+         * it binds. */
+        msg_t &m = s_turn.msgs[i];
+        ESP_LOGI(TAG, "message %s names another request: not this note's reply", m.id);
+        empty_done_message(i);   /* its slot stays (a typed reader keeps its index), counted for nothing */
+        m.done = m.foreign = true;
+        muse_chat_reject(&s_turn.rejected, id);
+        return -1;
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
+    }
+    int f = find_slot(id);
+    if (f >= 0) {
+        /* Another's by the ack, its slot kept: a later event naming our message makes it ours after all (declined, not
+         * rejected), and nothing else binds to it. */
+        if (!parent || !parent[0] || foreign_parent(parent)) {
+            return -1;
+        }
+        s_turn.msgs[f].foreign = false;
+        return f;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    const char *parent = parent_id(payload);
-    /* Once the ack names our message, replies to anything else are someone else's
-     * (a late turn's request includes the messages its earlier turns played). */
-    if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
-        !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)))) {
+    if (foreign_parent(parent)) {
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
-    if ((!parent || !parent[0]) && s_turn.rejected.overflow) {
+    bool parentless = !parent || !parent[0];
+    if (parentless && s_turn.rejected.overflow) {
         return -1;
+    }
+    if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
+        return -1;
+    }
+    if (parentless && foreign_row(s_turn.user_row)) {
+        muse_chat_reject(&s_turn.declined, id);
+        return -1;   /* not rejected: a later event naming our message still makes it ours */
     }
     if (s_turn.nmsgs == MAX_MSGS) {
         return -1;
@@ -2167,7 +2275,70 @@ static int bind_msg(const char *id, cJSON *payload)
     msg_t &m = s_turn.msgs[s_turn.nmsgs];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
+    if (!s_turn.acked) {   /* judged when the ack comes (take_ack) */
+        if (parentless) {
+            strlcpy(m.after, s_turn.user_row, sizeof(m.after));
+        } else {
+            strlcpy(m.named, parent, sizeof(m.named));
+        }
+    }
     return s_turn.nmsgs++;
+}
+
+/* Bound before the ack: by what the ack says, another message's reply. */
+static bool foreign_msg(const msg_t &m)
+{
+    if (m.named[0]) {
+        return !is_user_id(m.named) && find_msg(m.named) < 0;
+    }
+    return foreign_row(m.after);
+}
+
+static void on_message(const char *event, cJSON *payload, cJSON *line);
+static const char *msg_id(cJSON *payload, cJSON *event);
+
+/* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
+ * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
+static void take_ack(cJSON *obj)
+{
+    const char *keys[] = { "message_id", "reply_to_message_id" };
+    for (int k = 0; k < 2; k++) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
+        if (id) {
+            strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
+        }
+    }
+    s_turn.acked = true;
+    for (int i = 0; i < s_turn.nmsgs; i++) {   /* in order: a reply to one that is another's is another's too */
+        msg_t &m = s_turn.msgs[i];
+        if (m.foreign || !foreign_msg(m) || m.len || m.tts != TTS_NONE) {
+            continue;   /* (a finished row of another's with nothing in it goes too) */
+        }
+        muse_chat_reject(&s_turn.declined, m.id);   /* declined, so a row naming ours still binds */
+        m.foreign = true;   /* its slot stays: a typed turn's console reader keeps every index it was given */
+    }
+    int n = s_turn.nheld;
+    s_turn.nheld = 0;
+    char newest[sizeof(s_turn.user_row)];
+    strlcpy(newest, s_turn.user_row, sizeof(newest));
+    for (int i = 0; i < n; i++) {   /* in order, each judged by the user row it followed */
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        payload = payload ? payload : line;
+        const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+        const char *id = msg_id(payload, line);
+        int m = id ? find_msg(id) : -1;
+        /* A finished row that came meanwhile has the whole of it, unless it had no text (emptied on purpose aside);
+         * the pieces of one declined (another's, or one that didn't fit) go, while its row naming ours still binds. */
+        bool whole = m >= 0 && s_turn.msgs[m].done && (s_turn.msgs[m].len || s_turn.msgs[m].emptied);
+        bool piece = strcmp(event, "message.assistant") != 0;   /* a row is an upsert: it always replays */
+        if (!(piece && whole) && !(piece && id && muse_chat_is_rejected(&s_turn.declined, id))) {
+            strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
+            on_message(event, payload, line);
+        }
+        cJSON_Delete(line);
+    }
+    strlcpy(s_turn.user_row, newest, sizeof(s_turn.user_row));
 }
 
 /* The first n bytes of s without a UTF-8 character cut short at their end. */
@@ -2380,10 +2551,12 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (m.done) {
         if (emptied && row) {
             empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
-        } else if (m.emptied && row && final_text && final_text[0]) {
-            /* Given text again (rows are upserted by id): it finishes with it, as if it had come whole. */
-            ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
-            m.done = m.emptied = false;
+        } else if ((m.emptied || (!m.given && !m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text &&
+                   final_text[0]) {
+            /* Given text again, or its first (its done event carried none): rows are upserted by id, so it finishes
+             * with it, as if it had come whole. */
+            ESP_LOGI(TAG, "message %s given text by a later row", m.id);
+            m.done = m.emptied = m.given = false;
             m.console_bytes = 0;
             if (m.tts == TTS_FINISHED) {
                 m.tts = TTS_NONE;   /* shown again, at its own pace */
@@ -2408,6 +2581,7 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
     }
+    m.given = m.given || (final_text && final_text[0]);
     if (m.marker_prefix) {
         append_visible(m, widget_open, m.marker_prefix);
         m.marker_prefix = 0;
@@ -2481,7 +2655,8 @@ static void add_reply_text(int i, const char *text)
     show_reply_start(m);   /* ignored once the speech starts */
 }
 
-static const char *msg_id(cJSON *payload, cJSON *event)
+/* The event's message id as Muse sent it (a picker's answer names its message so). */
+static const char *wire_msg_id(cJSON *payload, cJSON *event)
 {
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "message_id"));
     if (!id || !id[0]) {
@@ -2491,6 +2666,12 @@ static const char *msg_id(cJSON *payload, cJSON *event)
         id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "id"));
     }
     return id && id[0] ? id : nullptr;
+}
+
+/* The message the event is about, by the id it's known by whichever form names it (muse_chat_message_key()). */
+static const char *msg_id(cJSON *payload, cJSON *event)
+{
+    return muse_chat_message_key(wire_msg_id(payload, event));
 }
 
 /* True for Muse's status events, updating *busy when they say. */
@@ -2573,12 +2754,12 @@ static bool reply_block(cJSON *block)
     return type && !strcmp(type, "text") && text && text[0] && !(to && !strcasecmp(to, "commentary"));
 }
 
-/* The transcript's assistant message with this id, even one with no reply text,
+/* The transcript's assistant message with this id (the last, should it have two), even one with no reply text,
  * so another message isn't read in its place. Only when its messages carry no
  * ids: the last one with reply text. */
 static cJSON *reply_row(cJSON *rows, const char *id)
 {
-    cJSON *row, *block, *last = nullptr;
+    cJSON *row, *block, *last = nullptr, *own_row = nullptr;
     bool ids = false;
     cJSON_ArrayForEach(row, rows) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(row, "role"));
@@ -2586,8 +2767,11 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         const char *own = cJSON_GetStringValue(cJSON_GetObjectItem(row, "id"));
         if (own && own[0]) {
             ids = true;
-            if (!strncmp(own, "assistant-msg-", 14)) own += 14;
-            if (id && !strcmp(own, id)) return row;
+            own = muse_chat_message_key(own);   /* id is one too */
+            if (id && own && !strcmp(own, id)) {
+                own_row = row;
+                continue;
+            }
         }
         bool text = false;
         cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2595,7 +2779,7 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         }
         if (text) last = row;
     }
-    return ids ? nullptr : last;
+    return own_row ? own_row : ids ? nullptr : last;
 }
 
 /* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
@@ -2740,10 +2924,14 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (s_turn.msgs[i].emptied) {
-            id_remember(s_pending.emptied, &s_pending.nemptied, s_turn.msgs[i].id);   /* never played: a row may fill it */
+        const msg_t &m = s_turn.msgs[i];
+        if (m.foreign) {
+            continue;   /* another's, its slot kept for its index: no reply to it is this request's */
+        }
+        if (m.emptied || (!m.len && !m.given)) {
+            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text): a row may fill it */
         } else {
-            pending_remember_played(s_turn.msgs[i].id);
+            pending_remember_played(m.id);
         }
     }
     s_pending.active = s_pending.ids[0][0] || s_pending.ids[1][0];
@@ -2830,6 +3018,22 @@ static void on_event(cJSON *line)
         return;   /* the subscription ack */
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+    if (!strcmp(event, "message.user")) {
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        /* On its own counter: its seq on either of the others would hide a later reply's events. A replay
+         * isn't the newest row. */
+        cJSON *seq = cJSON_GetObjectItem(line, "seq");
+        int64_t v = cJSON_IsNumber(seq) ? (int64_t)seq->valuedouble : 0;
+        if (v > 0 && v <= s_last_user_seq) {
+            return;
+        }
+        s_last_user_seq = v > s_last_user_seq ? v : s_last_user_seq;
+        const char *id = msg_id(payload, line);
+        if (s_turn.phase != P_IDLE) {   /* one while the note is still recorded counts too */
+            strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
+        }
+        return;
+    }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
     if (cJSON_IsNumber(seq)) {
         int64_t &last = strcmp(event, "message.assistant") ? s_last_seq : s_last_row_seq;
@@ -2864,6 +3068,8 @@ static void on_event(cJSON *line)
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
         bool row = !strcmp(event, "message.assistant");
+        /* A live done after the message is done is a stale copy: only its row changes the picker it shows. */
+        bool stale = !row && i >= 0 && s_turn.msgs[i].done && muse_options_asks(id);
         bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
         /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
         char *owned = nullptr;
@@ -2885,7 +3091,8 @@ static void on_event(cJSON *line)
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
-        if (muse_options_receive_message(payload, id, text) && s_turn.text) {
+        /* A picker needs a message it names (never the canonical prefix alone). */
+        if (id && !stale && muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {
@@ -2919,6 +3126,20 @@ static void on_event(cJSON *line)
 }
 
 /* A message event of the turn's reply, from the subscription or held (incoming_play). */
+/* Whether pieces of message id wait for the ack. */
+static bool held_has(const char *id)
+{
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        const char *held = msg_id(payload ? payload : line, line);
+        if (held && !strcmp(held, id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void on_message(const char *event, cJSON *payload, cJSON *line)
 {
     bool start = !strcmp(event, "delta.message_start");
@@ -2938,14 +3159,31 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
         return;
     }
+    /* After a user row and before the ack nobody knows whose that row is, and a reply's pieces would show at once:
+     * they wait for the ack (take_ack), or go if too many. A finished row stands on its own, unless pieces of its
+     * message wait: then it waits behind them, so they replay into it in order; one still streaming
+     * (display_text_ready false) is a piece like the rest. A message bound already goes on as it was. */
+    bool finished = full && !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
+    int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
+    if (id && (!finished || (held_has(id) && s_turn.nheld < max)) && find_msg(id) < 0 && !s_turn.acked &&
+        s_turn.user_row[0] && s_turn.phase == P_WAIT_REPLY) {
+        cJSON *copy = s_turn.nheld < max ? cJSON_Duplicate(line, true) : nullptr;
+        if (copy) {
+            strlcpy(s_turn.held_after[s_turn.nheld], s_turn.user_row, sizeof(s_turn.held_after[0]));
+            s_turn.held[s_turn.nheld++] = copy;
+        } else {
+            muse_chat_reject(&s_turn.declined, id);   /* its finished row naming ours still binds */
+        }
+        return;
+    }
     int i = id ? bind_msg(id, payload) : -1;
     if (i < 0) {
         return;
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
     msg_t &m = s_turn.msgs[i];
-    if (append && m.emptied) {
-        return;   /* emptied on purpose: a straggling piece doesn't bring it back */
+    if (append && (m.emptied || m.done)) {
+        return;   /* finished, or emptied on purpose: a straggling piece adds nothing */
     }
     if (append) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
@@ -2979,15 +3217,7 @@ static void on_chat_ack(stream_t *s)
     s->line[s->len] = '\0';
     cJSON *root = cJSON_Parse(s->line);
     cJSON *result = cJSON_GetObjectItem(root, "result");
-    cJSON *obj = cJSON_IsObject(result) ? result : root;
-    const char *keys[] = { "message_id", "reply_to_message_id" };
-    for (int k = 0; k < 2; k++) {
-        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
-        if (id) {
-            strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
-        }
-    }
-    s_turn.acked = true;
+    take_ack(cJSON_IsObject(result) ? result : root);
     mark(M_ACK);
     ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
     cJSON_Delete(root);
@@ -3250,8 +3480,15 @@ static void check_turn(void)
         return;
     }
     bool text = s_turn.text;
-    bool complete = s_turn.nmsgs > 0;
+    int ours = 0;   /* messages that are this note's reply (not another's taken for it first) */
     for (int i = 0; i < s_turn.nmsgs; i++) {
+        ours += !s_turn.msgs[i].foreign;
+    }
+    bool complete = ours > 0;
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].foreign) {
+            continue;
+        }
         if (!s_turn.msgs[i].done || s_turn.msgs[i].tts == TTS_QUEUED || s_turn.msgs[i].tts == TTS_ACTIVE) {
             complete = false;
             break;
@@ -3260,7 +3497,7 @@ static void check_turn(void)
     if (t - s_turn.start_us > (text ? TEXT_TURN_CAP_US : TURN_CAP_US)) {
         ESP_LOGW(TAG, "turn hit the time cap");
         /* A voice turn that waited out the cap on a busy agent got no reply at all. */
-        if (!text && !s_turn.nmsgs) {
+        if (!text && !ours) {
             turn_fail("NO REPLY FROM MUSE");
             return;
         }
@@ -3268,7 +3505,7 @@ static void check_turn(void)
         turn_done(complete && !s_turn.agent_busy);
         return;
     }
-    if (!s_turn.nmsgs) {
+    if (!ours) {
         /* Muse says it's still on it: say so, and play its reply when it comes. */
         if (!text && s_turn.acked && s_turn.agent_busy && s_incoming_used && t - s_turn.chat_us > DETACH_US) {
             turn_detach();
@@ -4521,6 +4758,7 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_RESEND_NOTES
     s_last_fail = MUSE_CHAT_FAIL_NONE;
 #endif
+    s_turn_guard = nullptr;   /* each note's own: a saved one's resend has none */
     uint32_t gen = ++s_gen;
     xStreamBufferReset(s_in);
     drain_out();
@@ -4574,6 +4812,11 @@ extern "C" size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, 
 extern "C" void muse_hatch_turn_end(void)
 {
     post(CMD_END, s_gen.load());
+}
+
+extern "C" void muse_hatch_turn_guard(bool (*wanted)(void))
+{
+    s_turn_guard = wanted;
 }
 
 extern "C" void muse_hatch_turn_cancel(void)
@@ -4797,10 +5040,14 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 /* Both caption paging and the rim follow the message at the playback cursor. */
 static int reply_message_at(size_t played)
 {
+    /* The one that started last by then: a message paced again (given text after another started) comes after it. */
     int message = -1;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         const msg_t &m = s_turn.msgs[i];
-        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played) message = i;
+        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played &&
+            (message < 0 || m.pcm_start >= s_turn.msgs[message].pcm_start)) {
+            message = i;
+        }
     }
     return message;
 }

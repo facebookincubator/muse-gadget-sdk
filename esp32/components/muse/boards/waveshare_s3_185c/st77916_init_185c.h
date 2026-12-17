@@ -1,6 +1,7 @@
 /* ST77916 vendor init sequence for Waveshare ESP32-S3-Touch-LCD-1.85C.
  * Ported from xiaozhi-esp32 main/boards/waveshare/esp32-s3-touch-lcd-1.85c
  * (vendor_specific_init_new). Without these the panel shows garbage.
+ * MIT, as 78/xiaozhi-esp32: see devices/licenses/xiaozhi-esp32.txt.
  */
 #pragma once
 
