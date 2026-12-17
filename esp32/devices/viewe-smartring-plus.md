@@ -103,18 +103,18 @@ $ringArgs = @(
     '-B', $b,
     '-DIDF_TARGET=esp32s3',
     "-DSDKCONFIG=$b\sdkconfig",
-    '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus'
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token"
 )
-idf.py @ringArgs build
+idf.py --no-hints @ringArgs build   # --no-hints: no unmasked copy of the output in $b\log
 ```
 
 ## SDK token
 
 A firmware that pairs needs the owner's SDK token, which never goes into the
 tree (`../AGENTS.md`, Muse Gadgets SDK token). `tools/muse/board.sh build
-smartring-plus` adds it from the protected fragment. With `idf.py @ringArgs`,
-add the fragment last to `-DSDKCONFIG_DEFAULTS`; `$b` keeps the build outside
-the tree, where it stays private. Don't type it into
+smartring-plus` adds it from the protected fragment. `idf.py @ringArgs` takes
+the fragment last in `-DSDKCONFIG_DEFAULTS` (drop that entry for a build
+without one); `$b` keeps the build outside the tree, where it stays private. Don't type it into
 menuconfig or copy it into `devices/sdkconfig.muse-viewe-smartring-plus`, and
 keep the build directory and its images to yourself. A build without the
 token only checks that the port compiles.

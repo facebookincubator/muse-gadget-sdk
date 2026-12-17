@@ -14,7 +14,7 @@
 
 """One build is one idf.py: the build helpers take ESP-IDF's environment without its bash completion, in a UTF-8 locale.
 
-Two ways one build became thousands of idf.py processes on a shared build host (Dec 1): idf.py without a usable
+Two ways one build can become thousands of idf.py processes on a shared build host: idf.py without a usable
 UTF-8 locale sets LC_CTYPE=C.utf8 and starts itself again, forever where C.utf8 isn't usable by ESP-IDF's Python;
 and ESP-IDF v6's `. export.sh` evals a script whose last part sets up bash completion by running idf.py
 (`_IDF.PY_COMPLETE=bash_source idf.py`). tools/idf_env.sh sets LC_ALL=en_US.UTF-8 and takes only the script's
@@ -25,11 +25,13 @@ shown to start it more than once, so the test watches the property. A helper sta
 build is refused, and no helper sources export.sh.
 """
 
+import getpass
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -38,14 +40,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 ACTIVATE = textwrap.dedent('''\
-    import os, sys, tempfile
+    import getpass, os, sys, tempfile
     idf = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    fd, path = tempfile.mkstemp(prefix="activate_", dir=os.environ.get("TMPDIR"))
+    # where ESP-IDF's activate.py writes its script: a directory named for the user in the temporary directory, taken
+    # as it is when it's there already (tools/export_utils/shell_types.py)
+    shared = os.path.join(tempfile.gettempdir(), "esp_idf_activate_" + getpass.getuser())
+    os.makedirs(shared, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="activate_", dir=shared)
+    if os.environ.get("IDF_TEST_SCRIPTS"):
+        with open(os.environ["IDF_TEST_SCRIPTS"], "a") as f:
+            f.write(path + "\\n")
     with os.fdopen(fd, "w") as f:
         f.write("idf_deactivate_unused=1\\n")
         f.write('export IDF_PATH="%s"\\n' % idf)
         f.write('export PATH="%s/tools:$PATH"\\n' % idf)
         f.write('export ESP_IDF_VERSION="6.0"\\n')
+        if os.environ.get("IDF_TEST_PLANT"):
+            # a line someone who could swap the script would write: an export, then any command
+            f.write('export IDF_TEST_X=1; touch "%s"\\n' % os.environ["IDF_TEST_PLANT"])
         # what ESP-IDF's BashShell.autocompletion() writes: it runs idf.py
         f.write('if ! eval "$(env LANG=en _IDF.PY_COMPLETE=bash_source idf.py)"\\nthen\\n  echo warn\\nfi\\n')
         f.write('echo "Done! You can now compile ESP-IDF projects."\\n')
@@ -63,7 +75,7 @@ IDF_PY = textwrap.dedent('''\
     depth = int(os.environ.get("IDF_TEST_DEPTH", "0"))
     if not usable and not complete:
         # what idf.py does without a usable UTF-8 locale: LC_CTYPE=C.utf8 and start again (here C.utf8 is no
-        # better, as on the devserver; bounded)
+        # better, as on some hosts; bounded)
         if depth < 3:
             env = dict(os.environ, LC_CTYPE="C.utf8", IDF_TEST_DEPTH=str(depth + 1))
             sys.exit(subprocess.run([sys.argv[0]] + sys.argv[1:], env=env).returncode)
@@ -177,6 +189,48 @@ class OneBuildOneIdf(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stderr + r.stdout)
         self.assertIn("inside another build", r.stderr)
         self.assertEqual(self.starts(), [])
+
+    def test_activation_writes_no_script_in_the_shared_temporary_directory(self):
+        # another account can create activate.py's esp_idf_activate_<user> first and swap the script in it
+        shared = self.tmp / "t" / ("esp_idf_activate_" + getpass.getuser())
+        shared.mkdir(mode=0o777)
+        os.chmod(shared, 0o777)
+        scripts = self.tmp / "scripts.log"
+        r = self.run_helper("tools/board.sh", "devkit", "build", extra={"IDF_TEST_SCRIPTS": str(scripts)})
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        written = scripts.read_text().splitlines()
+        self.assertEqual(len(written), 1, written)
+        self.assertFalse(Path(written[0]).is_relative_to(shared), written)
+        self.assertEqual(list(shared.iterdir()), [])
+
+    def test_an_export_line_that_runs_a_command_stops_activation(self):
+        mark = self.tmp / "ran"
+        r = subprocess.run(["bash", "-c", '. tools/idf_env.sh; idf_env_activate ""; echo "rc=$?"; '
+                            'command -v idf.py || echo "no idf.py"'],
+                           cwd=self.proj, env=dict(self.env, IDF_TEST_PLANT=str(mark)), capture_output=True,
+                           text=True, timeout=60)
+        self.assertFalse(mark.exists(), "the planted command ran")
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("no idf.py", r.stdout)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "counts idf.py by /proc/PID/cwd")
+    def test_the_guard_counts_builds_of_a_tree_reached_through_a_link(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        link = self.tmp / "link"
+        link.symlink_to(real)
+        sleeper = self.tmp / "other" / "tools" / "idf.py"   # an idf.py still running for the tree
+        sleeper.parent.mkdir(parents=True)
+        sleeper.write_text("import time\ntime.sleep(120)\n")
+        procs = [subprocess.Popen([sys.executable, str(sleeper)], cwd=real) for _ in range(2)]
+        for p in procs:
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        r = subprocess.run(["bash", "-c", '. tools/idf_env.sh; idf_env_guard "$1"', "_", str(link)],
+                           cwd=self.proj, env=dict(self.env, IDF_ENV_MAX_IDF="1"), capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 3, r.stderr + r.stdout)
+        self.assertIn("2 idf.py processes of yours", r.stderr)
 
     def test_no_helper_sources_export_sh(self):
         sourced = re.compile(r'^\s*(\.|source)\s+[^#\n]*export\.sh', re.M)

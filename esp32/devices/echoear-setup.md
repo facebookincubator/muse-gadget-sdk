@@ -102,8 +102,9 @@ Activate **ESP-IDF v6.0.3** and run the command for your board from `esp32/`.
 Both builds target `esp32s3` and use the 16 MB `partitions_muse.csv` layout.
 The helper loads `sdkconfig.defaults`, then `devices/sdkconfig.muse`, then
 `devices/sdkconfig.muse-ostb-echoear-2st` or
-`devices/sdkconfig.muse-esp-vocat-1-2`. Set the SDK token in your board's
-`sdkconfig` before building firmware for use with Muse. Build the profiles
+`devices/sdkconfig.muse-esp-vocat-1-2`, and adds the SDK token from its
+protected fragment, outside the tree (`../AGENTS.md`, Muse Gadgets SDK
+token): never set it in the board's `sdkconfig`. Build the profiles
 one at a time because they share `managed_components/` and `dependencies.lock`.
 [SDK build instructions](../README.md#2-build)
 
@@ -112,9 +113,9 @@ and use the corresponding defaults:
 
 ```sh
 profile=ostb-echoear-2st
-out="build-muse-$profile"
-idf.py -B "$out" -DIDF_TARGET=esp32s3 -DSDKCONFIG="$out/sdkconfig" \
-  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-$profile" build
+out="$HOME/.cache/muse-gadgets/builds/build-muse-$profile"   # outside the tree: it holds the token
+idf.py --no-hints -B "$out" -DIDF_TARGET=esp32s3 -DSDKCONFIG="$out/sdkconfig" \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-$profile;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 ### Optional VoCat builds

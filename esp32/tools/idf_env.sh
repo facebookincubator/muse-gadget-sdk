@@ -19,7 +19,11 @@
 # the script tools/activate.py writes, and that script ends with bash completion set-up, which runs idf.py itself
 # (`_IDF.PY_COMPLETE=bash_source idf.py`); in a non-interactive shell that idf.py can start another, and another (a
 # chain of thousands on a shared build host). Here only the script's `export NAME="value"` lines are taken: the same
-# variables, and no completion, no deactivation, no other command. EXPORT_SH (IDF_EXPORT) picks the tree; else idf.py
+# variables, and no completion, no deactivation, no other command. activate.py writes the script under
+# $TMPDIR/esp_idf_activate_<user>, a name any account on the host can create first and then swap the script in: here it
+# writes it in a new private directory instead, and activation stops unless every `export` line is one plain
+# assignment (a double-quoted value with no quote, backslash or backquote, expanding nothing but $NAME or ${NAME}), so
+# no line can run a command. EXPORT_SH (IDF_EXPORT) picks the tree; else idf.py
 # already on PATH is kept; else the first of IDF_PATH, ~/.espressif/esp-idf-v6.0.3, ~/esp/esp-idf-v6.0.3,
 # ~/esp/esp-idf-v6, ~/esp/esp-idf and PlatformIO's ~/.platformio/packages/framework-espidf with an export.sh.
 #
@@ -28,11 +32,12 @@
 # helper started this shell from inside another helper's idf.py (IDF_ENV_HELPER set: a nested build).
 #
 # Locale: idf.py needs a UTF-8 locale and, when it finds none, sets LC_CTYPE=C.utf8 and starts itself again; where
-# that locale isn't usable by ESP-IDF's Python (a devserver's venv), it does so forever: one build became thousands of
-# idf.py processes (Dec 1). idf_env_activate sets LC_ALL=en_US.UTF-8 (IDF_ENV_LOCALE: another) for everything after it.
+# that locale isn't usable by ESP-IDF's Python (some virtual environments), it does so forever: one build can become
+# thousands of idf.py processes. idf_env_activate sets LC_ALL=en_US.UTF-8 (IDF_ENV_LOCALE: another) for everything
+# after it.
 
 idf_env_activate() {
-  local want="${1:-}" d="" script="" out=""
+  local want="${1:-}" d="" c="" script="" out="" tmp="" exports=""
   export LC_ALL="${IDF_ENV_LOCALE:-en_US.UTF-8}"   # (idf.py's locale re-spawn: see above)
   if [ -z "$want" ] && command -v idf.py >/dev/null 2>&1; then
     return 0
@@ -51,19 +56,30 @@ idf_env_activate() {
   # detect_python.sh sets ESP_PYTHON (the interpreter export.sh runs activate.py with)
   # shellcheck disable=SC1091
   . "$d/tools/detect_python.sh" >/dev/null 2>&1 || return 1
-  out="$(IDF_PATH="$d" "${ESP_PYTHON:-python3}" "$d/tools/activate.py" --export --shell bash 2>/dev/null)" || return 1
-  # its output is one line, ". <script>"
+  # the script goes in a directory only this user can enter (mktemp -d: 0700, a new name), not the shared one
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/idf_env.XXXXXX")" || return 1
+  tmp="$(cd "$tmp" && pwd -P)" || return 1
+  out="$(TMPDIR="$tmp" IDF_PATH="$d" "${ESP_PYTHON:-python3}" "$d/tools/activate.py" --export --shell bash 2>/dev/null)" ||
+    { rm -rf "$tmp"; return 1; }
+  # its output is one line, ". <script>", a file in that directory
   script="${out##*. }"
   script="${script%%[[:space:]]*}"
-  [ -n "$script" ] && [ -f "$script" ] || return 1
-  # only the exports: `export NAME="value"` (activate.py quotes every value; $PATH is expanded as export.sh would)
-  eval "$(grep -E '^export [A-Za-z_][A-Za-z0-9_]*=' "$script")"
-  rm -f "$script"
+  case "$script" in "$tmp"/*) [ -f "$script" ] && exports="$(grep -E '^export ' "$script")" ;; esac
+  rm -rf "$tmp"
+  # only the exports, each one plain assignment `export NAME="value"` (activate.py quotes every value; $PATH is
+  # expanded as export.sh would), else none of them
+  [ -n "$exports" ] || return 1
+  if printf '%s\n' "$exports" |
+     grep -qvE '^export [A-Za-z_][A-Za-z0-9_]*="([^"\\`$]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"$'; then
+    return 1
+  fi
+  eval "$exports"
   command -v idf.py >/dev/null 2>&1
 }
 
 idf_env_guard() {
-  local dir="$1" max="${IDF_ENV_MAX_IDF:-4}" n=0 p c
+  local dir max="${IDF_ENV_MAX_IDF:-4}" n=0 p c
+  dir="$(cd "$1" 2>/dev/null && pwd -P)" || dir="$1"   # /proc/PID/cwd names the directory without links
   if [ -n "${IDF_ENV_HELPER:-}" ]; then
     echo "error: a build helper started inside another build (IDF_ENV_HELPER=$IDF_ENV_HELPER): stopped" >&2
     exit 3

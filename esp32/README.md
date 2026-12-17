@@ -142,7 +142,7 @@ other than its current one.
 
 ### 3. Flash
 
-Plug in the board. For the DevKitC-1 build in `build/`, flash it with:
+Plug in the board. For the DevKitC-1 build (`tools/board.sh devkit build`), flash it with:
 
 ```sh
 tools/board.sh devkit flash-monitor /dev/cu.usbmodem1101

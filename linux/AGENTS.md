@@ -91,8 +91,9 @@ For the Linux client: `install.sh` asks for it with a hidden prompt and stores
 it root-only in `/var/lib/musegadget/sdk_token` (0600). `--sdk-token TOKEN`
 works too, but leaves it in shell history and in an agent's transcript, so
 don't use it from an agent: install the owner's protected copy without putting
-it on a command line, e.g. `sudo install -m 0600 -o root
-~/.config/muse-gadgets/sdk_token /var/lib/musegadget/sdk_token` on the device
+it on a command line, e.g. `sudo install -d -m 0700 /var/lib/musegadget &&
+sudo install -m 0600 -o root ~/.config/muse-gadgets/sdk_token
+/var/lib/musegadget/sdk_token` on the device
 (from wherever the owner keeps it there), and `install.sh` keeps it.
 `MUSEGADGET_SDK_TOKEN` in the service's environment overrides it.
 `musegadget info` and the logs show only its length and a SHA-256 prefix

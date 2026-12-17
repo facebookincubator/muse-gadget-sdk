@@ -88,8 +88,6 @@ COPY_IGNORE = ("build", "build-*", "managed_components", "dependencies.lock", "s
 # checks that every path outside esp32/ the build files name is in one of them.
 SDK_DIRS = ("protocols", "xplat")
 PROMPT = os.path.join(HERE, "avatar_prompt.md")
-
-
 API = ("muse_pixel_accent", "muse_pixel_render", "muse_pixel_set_size", "muse_pixel_scale")
 FIX_ROUNDS = 2
 ERROR_LINES = 60
