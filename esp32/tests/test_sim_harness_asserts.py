@@ -21,7 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSERT_USE = re.compile(r'\bassert\s*\(')
-ASSERT_H = re.compile(r'^\s*#\s*include\s*<(?:assert\.h|cassert)>', re.M)
 INCLUDE = re.compile(r'^\s*#\s*include\b', re.M)
 UNDEF = re.compile(r'^\s*#\s*undef\s+NDEBUG\b', re.M)
 
