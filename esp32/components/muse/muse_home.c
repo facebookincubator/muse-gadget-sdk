@@ -380,7 +380,7 @@ static void top_tick(void)
                                                                              : TOP_FLASH;
     }
     bool muted = s_top_mute && muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume());
-    bool sound = s_top_sound && muse_voice_sound_playing();
+    bool sound = s_top_sound && !muted && muse_voice_sound_playing();   /* muted says it alone */
     bool relayout = (bt == TOP_OFF) != (s_bt_state == TOP_OFF) || (wifi == TOP_OFF) != (s_wifi_state == TOP_OFF) ||
                     muted != s_muted || sound != s_sound;
     if (muted != s_muted) {
