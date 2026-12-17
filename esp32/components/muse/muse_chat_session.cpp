@@ -46,8 +46,9 @@
  *
  * A realtime voice call (CONFIG_MUSE_REALTIME_VOICE, muse_voice_call.cpp)
  * runs on the same connection and task, on streams of its own (K_CALL,
- * K_END_CALL); this file only hands it their frames and polls it. Before a
- * call starts, the device registers on this connection (K_CONTROL,
+ * K_END_CALL); this file only hands it their frames and polls it. With
+ * CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER and a platform that sets the hooks,
+ * the device registers on this connection before a call starts (K_CONTROL,
  * muse_call_register.h), so that Muse takes it as the calling device.
  */
 
@@ -88,7 +89,9 @@ extern "C" {
 #include "muse_options.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 #include "muse_call_register.h"
+#endif
 #include "muse_voice_call_priv.h"
 #endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
@@ -1128,7 +1131,7 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
 
 /* ---- Connect / disconnect ---- */
 
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 static void cr_connection_gone(void);
 static bool cr_stream_end(stream_t *s, bool ok);
 static void cr_data(ConstByteSpan data);
@@ -1163,8 +1166,10 @@ static void disconnect(const char *why)
     }
     s_connected = false;
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
     cr_connection_gone();
+#endif
+#if CONFIG_MUSE_REALTIME_VOICE
     muse_voice_call_disconnected();
 #endif
 }
@@ -3608,6 +3613,8 @@ static void stream_data(stream_t *s, ConstByteSpan data)
     case K_END_CALL:
         muse_voice_call_data(s->id, data.data(), data.size());
         break;
+#endif
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
     case K_CONTROL:
         cr_data(data);
         break;
@@ -3677,6 +3684,8 @@ static bool stream_end(stream_t *s, bool ok)
         muse_voice_call_stream_end(id, ok, status);
         break;
     }
+#endif
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
     case K_CONTROL:
         return cr_stream_end(s, ok);
 #endif
@@ -3804,7 +3813,7 @@ static bool poll_socket(int64_t by = 0)
         if (!s_connected) {
             return false;   /* a handler hit a send failure */
         }
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
         if (cr_send_failed()) {
             return false;   /* (the call's control stream did: nothing more on this connection) */
         }
@@ -3813,7 +3822,7 @@ static bool poll_socket(int64_t by = 0)
     return true;
 }
 
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 /* ---- A call's hold on the device's commands (muse_call_register.h) ---- */
 
 #define CR_CHUNK (8 * 1024)   /* a control message goes up in body chunks of at most this */
@@ -3940,7 +3949,7 @@ static bool cr_register(bool again)
 {
     const muse_call_register_platform_t *p = muse_call_register_platform();
     char id[MUSE_CR_ID_MAX] = "";
-    char *json = p->message(s_vm.vm_id, id);
+    char *json = p->message(s_host, s_vm.vm_id, id);   /* (the server as well: host, VM and token can be set by hand) */
     if (!json) {
         return false;
     }
@@ -4546,7 +4555,7 @@ static void hatch_task(void *arg)
          * turn or for waking (CMD_WAKE) instead of watching it. A call
          * wakes it too. */
         int wait_ms = call_busy() ? 2
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
                       : s_cr.hb.active || s_cr.linger_until ? 20   /* (Link taking a call's commands back) */
 #endif
                       : !s_connected ? (s_resting ? -1 : 200)
@@ -4595,7 +4604,7 @@ static void hatch_task(void *arg)
             drop_connection("receive failed");
             continue;
         }
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
         if (!cr_poll()) {
             drop_connection("call control send failed");
             continue;
@@ -4871,10 +4880,12 @@ extern "C" void muse_session_call_reset(int64_t id)
 
 extern "C" bool muse_session_call_connect(void)
 {
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
     if (s_cr.unreachable) {
         s_cr.unreachable = false;   /* (muse_session_call_register() just tried for this start) */
         return false;
     }
+#endif
     return ensure_connected();
 }
 
@@ -4886,6 +4897,7 @@ extern "C" void muse_session_call_wake(void)
     }
 }
 
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 extern "C" bool muse_session_call_register(uint32_t gen)
 {
     const muse_call_register_platform_t *p = muse_call_register_platform();
@@ -4944,6 +4956,7 @@ extern "C" bool muse_session_call_register(uint32_t gen)
     }
     return !muse_cr_settled(s_cr.st, s_cr.wait_from, now_us());
 }
+#endif
 #endif
 
 extern "C" void muse_hatch_text_turn(char *text)

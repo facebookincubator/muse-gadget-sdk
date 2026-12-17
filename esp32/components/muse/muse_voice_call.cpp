@@ -1700,12 +1700,14 @@ static bool poll_once(void)
                 return pump_mic(now_us());
             }
         }
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
         /* The device registers on the call's connection first, so Muse takes it as the calling device; the call goes
          * on whatever the answer (muse_call_register.h). */
         if (muse_session_call_register(s_pending_gen)) {
             publish();
             return pump_mic(now_us());
         }
+#endif
         if (!begin_call(s_pending_gen)) {
             return false;
         }

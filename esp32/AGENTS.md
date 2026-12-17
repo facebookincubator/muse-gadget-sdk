@@ -885,10 +885,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   calling device: it reads that registration once, when it admits the call,
   to list the device's commands for the call, and its commands during the
   call go there. So where the platform owns Link's commands
-  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`),
-  the voice session opens `POST /api/gadget/control` on its connection before
+  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`,
+  built with `CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER`; off by default, as on
+  every board here, when none of it is built and calls don't register), the
+  voice session opens `POST /api/gadget/control` on its connection before
   the call and sends Link's own `link.register` (same node, commands and
-  metadata), waits up to 1.5 s from that first `link.register` for the answer
+  metadata; the platform gives it only when Link is registered with the
+  session's own server and VM, both passed to `message()`), waits up to 1.5 s from that first `link.register` for the answer
   (a connection dropped meanwhile: registered again on the next, within the
   same 1.5 s), then places the call whatever it was; it answers the
   `link.invoke` frames that come there during the call. Muse keeps the newest

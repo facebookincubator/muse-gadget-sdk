@@ -426,7 +426,7 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
              'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
-             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle',
+             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle', 'register_off',
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed']
@@ -803,6 +803,19 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_a_hang_up_while_registering_places_no_call(self):
         self.run_case('register_hang_up')
+
+    def test_without_the_registration_option_a_call_goes_as_with_no_platform(self):
+        # CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off (as on every board here, and when a build doesn't define it):
+        # a call is the same, op for op, as one with the option on and no platform to register; and a platform's
+        # registration isn't asked for at all.
+        for name, flag in (('call_register_off', '-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0'),
+                           ('call_register_undefined', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED')):
+            off = self.build_call(name, '-DCONFIG_MUSE_ENABLED=1', flag)
+            for case in ('happy', 'rejected', 'connection_lost', 'stop', 'ptt_startup', 'quit_open_call'):
+                with self.subTest(build=name, case=case):
+                    self.assertEqual(self.run_case(case, off), self.run_case(case))
+            with self.subTest(build=name, case='register_off'):
+                self.run_case('register_off', off)
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')

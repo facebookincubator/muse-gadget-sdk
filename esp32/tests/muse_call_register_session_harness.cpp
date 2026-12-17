@@ -38,6 +38,7 @@
 #include "muse_options.h"
 
 #define CONFIG_MUSE_REALTIME_VOICE 1
+#define CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER 1
 #define CONFIG_MUSE_RESEND_NOTES 0
 #define MALLOC_CAP_SPIRAM 0
 #define MALLOC_CAP_8BIT 0
@@ -166,6 +167,7 @@ struct conn_t {
 static conn_t s_conn;
 static bool s_connected;
 static struct { char vm_id[48]; } s_vm = { "vm-test" };
+static char s_host[64] = "muse.example.test";   /* the session's server */
 
 static bool flush_outbound(conn_t *, bool *wrote = nullptr)
 {
@@ -294,9 +296,9 @@ static struct {
     std::deque<std::string> later;
 } P;
 
-static char *p_message(const char *vm_id, char id[MUSE_CR_ID_MAX])
+static char *p_message(const char *host, const char *vm_id, char id[MUSE_CR_ID_MAX])
 {
-    CHECK(!strcmp(vm_id, "vm-test"));
+    CHECK(!strcmp(host, "muse.example.test") && !strcmp(vm_id, "vm-test"));   /* the session's server and VM */
     snprintf(id, MUSE_CR_ID_MAX, "reg-%d", ++P.registers);
     std::string json = std::string("{\"type\":\"req\",\"id\":\"") + id +
                        "\",\"method\":\"link.register\",\"params\":{\"node_id\":\"gadget-abc123\","
