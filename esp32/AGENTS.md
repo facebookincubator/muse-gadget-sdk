@@ -851,6 +851,32 @@ after its own window ends the session the same way (`setup_fail_for_session()`).
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
 
+The device token refreshes when Muse refuses the access token, and every
+`CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS` of uptime. The token service
+takes a refresh token as its request arrives, and takes it once more, never
+twice: a refresh whose answer the gadget doesn't keep uses up that slack, and
+a second one in a row unpairs it (`main/app.c`,
+`ensure_access_token_ready_with_gate_held()`). So:
+- A refresh is never sent again within a call once it may have been used
+  (`vm_api.c`, `request_unused()`). Only a failure that proves it unused goes
+  again: connecting, the TLS handshake, a proxy or writing the request
+  failed, or a 408, 429 or 503.
+- With no answer kept (`VM_API_ERR_UNANSWERED`: none came, it was cut short,
+  any 5xx but a 503, a 2xx without a pair), the stored pair stays as it is,
+  nothing unpairs, and the next refresh waits out the refusal backoff (60 s,
+  doubling), even for a rejected access token.
+- The answer's pair is stored before anything else. A gadget build stores it
+  through the re-provisioning journal (`config_set_token_pair()`); others
+  write the refresh token first, and a write that fails never erases what's
+  there.
+- A planned restart (`muse_restart()`: an update, a setup, the console) waits
+  for a refresh under way, at most 8 s (`token_rotation_drain()`,
+  `muse_restart_set_drain()`). Past that it restarts anyway with the stored
+  pair whole. A restart out of a failure, a watchdog reset or a power cut
+  can't wait: there the token service's one-behind allowance is what's left
+  (`tests/test_token_rotation_restart.py`, `tests/test_link_vm_api.py`,
+  `tests/test_link_token_refusal.py`).
+
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
 The device still needs to be paired once for its token.
@@ -974,7 +1000,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   with captions. The audio of a reply you cut off with a press never comes
   back, and older work arriving while a newer reply is still going is
   dropped. Approvals work by voice: Muse asks in the call and you hold to
-  answer; the gadget has no approval card.
+  answer; the gadget has no approval card. When Muse drops your latest
+  hold's input unanswered (`hatch.voice.input_suppressed` for its item:
+  side speech, or committed input a lost provider session held), the call
+  goes back to READY and the caption asks you to say it again until your
+  next press, or for a few seconds (`muse_vc_reply_gate_take_dropped`);
+  hands-free calls stay silent, since suppressing side speech is normal
+  there. On any call the suppression retires that input's own caller turn,
+  never another item's or a delayed alias.
 - On boards with the full LVGL UI (the e-paper UI keeps THINKING), a call
   shows WORKING (the thinking avatar's working variant) when nothing is
   playing, the caller isn't holding or talking, and Muse still has a caller
@@ -1133,6 +1166,26 @@ Keep within the session's bounds:
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.
 
+## Dictation into a text field
+
+`CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
+`CONFIG_MUSE_VOICE_SESSION`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+(`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
+microphone key on a device with a text field. Speech streams to
+`POST /api/voice/dictation` on Muse's own session — never to the chat — and the
+cumulative transcript is read back with `muse_dictation_text()`. Nothing in
+this repository calls it; the integrating app does.
+
+The begin carries the gates every other way of talking to Muse has: it refuses
+on a locked gadget (`muse_passcode_locked()`) and while a pairing confirmation
+waits for its press (`MUSE_LINK_CONFIRM`), and locking destroys the kept
+transcript — a read while locked gets nothing and unlocking brings nothing
+back. The mic itself is the caller's (`muse_chat_turn_audio()`): a board with
+a mute switch keeps a muted mic's audio out, as the wake-word path does with
+`voice_board_muted()`, and feeds Muse nothing the user hasn't offered it.
+`tests/test_muse_dictation.py` runs the turn, the gates and the transcript
+rules on the host.
+
 ## Slow replies
 
 On a board with the full UI and Muse's own voice session (PSRAM), a voice-note
@@ -1145,7 +1198,7 @@ reSpeaker builds, whose voice task doesn't play late replies, wait as before
 too. Streamed pieces name no request, so the late reply is known by its
 finished `message.assistant` row, whose `reply_to_message_id` names the
 request. With no turn running, that row is held until the voice task is idle
-(`muse_hatch_incoming()`), then played as a turn of its own that wakes the
+(`muse_chat_incoming()`), then played as a turn of its own that wakes the
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
@@ -3930,9 +3983,28 @@ Users never see the name Hatch.
   - the bug report fields
   - the setup commands (`hatch.token` and the rest) and the `"hatch"` key
     in the status JSON, which the app and older tools use
-- Some older identifiers still carry the name (`muse_hatch_*`,
-  `MUSE_HATCH_*`, `CONFIG_MUSE_HATCH`). Leave them unless you're asked to
-  rename them. Don't copy the name into new code.
+- Outside those, no name of the firmware's own carries it any more. The
+  Kconfig options `CONFIG_MUSE_HATCH` and `CONFIG_MUSE_HATCH_COMPACT_BUFFERS`
+  are now `CONFIG_MUSE_VOICE_SESSION` and
+  `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS`;
+  `components/muse/sdkconfig.rename` maps the old names, so an sdkconfig or
+  overlay that still sets them keeps working. Don't bring the name back in new
+  code.
+- A product built out of tree with `cmake/project.cmake` that calls the
+  settings, chat or Link interfaces renames its calls: they were renamed with
+  no aliases, by design (they are the firmware's own component interfaces, not
+  the app API):
+
+  | Old | New |
+  |---|---|
+  | `muse_settings_hatch_host`, `muse_settings_set_hatch_host` | `muse_settings_server_host`, `muse_settings_set_server_host` |
+  | `muse_settings_hatch_vm`, `muse_settings_set_hatch_vm` | `muse_settings_vm_id`, `muse_settings_set_vm_id` |
+  | `muse_settings_hatch_token`, `muse_settings_hatch_token_len`, `muse_settings_set_hatch_token` | `muse_settings_device_token`, `muse_settings_device_token_len`, `muse_settings_set_device_token` |
+  | `MUSE_SETTING_HATCH` | `MUSE_SETTING_SERVER` |
+  | `muse_hatch_*`, `MUSE_HATCH_*` (`muse_chat.h`, `muse_chat_priv.h`) | `muse_chat_*`, `MUSE_CHAT_*`; `muse_hatch_chat_connect`, `muse_hatch_chat_forget`: `muse_chat_connect`, `muse_chat_forget` |
+  | `muse_hatch_api_find_vm`, `muse_hatch_vm_t`, `MUSE_HATCH_API_*` | `muse_account_api_find_vm`, `muse_account_vm_t`, `MUSE_ACCOUNT_API_*` |
+  | `muse_link_hatch_linked`, `muse_link_hatch_vm`; `muse_link_ops_t`'s `hatch_linked`, `hatch_vm` | `muse_link_vm_linked`, `muse_link_vm_credentials`; `vm_linked`, `vm_credentials` |
+  | `CONFIG_MUSE_HATCH`, `CONFIG_MUSE_HATCH_COMPACT_BUFFERS` | `CONFIG_MUSE_VOICE_SESSION`, `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS` (the old names still work in an sdkconfig and, through `sdkconfig.h`, in code) |
 
 ## Firmware behavior notes
 
@@ -4002,6 +4074,41 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   line). Boards with no battery reading or no USB sense (StickC Plus2, AI
   Passport, S3-Touch-LCD-1.28, and those without `read_power`) hide the
   setting and time out normally.
+- **Stack-Chan's body 5 V** (`board_m5stack_stackchan.c` `body_power_on()`): the
+  body's 12 LEDs run on the CoreS3's 5 V bus (the SY7088 boost on AW9523 P1_7,
+  switched onto the M-Bus 5 V by P0_1). The BSP's AW9523 driver resets the
+  expander on first use with every output low and raises only the pins of
+  the features it is asked for, so the board switches the bus on itself at
+  boot, before the PY32: the boost, a 50 ms settle, eight short pulses of
+  the switch to precharge the body, then the switch closed, with the
+  AXP2101's DCDC under-voltage power-off (REG 23H bits 4:0) held off for
+  the switch-on and put back on after (to its power-on value, not the value
+  read; bits an interrupted switch-on or another firmware left clear go
+  back first, before anything else). The hold-off, the restore, the boost
+  and the switch's close and open are read back (REG 23H, and the AW9523's
+  own output latch for each pin), since a write that reports a failure may
+  still have landed; the pulses go straight to P0 on the board's own handle
+  with a short timeout and by their writes' status (a failed edge opens at
+  once), so the driver's copy holds the switch closed only from the close.
+  Pins are otherwise written through the driver's own register writer from
+  its copy of the outputs, never the other level, and every write but the
+  switch's closing one opens the switch. A failed roll-back or restore is
+  asked again for about a second (plus the writes' own timeouts), the
+  protection first. On ON or OFF the boot goes on as before (the LEDs dark
+  on OFF, and on a battery that is low or not yet read; no body answering
+  switches the bus off again, asked again the same way); on UNKNOWN (the
+  bus not confirmed off, the AXP2101 unreadable, or the protection not
+  confirmed on) nothing that boot drives the body, but the servos are told
+  to let go (the PY32 keeps an earlier boot's servo power across a CoreS3
+  restart). The protection is read and put back before the BSP's expander
+  reset (whose error check can stop the firmware). SAFE mode tells the
+  servos to let go first (UART only), then, before its backlight, switches
+  the bus off (the boost only once the switch reads open) and puts the
+  protection back, logging what it can't reach. The motion task darkens the
+  LEDs at idle's settle whether or not torque was on.
+  `tests/test_stackchan_body_power.py` runs it
+  against fake chips and a fake of the driver, with write and read faults
+  injected and lost writes taking their timeouts.
 
 ## Tests
 

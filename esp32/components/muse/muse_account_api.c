@@ -122,7 +122,7 @@ static void id_from_url(const char *url, char *out, size_t cap)
     }
 }
 
-int muse_hatch_api_find_vm(const char *device_token, const char *want_vm, muse_hatch_vm_t *out)
+int muse_account_api_find_vm(const char *device_token, const char *want_vm, muse_account_vm_t *out)
 {
     memset(out, 0, sizeof(*out));
     size_t auth_len = strlen(device_token) + 8;
@@ -131,7 +131,7 @@ int muse_hatch_api_find_vm(const char *device_token, const char *want_vm, muse_h
     if (!auth || !r.buf) {
         free(auth);
         free(r.buf);
-        return MUSE_HATCH_API_FAILED;
+        return MUSE_ACCOUNT_API_FAILED;
     }
     snprintf(auth, auth_len, "Bearer %s", device_token);
 
@@ -149,15 +149,15 @@ int muse_hatch_api_find_vm(const char *device_token, const char *want_vm, muse_h
     if (status == 401 || status == 403) {
         ESP_LOGW(TAG, "fetch_vms: token rejected (HTTP %d)", status);
         free(r.buf);
-        return MUSE_HATCH_API_AUTH;
+        return MUSE_ACCOUNT_API_AUTH;
     }
     if (status != 200) {
         ESP_LOGW(TAG, "fetch_vms failed (HTTP %d)", status);
         free(r.buf);
-        return MUSE_HATCH_API_FAILED;
+        return MUSE_ACCOUNT_API_FAILED;
     }
 
-    int rc = MUSE_HATCH_API_FAILED;
+    int rc = MUSE_ACCOUNT_API_FAILED;
     cJSON *root = cJSON_ParseWithLength(r.buf, r.len);
     free(r.buf);
     cJSON *list = cJSON_GetObjectItem(root, "vm_list");
@@ -189,7 +189,7 @@ int muse_hatch_api_find_vm(const char *device_token, const char *want_vm, muse_h
     if (pick) {
         copy_str(out->vm_name, sizeof(out->vm_name), cJSON_GetObjectItem(pick, "vm_name"));
         out->vm_token = strdup(cJSON_GetObjectItem(pick, "vm_auth_token")->valuestring);
-        rc = out->vm_token ? 0 : MUSE_HATCH_API_FAILED;
+        rc = out->vm_token ? 0 : MUSE_ACCOUNT_API_FAILED;
     } else {
         ESP_LOGW(TAG, "fetch_vms: %d VMs, none %s%s", count, want_vm[0] ? "with id " : "usable", want_vm);
     }

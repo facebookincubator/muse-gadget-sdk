@@ -72,12 +72,12 @@ endfunction()
                     self.assertNotIn('muse_options_ui.c', sources)
 
     def test_touchscreen_chat_build_includes_picker(self):
-        sources = self.sources(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_HATCH=True)
+        sources = self.sources(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_VOICE_SESSION=True)
         self.assert_option_support(sources)
         self.assertIn('muse_options_ui.c', sources)
 
     def test_freeink_chat_build_uses_shared_support_without_lvgl_picker(self):
-        sources = self.sources(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_HATCH=True,
+        sources = self.sources(CONFIG_MUSE_ENABLED=True, CONFIG_MUSE_VOICE_SESSION=True,
                                CONFIG_MUSE_UI_FREEINK=True)
         self.assert_option_support(sources)
         self.assertNotIn('muse_options_ui.c', sources)

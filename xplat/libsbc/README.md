@@ -22,7 +22,7 @@ allocation. One copy serves both SDKs: the ESP32 component
 [`esp32/components/libsbc`](../../esp32/components/libsbc) compiles these
 sources with the options below, and the Zephyr gadgets use the same ones.
 
-| | |
+| Property | Details |
 |---|---|
 | Upstream | https://github.com/google/libsbc |
 | Version | commit `6e505650145c9973d08a0bdd5e5f5e1914305e40` (2022-09-13, "fix: Limit bitpool to positive compression ratio") |
@@ -78,7 +78,7 @@ frame's.
 
 16 kHz speech at 60.8 kb/s, PESQ-WB 4.35 for upstream and this build alike:
 
-| | Upstream | This build |
+| Measure | Upstream | This build |
 |---|---|---|
 | Encoder code + data, ESP32-S3 | 5.8 KB | 3.7 KB |
 | Encoder, Xtensa (ESP32 in QEMU) | 2.8 MIPS | 2.6 MIPS |

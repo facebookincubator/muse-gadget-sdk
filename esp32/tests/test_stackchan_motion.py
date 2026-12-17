@@ -85,18 +85,20 @@ typedef enum { MUSE_MODE_BOOT, MUSE_MODE_IDLE, MUSE_MODE_LISTENING, MUSE_MODE_TH
                MUSE_MODE_SPEAKING, MUSE_MODE_OFF } muse_mode_t;
 typedef struct { bool usb; int battery_pct, battery_mv; } muse_power_t;
 
+static int64_t g_fixed_us = -1;   /* the clock held there (a pattern's phase); -1: real time */
 static int64_t esp_timer_get_time(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    return g_fixed_us >= 0 ? g_fixed_us : (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
 /* What the board sees. */
 static muse_mode_t g_mode = MUSE_MODE_IDLE;
 static bool g_asleep, g_usb = true;
+static int g_pct = 80, g_mv = 4000;
 static muse_mode_t muse_state_mode(float *secs) { if (secs) *secs = 0; return g_mode; }
 static float muse_state_level(void) { return 0.5f; }
-static muse_power_t muse_state_power(void) { return (muse_power_t){ .usb = g_usb, .battery_pct = 80, .battery_mv = 4000 }; }
+static muse_power_t muse_state_power(void) { return (muse_power_t){ .usb = g_usb, .battery_pct = g_pct, .battery_mv = g_mv }; }
 static bool muse_state_asleep(void) { return g_asleep; }
 
 /* The bus: every servo frame and LED write, and whether the motion task sent it. */
@@ -277,6 +279,65 @@ static void asleep_writes_nothing(void) {
     assert(count(at, TORQUE) == 2 && count(at, GOAL) >= 2 && count(at, LED) == 4);
 }
 
+/* The boot pulse held at its brightest (4t = pi/2), so its colour can't round to black. */
+static void boot_pulse_bright(void) { g_fixed_us = 392699; }
+
+/* A boot on a low battery: from the task's start-up colour on, the LEDs stay dark, the boot pulse too, and so do
+ * they in idle (whose own dark comes only with its torque release, and a low battery has torque off). */
+static void boot_low_battery(void) {
+    g_usb = false;
+    g_pct = 15;
+    g_mode = MUSE_MODE_BOOT;
+    boot_pulse_bright();
+    int at = g_nwrites;
+    start();
+    loops(10);
+    g_mode = MUSE_MODE_IDLE;
+    loops(60);
+    for (int i = at; i < g_nwrites; i++) assert(g_writes[i].kind != LED || g_writes[i].value == 0);
+    assert(count(at, LED) > 0);
+}
+
+/* A low battery in a reply turns the LEDs and torque off; USB comes back mid-reply (its colour again, torque still
+ * off); then idle: the LEDs go dark at its settle all the same. */
+static void leds_dark_with_torque_off(void) {
+    g_usb = false;
+    g_pct = 15;
+    g_mode = MUSE_MODE_SPEAKING;
+    start();
+    loops(5);
+    g_usb = true;
+    loops(5);
+    bool lit = false;
+    for (int i = 0; i < g_nwrites; i++) lit = g_writes[i].kind == LED ? g_writes[i].value != 0 : lit;
+    assert(lit);
+    g_mode = MUSE_MODE_IDLE;
+    loops(40);
+    int last = -1;
+    for (int i = 0; i < g_nwrites; i++) if (g_writes[i].kind == LED) last = g_writes[i].value;
+    assert(last == 0);
+}
+
+/* On battery with nothing read yet, the boot stays dark until a reading says the battery isn't low. */
+static void boot_unread_battery(void) {
+    g_usb = false;
+    g_pct = -1;
+    g_mv = 0;
+    g_mode = MUSE_MODE_BOOT;
+    boot_pulse_bright();
+    int at = g_nwrites;
+    start();
+    loops(10);
+    for (int i = at; i < g_nwrites; i++) assert(g_writes[i].kind != LED || g_writes[i].value == 0);
+    g_pct = 80;
+    g_mv = 4000;
+    at = g_nwrites;
+    loops(3);
+    bool lit = false;
+    for (int i = at; i < g_nwrites; i++) lit |= g_writes[i].kind == LED && g_writes[i].value != 0;
+    assert(lit);
+}
+
 /* power_off: the motion task stops between writes, power_off's torque-off
  * and LEDs-off are the last writes; if it fails the task carries on. */
 static void power_off_sequence(void) {
@@ -307,6 +368,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "stall")) stall_outside_the_window();
     else if (!strcmp(argv[1], "asleep")) asleep_writes_nothing();
     else if (!strcmp(argv[1], "power_off")) power_off_sequence();
+    else if (!strcmp(argv[1], "boot_low_battery")) boot_low_battery();
+    else if (!strcmp(argv[1], "boot_unread_battery")) boot_unread_battery();
+    else if (!strcmp(argv[1], "leds_dark_torque_off")) leds_dark_with_torque_off();
     else return 2;
     return 0;
 }
@@ -347,6 +411,15 @@ class StackChanMotionTest(unittest.TestCase):
 
     def test_asleep_the_motion_task_writes_nothing_after_letting_go(self):
         self.run_case("asleep")
+
+    def test_a_boot_on_a_low_battery_keeps_the_leds_dark(self):
+        self.run_case("boot_low_battery")
+
+    def test_a_boot_on_battery_stays_dark_until_a_reading(self):
+        self.run_case("boot_unread_battery")
+
+    def test_the_leds_go_dark_in_idle_with_torque_off(self):
+        self.run_case("leds_dark_torque_off")
 
     def test_power_off_writes_last_and_a_failed_one_resumes_motion(self):
         self.run_case("power_off")

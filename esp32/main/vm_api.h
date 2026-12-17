@@ -28,6 +28,11 @@
 // A wake the API limited (429, or 503 with a Retry-After) or has nothing to wake for (404): vm_api_wake_vm() only.
 #define VM_API_ERR_LIMITED -4
 #define VM_API_ERR_NOT_FOUND -5
+// A device-token refresh that went and has no answer the device can keep: none came (a timeout, a cut connection),
+// it was cut short, a 5xx other than a 503, or a 2xx without a pair. The token service may have rotated the pair (it
+// takes a refresh token as the request arrives), so the stored refresh token may now be one behind, which it takes
+// once more, never twice. vm_api_refresh_device_token() only: it never sends such a refresh again itself.
+#define VM_API_ERR_UNANSWERED -6
 #define VM_API_DEFAULT_BASE_URL "https://api.muse.ai"
 
 typedef struct {
@@ -126,7 +131,8 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
 
 // Exchange a user/session token for a short-lived device token pair.
 // Returns 0 on success, VM_API_ERR_REVOKED on 401, VM_API_ERR_AUTH on 403, or
-// VM_API_ERR_FAILED.
+// VM_API_ERR_FAILED. A redirect is followed only on a 307 or 308, within the
+// origin, as for every request with a body; fetch_vms (a GET) follows any.
 int vm_api_mint_device_token(const char *access_token, const char *device_id,
                              vm_device_tokens_t *out);
 
@@ -134,7 +140,11 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
 // refresh_token with the service-specific prefix when the access token is
 // rejected. Returns 0 on success and sets *method when non-NULL; otherwise
 // VM_API_ERR_REVOKED when the last leg tried got a 401, VM_API_ERR_AUTH on a
-// 403, or VM_API_ERR_FAILED.
+// 403, VM_API_ERR_UNANSWERED when a request may have been used with no answer
+// kept, or VM_API_ERR_FAILED (nothing used the token). A request is sent again
+// only after a failure that proves the service never used it: connecting, the
+// TLS handshake, a proxy or writing the request failed, or a 408, 429 or 503.
+// A redirect is followed only on a 307 or 308, within the origin.
 //
 // Pass access_token = NULL to SKIP the access-token leg and go straight to the
 // refresh token. Callers that just had the access token refused should do

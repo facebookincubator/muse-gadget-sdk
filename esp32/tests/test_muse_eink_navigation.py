@@ -58,7 +58,7 @@ class MuseEinkNavigationTest(unittest.TestCase):
             "navigation_settings.inc": section(settings, "static void show(", "bool settings_in_subpage(")
                 + section(settings, "bool settings_back(", "void settings_home(")
                 + section(settings, "bool settings_typing(", "void settings_scroll("),
-            "navigation_handlers.inc": section(settings, "static void on_wifi_pass(", "static void on_hatch_host_done(")
+            "navigation_handlers.inc": section(settings, "static void on_wifi_pass(", "static void on_muse_host_done(")
                 + section(settings, "static void text_ready(", "static void on_action("),
             "navigation_input.inc": section(ui, "static void handle_touch(", "static void ui_task("),
             "sticky_sd_bus.inc": section(board, "static esp_err_t sd_bus_init(", "static void sd_task("),

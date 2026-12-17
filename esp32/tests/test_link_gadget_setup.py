@@ -1147,6 +1147,7 @@ static bool set_up, gadget, plaintext_blocked;
 static int hellos;
 static char status[64];
 typedef struct cJSON cJSON;
+static void cJSON_free(void *p) { free(p); }   /* the hello reply is cJSON's text (link_pairing.h) */
 /* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
 typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
 static bool setup_held, marker_unknown;
@@ -1365,6 +1366,7 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGE(tag, ...) log_sink(__VA_ARGS__)
 typedef struct cJSON cJSON;
+static void cJSON_free(void *p) { free(p); }   /* the hello reply is cJSON's text (link_pairing.h) */
 typedef int BaseType_t;
 #define pdPASS 1
 /* link_pairing.c as a model (test_link_pairing_handshake runs the real one): the session's phase, its token, the
