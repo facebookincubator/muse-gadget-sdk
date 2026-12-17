@@ -143,7 +143,9 @@ Muse requires tokens. Never commit the token or print it in full. The firmware
 logs no token characters, only whether it has one, its length and a SHA-256
 prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
 record and every line of a gadget's console or log through `tools/redact.py`,
-which masks secrets the same way.
+which masks secrets the same way. Scanners and scrubbers find tokens by their
+prefixes, so no code or file name starts with `mga_`, `mgr_` or `mgst_`: spell
+it out (`mg_access_`, `manager_`, `sdk_token_`; `../CONTRIBUTING.md`, Names).
 
 The opt-in `CONFIG_MUSE_POWER_TEST` image is an isolated board-load
 characterization harness, not a pairing application, and needs no SDK token or

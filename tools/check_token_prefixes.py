@@ -20,7 +20,8 @@ Muse's credentials carry their kind in their first characters: `mga_` (a device'
 token), `mgst_` (a Muse Gadgets SDK token). A scanner or a log scrubber that finds secrets by those prefixes must not
 find code: so no identifier, macro, header guard, file or directory name in the repository starts with one, in either
 case. Token strings (inside quotes: test vectors, fixtures, examples) are what the prefixes are for, and Markdown and the
-protocol's test vectors are prose and data: neither is checked. Exit 1 with each name and where, else 0.
+protocol's test vectors are prose and data: neither is checked. Nor is third-party code kept as its upstream wrote it
+(VENDORED): its names aren't this repository's to choose. Exit 1 with each name and where, else 0.
 """
 import os
 import re
@@ -31,6 +32,21 @@ PREFIX = re.compile(r"\b(?:mga|mgr|mgst)_[A-Za-z0-9_]+", re.IGNORECASE)   # (the
 C_LIKE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|m|mm|java|kt|swift|rs|go|ld|S|s)$")
 CODE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|py|sh|bash|cmake|java|kt|js|mjs|ts|rs|go|swift|m|mm|ld|S|s|in)$|(^|/)CMakeLists\.txt$")
 DATA = ("protocols/test-vectors/",)   # the protocol's vectors: tokens by design
+# Third-party code kept as its upstream wrote it, one entry per vendored tree (or file), each with its source. Add a
+# tree here only when it is someone else's code; first-party code, vendored from another Muse repository included,
+# follows the rule (test_check_token_prefixes.py checks that every entry is tracked).
+VENDORED = (
+    "esp32/components/esp_lcd_gc9107/",   # Espressif's GC9107 LCD driver component
+    "esp32/components/minimp3/",          # lieff/minimp3
+    "esp32/tests/vectors/lvgl/",          # LVGL 9.6.0 sources the tests compare against
+    "web-flasher/vendor/",                # esphome/esp-web-tools
+    "xplat/liblc3/",                      # google/liblc3
+    "xplat/libsbc/",                      # google/libsbc
+    "xplat/libvpx_vp8/",                  # the WebM project's libvpx VP8 decoder
+    "xplat/mg_link_setup/third_party/",   # kmackay/micro-ecc
+    "xplat/tinyh264/",                    # the Android Open Source Project's H.264 decoder
+    "zephyr/src/zephyr/smp.c",            # Zephyr's mcumgr SMP transport, with marked changes
+)
 # C-family string and char literals and comments, blanked before looking for names (a token in a string is data)
 C_STRIP = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.DOTALL)
 # elsewhere (shell, JavaScript, CMake) only what defines a name: an assignment, a function, a variable or option
@@ -70,7 +86,7 @@ def main():
     root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
     bad = []
     for f in files(root):
-        if f.startswith(DATA):
+        if f.startswith(DATA) or f.startswith(VENDORED):
             continue
         for comp in f.split("/"):
             if PREFIX.match(comp):

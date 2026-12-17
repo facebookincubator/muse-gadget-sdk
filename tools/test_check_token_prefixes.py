@@ -16,6 +16,7 @@
 
     python3 tools/test_check_token_prefixes.py
 """
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -24,6 +25,14 @@ import tempfile
 import unittest
 
 CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_token_prefixes.py")
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def checker():
+    spec = importlib.util.spec_from_file_location("check_token_prefixes", CHECK)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def repo(test, files):
@@ -74,6 +83,25 @@ class TokenPrefixes(unittest.TestCase):
                               "README.md": "A device token looks like `mga_example`.\n\n    mgst_dir=/tmp/x\n",
                               "protocols/test-vectors/v.py": "mga_vector = 1\n"}))
         self.assertEqual(rc, 0, out)
+
+
+class Vendored(unittest.TestCase):
+    def test_a_vendored_tree_is_not_checked_but_the_same_name_in_first_party_code_is(self):
+        vendored = next(p for p in checker().VENDORED if p.endswith("/"))
+        name = "static int mgr_state;\n"
+        rc, out = check(repo(self, {vendored + "src/a.c": name}))
+        self.assertEqual(rc, 0, out)
+        rc, out = check(repo(self, {vendored + "src/a.c": name, "src/glue.c": name}))
+        self.assertEqual(rc, 1)
+        self.assertIn("src/glue.c:1: mgr_state", out)
+        self.assertNotIn(vendored, out)
+
+    def test_every_vendored_entry_is_in_this_repository(self):
+        # The list stays the reviewed one: an entry whose tree moved or went names nothing.
+        tracked = subprocess.run(["git", "-C", REPO, "ls-files"], capture_output=True, text=True, check=True).stdout
+        tracked = tracked.splitlines()
+        for entry in checker().VENDORED:
+            self.assertTrue(any(f == entry or (entry.endswith("/") and f.startswith(entry)) for f in tracked), entry)
 
 
 class Links(unittest.TestCase):

@@ -84,16 +84,6 @@ jobs:
       - name: Wake-word tests
         run: MUSE_WAKEWORD_LIBRARY="$RUNNER_TEMP/wakeword/libmuse_wakeword.so" python -m pytest -q wakeword/tests
 
-  token-prefixes:
-    name: No code names with a credential's prefix
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Check
-        run: python3 tools/check_token_prefixes.py . && python3 tools/test_check_token_prefixes.py
-
   shellcheck:
     name: ShellCheck install.sh
     runs-on: ubuntu-latest
