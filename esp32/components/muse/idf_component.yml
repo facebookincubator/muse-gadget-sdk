@@ -115,7 +115,7 @@ dependencies:
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"sensecap_watcher\", \"waveshare_s3_146\"]"
   espressif/esp_lcd_touch_spd2010:
-    version: "^2.0.1"
+    version: "^2.1.0"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"sensecap_watcher\", \"waveshare_s3_146\"]"
   espressif/esp_lcd_touch_gt911:
