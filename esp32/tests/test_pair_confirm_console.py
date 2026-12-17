@@ -44,8 +44,26 @@ class OnlyInDevBuilds(unittest.TestCase):
         self.assertIn("default n", block)
 
     def test_no_profile_turns_it_on(self) -> None:
-        for path in [ROOT / "sdkconfig.defaults", *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
+        for path in [*sorted(ROOT.glob("sdkconfig.defaults*")), *sorted((ROOT / "devices").glob("sdkconfig.*"))]:
             self.assertNotRegex(path.read_text(), rf"(?m)^{OPTION}=y", path.name)
+
+    def test_a_build_with_it_says_so(self) -> None:
+        validate = (ROOT / "cmake/validate_config.cmake").read_text()
+        block = validate[validate.index("if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)"):]
+        block = block[:block.index("\nendif()") + 8]
+        self.assertIn("if(NOT CONFIG_HOMEHUB_DEV_BUILD)", block)
+        self.assertIn("message(FATAL_ERROR", block)
+        self.assertIn("message(WARNING", block)
+        start = body((MAIN / "pair_confirm_console.c").read_text(), "void pair_confirm_console_start(void) {")
+        self.assertLess(start.index("ESP_LOGW(TAG, \"test-rig build"), start.index("#if CONFIG_GADGET_SDK_TOKEN_CONSOLE"),
+                        "the boot warning comes whichever reader takes the lines")
+        app = (MAIN / "app.c").read_text()
+        self.assertRegex(app, rf"#if {OPTION}\n    pair_confirm_console_start\(\);\n#endif")
+
+    def test_the_readers_have_the_buttons_stack(self) -> None:
+        source = (MAIN / "pair_confirm_console.c").read_text()
+        self.assertIn("#define READER_STACK 4096", source)
+        self.assertEqual(source.count("READER_STACK, NULL"), 2)
 
     def test_a_build_without_it_compiles_none_of_it(self) -> None:
         cmake = (MAIN / "CMakeLists.txt").read_text()
@@ -73,7 +91,7 @@ class TheButtonsPress(unittest.TestCase):
         press = body(app, "static void on_button_short_press(void) {")
         branch = press[press.index("if (link_pairing_confirmation_required()) {"):press.index("if (!config_setup_complete())")]
         console = body(app, "const char *app_console_pair_confirm(void) {").split("{", 1)[1]   # its body
-        button = [c for c in calls(branch) if c not in ("esp_log_i", "button_pressed_after_us")]
+        button = [c for c in calls(branch) if c != "button_pressed_after_us"]
         self.assertEqual([c for c in calls(console) if c != "esp_timer_get_time"], button,
                          "the console confirm makes the button's pairing-branch calls, in order")
         self.assertIn("link_pairing_confirm_active_session(esp_timer_get_time())", console,

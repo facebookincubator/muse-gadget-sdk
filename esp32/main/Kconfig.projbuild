@@ -602,9 +602,10 @@ menu "ESP32 Device SDK"
             why), as boards with the Muse UI do (tools/mg_confirm.py,
             mg_ble_client.py setup --confirm-serial). ">crash" is a
             deliberate panic, as the Muse console's crash word, for the
-            crash-report path. Dev builds only: a release build (no
-            HOMEHUB_DEV_BUILD) can't select it, so a shipping build is
-            confirmed with the button alone.
+            crash-report path. Off by default and in every board profile; a
+            product build (HOMEHUB_DEV_BUILD off) can't select it, and a
+            build with it warns at configure time and logs a test-rig
+            warning at boot. Turn it on only in a test rig's own overlay.
 
     config HOMEHUB_DEVICE_KEY_AUTH
         bool "Device-key authentication (VM-issued keys)"

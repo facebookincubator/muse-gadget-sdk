@@ -160,6 +160,17 @@ if(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION AND NOT CONFIG_HOMEHUB_DEV_BUILD)
         "HOMEHUB_DEV_SKIP_ATTESTATION is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
+# The test-rig console confirms a setup with no button (Kconfig makes it depend on the dev build; this also catches a
+# -D or stale-config override), and says so at every build that has it.
+if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
+    if(NOT CONFIG_HOMEHUB_DEV_BUILD)
+        message(FATAL_ERROR
+            "HOMEHUB_PAIR_CONFIRM_CONSOLE is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+    endif()
+    message(WARNING "HOMEHUB_PAIR_CONFIRM_CONSOLE is on: the console confirms setups with no button press. "
+                    "Test rigs only; never flash this image to a person's device.")
+endif()
+
 # A VM attestation verifier only means something with device-key auth.
 # (The product sets DEVICE_KEY_ATTESTATION_COMPONENT before project.cmake.)
 if(DEVICE_KEY_ATTESTATION_COMPONENT AND NOT CONFIG_HOMEHUB_DEVICE_KEY_AUTH)

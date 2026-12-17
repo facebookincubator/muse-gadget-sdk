@@ -103,7 +103,6 @@ void app_ble_companion_set(bool advertise);
 // it, whenever it began (Home Link: only one that began after pressed_after_us, the prompt). talk_key: the talk
 // key, which never confirms a re-setup outside setup mode: it only dismisses the prompt.
 bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key);
-
 // Full setup reset and reboot, from a worker task.
 void app_reset_setup_async(void);
 #endif
@@ -159,9 +158,11 @@ bool app_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *host, size_t host_cap, muse_device_auth_t *auth);
 #endif
 
-// Test rigs, dev builds only (CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE, pair_confirm_console.c): the setup button's
-// short-press pairing confirm, pressed now. "confirmed", or why nothing was. Defined only with the option.
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+// Test rigs (pair_confirm_console.c): the setup button's short-press pairing confirm, pressed now. "confirmed", or
+// why nothing was.
 const char *app_console_pair_confirm(void);
+#endif
 
 #ifdef __cplusplus
 }

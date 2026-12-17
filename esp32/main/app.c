@@ -7062,8 +7062,8 @@ void app_run(void) {
     // Muse boards' own console takes the command (muse_glue_start).
     sdk_token_console_start();
 #endif
-#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE && !CONFIG_GADGET_SDK_TOKEN_CONSOLE
-    pair_confirm_console_start();   // with the SDK-token console on, its reader takes the lines
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    pair_confirm_console_start();
 #endif
 
     if (!led_status_init()) {

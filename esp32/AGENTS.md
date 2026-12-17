@@ -3342,9 +3342,12 @@ its constants.
     turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
     short press (`app_console_pair_confirm()`), answered
     `@pair.confirm confirmed` or `@pair.confirm none` (the log says why).
-    `>crash` is a deliberate panic, for the crash-report path. The option
-    needs `CONFIG_HOMEHUB_DEV_BUILD`, so a release image can't have it, and no
-    board profile turns it on; a build without it doesn't answer.
+    `>crash` is a deliberate panic, for the crash-report path. It's off by
+    default and in every board profile, a product build
+    (`CONFIG_HOMEHUB_DEV_BUILD` off) can't select it, and a build with it
+    warns at configure time and boot; a build without it doesn't answer. A
+    rig's overlay is one line, `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE=y`, loaded
+    last in `SDKCONFIG_DEFAULTS`.
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and
     answers it (`--count 0 --secs N` keeps answering, `--log FILE` saves the
     console, `--now` confirms what waits now); start it, then run the Muse
@@ -3356,8 +3359,8 @@ its constants.
     board, and reopen it if the board restarts.
   - The console is the USB cable, so this asks for the same physical access
     as the button, like the console's other setup commands. Light and
-    status-screen boards have no console input: their button stays the only
-    way to confirm.
+    status-screen boards confirm with their button alone, unless a rig's dev
+    build turns on `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE` (above).
 - **With live voice calls too** (`CONFIG_MUSE_REALTIME_VOICE`, above): each
   press is routed first (`mg_voice_route()`, by the routing policy). To the
   phone over BLE, or into its queue, it's a musegadgets utterance, and no

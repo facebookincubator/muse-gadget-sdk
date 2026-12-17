@@ -31,6 +31,6 @@ bool pair_confirm_console_command(const char *line);
 // Prints "@pair.pending": a confirmation has started waiting.
 void pair_confirm_console_pending(void);
 
-// Reads '>' lines on the console UART and the chip's own USB Serial/JTAG port, for builds without the SDK-token
-// console (CONFIG_GADGET_SDK_TOKEN_CONSOLE off).
+// Says the build is a test rig's, and, without the SDK-token console (CONFIG_GADGET_SDK_TOKEN_CONSOLE off), reads
+// '>' lines on the console UART and the chip's own USB Serial/JTAG port itself.
 void pair_confirm_console_start(void);

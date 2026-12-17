@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#include "sdkconfig.h"   // first: app.h declares app_console_pair_confirm() under the option
 #include "pair_confirm_console.h"
 
 #include <stdio.h>
@@ -27,6 +26,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
 // The chip's own USB port, where it has one and the log goes to it (as sdk_token_console.c).
@@ -66,6 +66,9 @@ void pair_confirm_console_pending(void) {
 }
 
 #if !CONFIG_GADGET_SDK_TOKEN_CONSOLE
+// The confirm runs on the reader's task (notify_pairing_confirmed(), the encrypted status), as on the button's and
+// the SDK-token console's 4 KB.
+#define READER_STACK 4096
 #define CONFIRM_LINE_MAX 64
 
 typedef struct {
@@ -113,12 +116,17 @@ static void usj_task(void *arg) {
 }
 #endif
 
+#endif
+
 void pair_confirm_console_start(void) {
-    ESP_LOGW(TAG, "test-rig build: >pair.confirm on the console confirms a waiting setup (dev builds only)");
+    ESP_LOGW(TAG, "test-rig build: >pair.confirm on the console confirms a waiting setup");
+#if CONFIG_GADGET_SDK_TOKEN_CONSOLE
+    // The SDK-token console's reader takes the lines (sdk_token_console_command()).
+#else
 #if CONFIG_ESP_CONSOLE_UART
     if (uart_driver_install(CONFIG_ESP_CONSOLE_UART_NUM, 256, 0, 0, NULL, 0) == ESP_OK) {
         uart_vfs_dev_use_driver(CONFIG_ESP_CONSOLE_UART_NUM);
-        xTaskCreate(uart_task, "pair_confirm_uart", 3072, NULL, 3, NULL);
+        xTaskCreate(uart_task, "pair_confirm_uart", READER_STACK, NULL, 3, NULL);
     } else {
         ESP_LOGW(TAG, "no console UART for pair.confirm");
     }
@@ -129,10 +137,10 @@ void pair_confirm_console_start(void) {
     usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     cfg.rx_buffer_size = 256;
     if (usb_serial_jtag_driver_install(&cfg) == ESP_OK) {
-        xTaskCreate(usj_task, "pair_confirm_usj", 3072, NULL, 3, NULL);
+        xTaskCreate(usj_task, "pair_confirm_usj", READER_STACK, NULL, 3, NULL);
     } else {
         ESP_LOGW(TAG, "no USB Serial/JTAG driver for pair.confirm");
     }
 #endif
-}
 #endif
+}
