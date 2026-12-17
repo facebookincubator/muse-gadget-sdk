@@ -93,15 +93,11 @@ def test_parentless_reply_on_a_shared_chat_is_read_but_not_bound():
         Reply("r2", "More", "", done=True, bound=False)]
 
 
-def test_a_dropped_replys_answers_go_unless_they_answer_the_request():
+def test_a_bound_reply_stays_when_a_later_event_names_another_request():
     turn = shared_turn()
-    turn.feed(event("delta.message_done", "a", content="App answer"))
-    turn.feed(event("delta.message_done", "b", parent="a", content="More"))
-    turn.feed(event("delta.message_done", "c", parent="a", content="Ours"))
-    turn.feed(event("message.assistant", "c", parent="u1", display_text="Ours"))   # answers the request itself
-    turn.feed(event("message.assistant", "a", parent="b", display_text="App answer"))   # answers name each other
-    turn.feed(event("message.assistant", "a", parent="app-1", display_text="App answer"))
-    assert list(turn.replies) == ["c"]
+    turn.feed(event("message.assistant", "r1", parent="u1", display_text="Ours"))
+    assert turn.feed(event("delta.message_done", "r1", parent="app-1", content="Stale")) == []
+    assert turn.replies["r1"].text == "Ours"
 
 
 def test_parentless_replies_inside_the_ignore_window_stay_ignored():

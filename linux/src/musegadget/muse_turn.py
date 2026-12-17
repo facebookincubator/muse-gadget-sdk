@@ -305,7 +305,6 @@ class MuseTurn:
         self._follow_up_task_ids: set[str] = set()
         self._ignored_messages: dict[str, None] = {}
         self._reply_keys: dict[str, str] = {}   # each reply's message, whichever form names it -> its key in _replies
-        self._reply_parents: dict[str, str] = {}   # a reply taken as an answer to another reply -> that reply's key
 
     @property
     def replies(self) -> Mapping[str, Reply]:
@@ -501,11 +500,13 @@ class MuseTurn:
             parent = None
         parent_key = self._reply_key(parent)
         if parent and parent not in self._user_ids and parent_key is None:
-            # Another request's: never the answer. One taken before (it named no request then) goes, with the replies
-            # taken as answers to it, and so do their later events.
-            if reply is not None:
-                self._drop(key)
-            self._ignore(identity)
+            # Another request's: never the answer. One taken only provisionally (it named no request then) goes, and
+            # so do its later events; one proven to answer this request stays.
+            if reply is None or not reply.bound:
+                self._ignore(identity)
+            if reply is not None and not reply.bound:
+                del self._replies[key]
+                self._reply_keys.pop(identity, None)
             return []
         if reply is None:
             if identity in self._ignored_messages or (
@@ -523,30 +524,10 @@ class MuseTurn:
         reply = _update_reply(replace(reply, bound=bound), name, payload)
         self._replies[key] = reply
         self._reply_keys[identity] = key
-        if parent in self._user_ids:
-            self._reply_parents.pop(key, None)   # answers the request itself now, whatever it answered before
-        elif parent_key is not None and parent_key != key:
-            self._reply_parents[key] = parent_key
         if name == "delta.message_done" or (
                 name == "message.assistant" and payload.get("display_text_ready") is not False):
             self._unanswered_follow_up_ids.discard(parent)
         return [reply]
-
-    def _drop(self, key: str) -> None:
-        """Drop the reply under ``key`` and every reply taken as an answer to it, and ignore their later events."""
-        doomed, pending = set(), [key]
-        while pending:   # the replies answering it, theirs too, each once (answers can name each other)
-            current = pending.pop()
-            if current not in doomed:
-                doomed.add(current)
-                pending.extend(child for child, parent in self._reply_parents.items() if parent == current)
-        for current in doomed:
-            self._reply_parents.pop(current, None)
-            reply = self._replies.pop(current, None)
-            identity = _bare_message_id(reply.message_id) if reply is not None else None
-            if identity is not None:
-                self._reply_keys.pop(identity, None)
-                self._ignore(identity)
 
     def _ignore(self, message_id: str) -> None:
         """Drop every later event of the message ``message_id`` (its bare id), even one that names no parent."""

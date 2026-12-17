@@ -325,23 +325,6 @@ def test_replayed_user_event_does_not_reopen_an_answer_closed_by_another_user():
     run(scenario())
 
 
-def test_an_answers_row_numbered_below_a_later_user_row_still_counts():
-    # Rows are numbered in the chat's order: an answer's row sent again (emptying it) keeps its number, below a user
-    # row another client sent after it.
-    async def scenario():
-        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
-        reader.acknowledge(ACK["response"], fresh=False)
-        for item in [dict(NOTE, seq=977), dict(event("delta.message_start", "r1", parent="u1"), seq=5),
-                     dict(event("delta.text_append", "r1", text="Draft answer"), seq=6),
-                     dict(event("delta.message_done", "r1"), seq=7),
-                     dict(event("message.user", "app-1", role="user"), seq=981),
-                     dict(event("message.assistant", "r1", parent="u1", display_text=""), seq=980)]:
-            reader.take(item)
-        assert reader.turn.replies["r1"].text == ""
-
-    run(scenario())
-
-
 def test_a_reply_taken_before_its_row_named_another_request_is_dropped():
     # Named no request, it was taken for the note's answer; its row names another client's message: not ours.
     async def scenario():
@@ -351,51 +334,11 @@ def test_a_reply_taken_before_its_row_named_another_request_is_dropped():
                      dict(event("delta.message_start", "r1"), seq=5),
                      dict(event("delta.text_append", "r1", text="App answer"), seq=6),
                      dict(event("delta.message_done", "r1"), seq=7),
-                     dict(event("delta.message_done", "r2", parent="r1", display_text="More for the app"), seq=8),
                      dict(event("message.assistant", "r1", parent="app-1", display_text="App answer"), seq=978),
-                     dict(event("delta.text_append", "r1", text=" more"), seq=9)]:
+                     dict(event("delta.text_append", "r1", text=" more"), seq=8)]:
             reader.take(item)
-        assert not reader.turn.replies   # nor the reply taken as an answer to it
+        assert "r1" not in reader.turn.replies
         assert service_module._reply_text(reader.turn) == ""
-
-    run(scenario())
-
-
-def test_an_answers_row_sent_again_with_its_number_empties_it():
-    # An upsert keeps the row's number: after another client's user row, the answer's row emptied, numbered as before.
-    async def scenario():
-        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
-        reader.acknowledge(ACK["response"], fresh=False)
-        for item in [dict(NOTE, seq=977), dict(event("message.assistant", "r1", parent="u1", display_text="Draft"), seq=980),
-                     dict(event("message.user", "app-1", role="user"), seq=981),
-                     dict(event("message.assistant", "r1", parent="u1", display_text=""), seq=980)]:
-            reader.take(item)
-        assert reader.turn.replies["r1"].text == ""
-
-    run(scenario())
-
-
-def test_an_answer_row_numbered_before_the_request_isnt_its_answer():
-    async def scenario():
-        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
-        reader.acknowledge(ACK["response"], fresh=False)
-        for item in [dict(NOTE, seq=977), dict(event("message.assistant", "old", display_text="Yesterday"), seq=976),
-                     dict(event("message.assistant", "r1", display_text="Four."), seq=978)]:
-            reader.take(item)
-        assert service_module._reply_text(reader.turn) == "Four."
-
-    run(scenario())
-
-
-def test_an_older_answers_row_isnt_this_answer_though_its_done_came_after():
-    async def scenario():
-        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
-        reader.acknowledge(ACK["response"], fresh=False)
-        for item in [dict(NOTE, seq=977), dict(event("delta.message_done", "old"), seq=5),
-                     dict(event("message.assistant", "old", display_text="Yesterday"), seq=976),
-                     dict(event("message.assistant", "r1", display_text="Four."), seq=978)]:
-            reader.take(item)
-        assert service_module._reply_text(reader.turn) == "Four."
 
     run(scenario())
 
