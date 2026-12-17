@@ -1162,7 +1162,7 @@ Keep within the session's bounds:
 ## Dictation into a text field
 
 `CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
-`CONFIG_MUSE_HATCH`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+`CONFIG_MUSE_VOICE_SESSION`) adds `muse_dictate_begin()` and `muse_dictation_text()`
 (`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
 microphone key on a device with a text field. Speech streams to
 `POST /api/voice/dictation` on Muse's own session — never to the chat — and the
