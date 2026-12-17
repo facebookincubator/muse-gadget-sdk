@@ -628,7 +628,7 @@ jobs:
 
   # The web flasher: a page on GitHub Pages that flashes the boards in
   # web-flasher/boards.json from Chrome or Edge over Web Serial (ESP Web Tools).
-  # PRs assemble it to check it; runs on main (a push or a dispatch) deploy it.
+  # PRs assemble it to check it; runs on main (a push or a dispatch) of the public repository deploy it.
   web-flasher:
     name: Assemble web flasher
     needs: build
