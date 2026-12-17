@@ -42,6 +42,9 @@
 #include "freertos/task.h"
 #include "mg_face_core.h"
 #include "muse_chat.h"
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+#include "muse_avatar_motion.h"
+#endif
 #include "muse_voice.h"
 #include "vm_file_path.h"
 
@@ -54,6 +57,7 @@
 #define SOUND_ANSWER_US (55 * 1000000LL)    /* queued by then, or not at all: inside timeout_ms (60 s) */
 #define SOUND_POLL_MS 20
 #define SOUND_TASK_STACK 6144
+#define SOUND_DECODE_WORKSPACE (64 * 1024)   /* its task, decoder and frame buffers */
 
 typedef struct {
     noise_ctrl_session_generation_t generation;
@@ -401,6 +405,35 @@ static cJSON *queued_json(size_t len, int duration_ms, bool truncated)
     return result;
 }
 
+/* An avatar clip steps aside only when its memory makes a stage fit; the yield
+ * then holds through the rest, so playback can't restart under the decoder. */
+static void avatar_aside(bool *aside, size_t need)
+{
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (!*aside && muse_avatar_motion_frees(need)) {
+        muse_avatar_motion_yield(true);
+        *aside = true;
+    }
+    if (*aside && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < need) {
+        muse_avatar_motion_drop_frame();
+    }
+#else
+    (void)aside;
+    (void)need;
+#endif
+}
+
+static void avatar_back(bool aside)
+{
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (aside) {
+        muse_avatar_motion_yield(false);
+    }
+#else
+    (void)aside;
+#endif
+}
+
 static void run(job_t *job)
 {
     int64_t t0 = esp_timer_get_time();
@@ -408,6 +441,8 @@ static void run(job_t *job)
     size_t len = 0, frames = 0;
     bool truncated = false;
     int16_t *pcm = NULL;
+    bool aside = false;
+    avatar_aside(&aside, SOUND_MAX_BYTES);
     uint8_t *mp3 = heap_caps_malloc(SOUND_MAX_BYTES, MALLOC_CAP_SPIRAM);
     char *url = vm_file_request_path(job->path);
     bool ok = mp3 && url ? download(job, url, mp3, &len, &o)
@@ -424,6 +459,7 @@ static void run(job_t *job)
         }
     }
     if (ok) {
+        avatar_aside(&aside, (size_t)SOUND_RATE * SOUND_MAX_S * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
         frames = muse_chat_mp3_decode(mp3, len, (size_t)SOUND_RATE * SOUND_MAX_S, &pcm, &truncated,
                                       job->asked_us + SOUND_ANSWER_US);
         if (pcm && truncated && esp_timer_get_time() >= job->asked_us + SOUND_ANSWER_US) {
@@ -455,6 +491,7 @@ static void run(job_t *job)
         result = failure_json(&o);
     }
     /* Free before the answer: Muse may ask again as soon as it has it. */
+    avatar_back(aside);
     atomic_store(&s_busy, false);
     noise_ctrl_send_command_result(job->generation, job->request_id, result);
     free(job);

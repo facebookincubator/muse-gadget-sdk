@@ -37,6 +37,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "muse_chat.h"
+#include "muse_avatar_motion.h"
 #include "muse_settings.h"
 #include "muse_voice.h"
 #include "noise_control.h"
@@ -115,6 +116,24 @@ void sound_test_free(void *ptr) {
         return;
     }
     CHECK(false, "free of a buffer that isn't live");
+}
+
+/* PSRAM and an avatar clip holding some of it, as muse_avatar_motion.c accounts
+ * them: a yield releases the worker's share, its frame only when dropped. */
+static size_t g_psram_free, g_avatar_held, g_avatar_frame;
+static int g_avatar_yields, g_avatar_drops;
+size_t heap_caps_get_free_size(int caps) { (void)caps; return g_psram_free; }
+bool muse_avatar_motion_frees(size_t need) {
+    return g_psram_free < need && g_psram_free + g_avatar_held + g_avatar_frame >= need;
+}
+bool muse_avatar_motion_yield(bool yield) {
+    if (yield) { ++g_avatar_yields; g_psram_free += g_avatar_held; g_avatar_held = 0; }
+    else { CHECK(g_avatar_yields > 0, "a yield released twice"); --g_avatar_yields; }
+    return true;
+}
+bool muse_avatar_motion_drop_frame(void) {
+    if (!g_avatar_yields || !g_avatar_frame) return false;
+    ++g_avatar_drops; g_psram_free += g_avatar_frame; g_avatar_frame = 0; return true;
 }
 
 void *heap_caps_malloc(size_t size, int caps) {
@@ -596,6 +615,9 @@ static void reset(size_t file_len) {
     g_jobs = 0;
     memset(g_script, 0, sizeof(g_script));
     g_now_us = 1000000;
+    g_psram_free = 8 * 1024 * 1024;
+    g_avatar_held = g_avatar_frame = 0;
+    g_avatar_yields = g_avatar_drops = 0;
 }
 
 static cJSON *params_with_path(const char *path) {
@@ -1253,6 +1275,37 @@ static void test_failures_to_start_or_allocate(void) {
     expect_dropped();
 }
 
+static void test_an_avatar_clip_steps_aside_only_when_its_memory_helps(void) {
+    // Playing online, a clip leaves room for the download but not the decoder's
+    // 30 s buffer: it yields there, and the yield is paired before the answer.
+    reset(1000);
+    g_psram_free = 850000;
+    g_avatar_held = 400000;
+    expect_played(play("a.mp3"), 1000, false);
+    CHECK(!g_avatar_yields && !g_avatar_held, "yielded once and paired");
+    // A decoder failure pairs it too, and the kept frame goes only when needed.
+    reset(1000);
+    g_psram_free = 400000;
+    g_avatar_held = 300000;
+    g_avatar_frame = 400000;
+    g_decode_oom = true;
+    expect_error(play("a.mp3"), "out_of_memory", "the gadget couldn't allocate the sound");
+    CHECK(!g_avatar_yields && g_avatar_drops == 1, "failed decode: frame dropped, yield paired");
+    expect_dropped();
+    // Room already, or none even without the clip: it isn't stopped for nothing.
+    reset(1000);
+    g_avatar_held = 400000;
+    expect_played(play("a.mp3"), 1000, false);
+    CHECK(g_avatar_held == 400000, "no yield with room to spare");
+    reset(1000);
+    g_psram_free = 400000;
+    g_avatar_held = 100000;
+    g_fail_big = true;
+    expect_error(play("a.mp3"), "out_of_memory", "the gadget couldn't allocate the download");
+    CHECK(g_avatar_held == 100000 && !g_avatar_yields, "no yield when it can't fit either way");
+    expect_dropped();
+}
+
 int main(void) {
     cJSON_Hooks hooks = {json_malloc, free};
     cJSON_InitHooks(&hooks);
@@ -1284,6 +1337,7 @@ int main(void) {
     test_busy_clears_before_the_answer();
     test_a_sound_is_queued_only_with_its_answer();
     test_an_error_answer_is_whole_or_none();
+    test_an_avatar_clip_steps_aside_only_when_its_memory_helps();
     reset(0);
     puts("sound_play harness: ok");
     return 0;
