@@ -5467,6 +5467,74 @@ static void drop_auth_token(void) {
     s_auth_token = nullptr;
 }
 
+// A setup's hold on the next session's start (noise_ctrl_hold_start()): until when, 0 for none. With a hold on,
+// noise_ctrl_connect() only records the session; noise_ctrl_release_start() starts its task.
+static std::atomic<int64_t> s_start_hold_until_us{0};
+static bool s_start_deferred = false;   // a connect waits for the release (s_connect_mutex)
+static int64_t s_start_deferred_at_us = 0;
+static esp_timer_handle_t s_hold_timer = nullptr;
+
+// Starts the session task for the recorded VM and token (s_connect_mutex held, s_running set).
+static bool start_session_task_locked(void) {
+    release_stack();
+    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
+                           tskNO_AFFINITY) != pdPASS) {
+        s_running = false;
+        s_task = nullptr;
+        reserve_stack();
+        ESP_LOGE(TAG, "failed to start noise control task");
+        return false;
+    }
+    return true;
+}
+
+extern "C" void noise_ctrl_release_start(void) {
+    if (s_hold_timer) (void)esp_timer_stop(s_hold_timer);
+    s_start_hold_until_us.store(0);
+    if (!s_connect_mutex) return;
+    xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
+    if (s_start_deferred) {
+        s_start_deferred = false;
+        if (s_running && !s_task) {
+            ESP_LOGI(TAG, "session start held %lld ms for the setup's BLE to stop",
+                     (long long)(((int64_t)esp_timer_get_time() - s_start_deferred_at_us) / 1000));
+            (void)start_session_task_locked();
+        }
+    }
+    xSemaphoreGive(s_connect_mutex);
+}
+
+// A hold nobody let go (BLE never stopped): the session starts anyway. Off the timer's task, which mustn't wait
+// for s_connect_mutex.
+static void hold_expired_task(void *arg) {
+    (void)arg;
+    ESP_LOGW(TAG, "setup's hold on the session ran out; starting it");
+    noise_ctrl_release_start();
+    vTaskDelete(NULL);   // a plain task (xTaskCreate), not a task slot's
+}
+
+static void hold_expired(void *arg) {
+    (void)arg;
+    if (xTaskCreate(hold_expired_task, "noise_hold", 3072, nullptr, 5, nullptr) != pdPASS && s_hold_timer) {
+        (void)esp_timer_start_once(s_hold_timer, 100 * 1000);   // no RAM for the task yet: soon again
+    }
+}
+
+extern "C" void noise_ctrl_hold_start(void) {
+    if (!s_hold_timer) {
+        const esp_timer_create_args_t args = {.callback = hold_expired, .arg = nullptr,
+                                              .dispatch_method = ESP_TIMER_TASK, .name = "noise_hold",
+                                              .skip_unhandled_events = true};
+        if (esp_timer_create(&args, &s_hold_timer) != ESP_OK) s_hold_timer = nullptr;
+    }
+    if (!s_hold_timer) return;   // no deadline, no hold: the session starts as before
+    s_start_hold_until_us.store((int64_t)esp_timer_get_time() + (int64_t)NOISE_CTRL_START_HOLD_MAX_MS * 1000);
+    (void)esp_timer_stop(s_hold_timer);
+    if (esp_timer_start_once(s_hold_timer, (uint64_t)NOISE_CTRL_START_HOLD_MAX_MS * 1000) != ESP_OK) {
+        s_start_hold_until_us.store(0);
+    }
+}
+
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
                                    const char *network_ssid) {
     if (!vm_id || !*vm_id || !auth_token || !*auth_token || !s_connect_mutex) {
@@ -5493,19 +5561,19 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     s_auth_token = strdup(auth_token);
 
     s_running = true;
-    release_stack();
-    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
-                           tskNO_AFFINITY) != pdPASS) {
-        s_running = false;
-        s_task = nullptr;
-        reserve_stack();
-        ESP_LOGE(TAG, "failed to start noise control task");
+    int64_t until = s_start_hold_until_us.load();
+    if (until != 0 && (int64_t)esp_timer_get_time() < until) {
+        // A setup still has BLE up: the task (its 12 KB stack, then TLS, WebSocket and Noise) starts once BLE is
+        // down (noise_ctrl_release_start()).
+        s_start_deferred = true;
+        s_start_deferred_at_us = esp_timer_get_time();
+        ESP_LOGI(TAG, "session starts once the setup's BLE has stopped");
         xSemaphoreGive(s_connect_mutex);
-        return false;
+        return true;
     }
-
+    bool ok = start_session_task_locked();
     xSemaphoreGive(s_connect_mutex);
-    return true;
+    return ok;
 }
 
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
@@ -5535,6 +5603,7 @@ static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
+    s_start_deferred = false;   // a start still held goes with it
     // Wait for the task to exit (bounded, see noise_ctrl_connect), then drain
     // any orphaned queue items so their request_id strings and cJSON trees
     // are freed.

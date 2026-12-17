@@ -101,6 +101,14 @@ bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
 
 void noise_ctrl_disconnect(void);
 
+// A setup that stops BLE starts its VM session once BLE is down (app.c, shutdown_ble_task): the BLE stack and the
+// session's TLS, WebSocket and Noise buffers don't fit in internal RAM together. noise_ctrl_hold_start() makes the next
+// session wait before it opens anything; noise_ctrl_release_start() lets it go, and a hold nobody releases ends by
+// itself after NOISE_CTRL_START_HOLD_MAX_MS.
+#define NOISE_CTRL_START_HOLD_MAX_MS 3000
+void noise_ctrl_hold_start(void);
+void noise_ctrl_release_start(void);
+
 // noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
 // noise_ctrl_reconnect() then has nothing to start.
 void noise_ctrl_forget(void);

@@ -1704,9 +1704,21 @@ static bool require_provisioning_pairing_session(uint32_t session_generation) {
     return false;
 }
 
+// Setup stops BLE for good once it's done (the Wi-Fi Link setup): boards that keep BLE for a companion service, a
+// BLE gadget's, or the Muse UI's own (which restarts instead, PAIR_THEN_RESTART) don't.
+#define SETUP_STOPS_BLE (!CONFIG_MUSE_ENABLED && !CONFIG_HOMEHUB_BLE_PERSISTENT && !CONFIG_MUSE_GADGET_BLE_AUDIO)
+
 static void shutdown_ble_task(void *arg) {
     (void)arg;
+#if SETUP_STOPS_BLE
+    // auth_ok is out: BLE goes once the phone has left, or after 1 s at most, and then the VM session may start
+    // (noise_ctrl_hold_start()), so the two never hold internal RAM at once.
+    for (int waited_ms = 0; waited_ms < 1000 && ble_server_has_connection(); waited_ms += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+#else
     vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
     ui_set_ble("off");
 #if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_BLE_PERSISTENT || CONFIG_MUSE_GADGET_BLE_AUDIO
     // A companion service shares the server (Muse's phone setup, musegadgets
@@ -1720,6 +1732,7 @@ static void shutdown_ble_task(void *arg) {
 #endif
 #else
     ble_server_full_shutdown();
+    noise_ctrl_release_start();
 #endif
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
@@ -1887,7 +1900,12 @@ static void stop_setup_ble(const char *reason) {
     setup_window_lock_take();
     advance_confirm_generation_locked();
     setup_window_lock_give();
-    if (!s_ble_started) return;
+    if (!s_ble_started) {
+#if SETUP_STOPS_BLE
+        noise_ctrl_release_start();   // nothing to wait for
+#endif
+        return;
+    }
     ESP_LOGI(TAG, "setup complete via %s; stopping BLE", reason);
     if (xTaskCreate(shutdown_ble_task, "ble_stop", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGW(TAG, "failed to start BLE stop task");
@@ -1901,6 +1919,7 @@ static void stop_setup_ble(const char *reason) {
 #endif
 #else
         ble_server_full_shutdown();
+        noise_ctrl_release_start();
 #endif
     }
 }
@@ -3248,6 +3267,9 @@ static void on_provision(const char *ssid, const char *password,
     // Checked the VM over its network before the commit (below): its trial
     // ends there; else it runs on after the commit (wifi_trial_tick()).
     bool vm_checked = false;
+#if SETUP_STOPS_BLE
+    bool vm_held = false;   // this setup's VM session waits for BLE to stop (noise_ctrl_hold_start()) until handed on
+#endif
     bool on_trial = false;
     // A trial running from an earlier setup, by its network's name: a setup
     // that fails gives it back.
@@ -3530,6 +3552,14 @@ static void on_provision(const char *ssid, const char *password,
         // Until the commit it isn't the id in use; done: puts that back if the
         // setup fails.
         noise_ctrl_set_node_id(identity_setup_node_id());
+#if SETUP_STOPS_BLE
+        // The session this check starts waits for BLE to stop (shutdown_ble_task): the two don't fit in internal RAM
+        // at once. The check itself (the VM list) runs now, while the phone can still hear how it went.
+        if (s_ble_started) {
+            noise_ctrl_hold_start();
+            vm_held = true;
+        }
+#endif
         int64_t asked_at = esp_timer_get_time();
         if (!connect_preferred_vm_with_gate_held(session_generation)) {
             // Muse asked over this network and not heard at all (a captive
@@ -3597,6 +3627,9 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
+#if SETUP_STOPS_BLE
+    vm_held = false;   // stop_setup_ble() lets the session go once BLE is down
+#endif
     commit_setup_wifi(&wifi_before, vm_checked);
     joined = false;
     setup_stage_set("done");
@@ -3624,6 +3657,9 @@ static void on_provision(const char *ssid, const char *password,
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
 done:
+#if SETUP_STOPS_BLE
+    if (vm_held) noise_ctrl_release_start();   // a failed setup's session (if any) needn't wait
+#endif
     atomic_store(&s_setup_credentials_on_trial, false);   // committed, or its failure cleaned up
     // A setup that saved its network and then didn't commit (a committed one
     // has no copy left): the saved networks go back to what they were, and so
