@@ -890,6 +890,9 @@ class _ReplyReader:
             self._route(event)
         self.changed.set()
 
+    def _linked(self, message_id: str | None) -> bool:
+        return _linked_reply(self.turn, message_id)
+
     def _route(self, event: dict) -> None:
         payload = event.get("payload")
         if event.get("type") != "event" or not isinstance(payload, dict):
@@ -908,12 +911,18 @@ class _ReplyReader:
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         parent = parent if isinstance(parent, str) else None
         if (event.get("event") == "message.assistant" and seq and seq < self.note_seq and parent not in self.user_ids
-                and self.turn._reply_key(message_id) is None and self.turn._reply_key(parent) is None):
+                and not self._linked(message_id) and not self._linked(parent)):
             return  # an answer's row numbered before the request's own message: an older answer, not this one
         # A reply taken is one message whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
         if (self.after_note or parent in self.user_ids or self.turn._reply_key(message_id) is not None
                 or self.turn._reply_key(parent) is not None):
             self.turn.feed(event)
+
+
+def _linked_reply(turn: MuseTurn, message_id: str | None) -> bool:
+    """A reply the turn took as proven to answer the request (not one taken only for naming no request)."""
+    reply = turn.replies.get(turn._reply_key(message_id)) if message_id else None
+    return reply is not None and reply.bound
 
 
 def _event_message_id(event: dict) -> str | None:

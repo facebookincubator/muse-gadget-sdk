@@ -523,7 +523,9 @@ class MuseTurn:
         reply = _update_reply(replace(reply, bound=bound), name, payload)
         self._replies[key] = reply
         self._reply_keys[identity] = key
-        if parent_key is not None:
+        if parent in self._user_ids:
+            self._reply_parents.pop(key, None)   # answers the request itself now, whatever it answered before
+        elif parent_key is not None and parent_key != key:
             self._reply_parents[key] = parent_key
         if name == "delta.message_done" or (
                 name == "message.assistant" and payload.get("display_text_ready") is not False):
@@ -532,12 +534,16 @@ class MuseTurn:
 
     def _drop(self, key: str) -> None:
         """Drop the reply under ``key`` and every reply taken as an answer to it, and ignore their later events."""
-        for child in [k for k, parent in self._reply_parents.items() if parent == key]:
-            self._drop(child)
-        self._reply_parents.pop(key, None)
-        reply = self._replies.pop(key, None)
-        if reply is not None:
-            identity = _bare_message_id(reply.message_id)
+        doomed, pending = set(), [key]
+        while pending:   # the replies answering it, theirs too, each once (answers can name each other)
+            current = pending.pop()
+            if current not in doomed:
+                doomed.add(current)
+                pending.extend(child for child, parent in self._reply_parents.items() if parent == current)
+        for current in doomed:
+            self._reply_parents.pop(current, None)
+            reply = self._replies.pop(current, None)
+            identity = _bare_message_id(reply.message_id) if reply is not None else None
             if identity is not None:
                 self._reply_keys.pop(identity, None)
                 self._ignore(identity)

@@ -387,6 +387,19 @@ def test_an_answer_row_numbered_before_the_request_isnt_its_answer():
     run(scenario())
 
 
+def test_an_older_answers_row_isnt_this_answer_though_its_done_came_after():
+    async def scenario():
+        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
+        reader.acknowledge(ACK["response"], fresh=False)
+        for item in [dict(NOTE, seq=977), dict(event("delta.message_done", "old"), seq=5),
+                     dict(event("message.assistant", "old", display_text="Yesterday"), seq=976),
+                     dict(event("message.assistant", "r1", display_text="Four."), seq=978)]:
+            reader.take(item)
+        assert service_module._reply_text(reader.turn) == "Four."
+
+    run(scenario())
+
+
 def test_existing_side_chat_returns_reply_after_lower_sequence_user_event():
     async def scenario():
         ack = {**ACK, "response": {"message_id": "u1", "session_id": "side", "is_thread": True}}
