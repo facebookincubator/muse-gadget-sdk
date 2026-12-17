@@ -56,7 +56,7 @@ typedef struct {
     char event[32];             /* "event", or "event_name" */
     char type[16];
     char role[16];
-    char id[72];                /* "message_id", else "id" */
+    char id[72 + 14];           /* "message_id", else "id": a key's 71 bytes after "assistant-msg-" too */
     char activity[24];          /* "activity_code" */
     char status[24];
     uint64_t seq;
@@ -681,6 +681,8 @@ static chat_msg_t *chat_by_id(chat_store_t *s, int32_t id)
     return NULL;
 }
 
+#define CHAT_ROW_PREFIX "assistant-msg-"   /* MUSE_CHAT_ROW_PREFIX in components/muse/muse_chat_priv.h */
+
 static chat_msg_t *chat_by_key(chat_store_t *s, const char *key)
 {
     for (int i = 0; i < CHAT_MESSAGES; i++) {
@@ -868,14 +870,30 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
     if (history && !user && !final) {
         return;
     }
-    chat_msg_t *m = r->id[0] ? chat_by_key(s, r->id) : user ? NULL : chat_last_open(s);
+    /* One message whichever form names it: Muse's row names a reply "assistant-msg-<id>" (the canonical form) where
+     * its live events name it <id>, as the other readers key it (muse_chat_message_key); the prefix alone names none. */
+    const char *bare = r->id;
+    if (!strncmp(bare, CHAT_ROW_PREFIX, sizeof(CHAT_ROW_PREFIX) - 1)) {
+        bare += sizeof(CHAT_ROW_PREFIX) - 1;
+        if (!bare[0]) {
+            return;
+        }
+    }
+    char id[sizeof(((chat_msg_t *)0)->key)];   /* cut as a key is, the same whichever form named it */
+    size_t n = 0;
+    while (n < sizeof(id) - 1 && bare[n]) {
+        n++;
+    }
+    memcpy(id, bare, n);
+    id[n] = '\0';
+    chat_msg_t *m = id[0] ? chat_by_key(s, id) : user ? NULL : chat_last_open(s);
     int pos = history ? history_pos(s) : s->count;
     if (user) {
         if (!m) {
             if (!chat_visible(r->text, r->text_len)) {
                 return;   /* nothing a gadget can show (a bare attachment) */
             }
-            m = chat_add(s, pos, GADGET_ROLE_USER, r->id, history);
+            m = chat_add(s, pos, GADGET_ROLE_USER, id, history);
             if (!m) {
                 return;
             }
@@ -891,10 +909,10 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
     bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
     bool row = final && !done_ev && ready;   /* the message's own row, not a live event */
     bool emptied = row && r->text_rank == 3 && !r->text_len;
-    if (!m && r->id[0]) {
-        bool gone = !strcmp(r->id, s->gone[0]) || !strcmp(r->id, s->gone[1]);
+    if (!m && id[0]) {
+        bool gone = !strcmp(id, s->gone[0]) || !strcmp(id, s->gone[1]);
         if (emptied && !gone) {
-            snprintf(s->gone[s->ngone++ % 2], sizeof(s->gone[0]), "%s", r->id);
+            snprintf(s->gone[s->ngone++ % 2], sizeof(s->gone[0]), "%s", id);
         }
         if (emptied || (gone && !row)) {
             return;   /* its live events after its emptied row don't bring it back; only a row with text does */
@@ -904,7 +922,7 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         if ((final || append) && !r->text_len) {
             return;
         }
-        m = chat_add(s, pos, GADGET_ROLE_MUSE, r->id, history);
+        m = chat_add(s, pos, GADGET_ROLE_MUSE, id, history);
         if (!m) {
             return;
         }
@@ -918,6 +936,9 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
             tell_text(s, m);
         }
         return;
+    }
+    if (!ready && m->done) {
+        return;   /* once done, only a ready row changes it, whichever form names it */
     }
     /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. The row
      * outranks a live done coming after it, which may carry what streamed. */

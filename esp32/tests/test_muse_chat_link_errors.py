@@ -471,6 +471,27 @@ static void a_foreign_row_then_its_parentless_done_before_the_ack(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* Three replies shown, then another client's row: the oldest's withdrawal naming no request is still ours. */
+static void a_third_shown_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","","First"); pump(); final("b","","Second"); pump(); final("c","","Third"); pump();
+    assert(!strcmp(s_turn.text,"First Second Third"));
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second Third"));
+}
+/* Before the ACK: three of another client's reply rows with no text yet, then the first one's done naming no
+ * request: still another's. */
+static void three_foreign_rows_then_the_first_ones_done_before_the_ack(void) {
+    begin(); release();
+    numbered(976,"message.user","note","","What time is it?");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    sub("{\"type\":\"event\",\"seq\":979,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"n\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    sub("{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"o\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    numbered(8,"delta.message_done","m","","Phone answer");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -997,6 +1018,8 @@ int main(int argc,char **argv) {
     case 59: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
     case 60: a_finished_provisional_reply_named_anothers_later(); break;
     case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
+    case 62: a_third_shown_reply_emptied_after_another_clients_row(); break;
+    case 63: three_foreign_rows_then_the_first_ones_done_before_the_ack(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1214,3 +1237,9 @@ int main(int argc,char **argv) {
 
     def test_a_foreign_row_then_its_parentless_done_before_the_ack_isnt_shown(self):
         self.run_case(61)
+
+    def test_a_third_shown_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(62)
+
+    def test_three_foreign_rows_then_the_first_ones_done_before_the_ack_isnt_shown(self):
+        self.run_case(63)
