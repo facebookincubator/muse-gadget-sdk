@@ -302,6 +302,7 @@ CUE_HARNESS = r"""
 #include <stdint.h>
 typedef struct { uint8_t r, g, b; } rgb_t;
 static const rgb_t COLOR_OFF = {0, 0, 0};
+static inline rgb_t connected_dark(void) { return COLOR_OFF; }
 typedef unsigned TickType_t;
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 /* The light: each write, and whether writes fail. */
