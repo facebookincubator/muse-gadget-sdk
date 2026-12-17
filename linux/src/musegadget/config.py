@@ -230,18 +230,21 @@ def owner_lock(directory: Path | None = None):
         os.close(fd)   # and with it the lock
 
 
-def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) -> bool:
+def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, owner: object = None) -> bool:
     """Unpair: remove everything in the state directory but KEEP_FILES, the pairing and whatever else the owner left.
 
-    `pairing`: only the owner of that one; paired again meanwhile, the new owner's state stays (False). The pairing
-    goes last: cut short, the device is still paired, so the next unpair (the user's, or the Muse's when the device
-    connects) finishes it. A directory this package didn't make (a MUSEGADGET_STATE_DIR pointed at another) gives up
-    only the pairing."""
+    `pairing`: only the owner of that one; paired again meanwhile, the new owner's state stays (False). `owner`
+    (pairing_owner()): only while the saved pairing is that owner's, whatever its tokens (a rotation keeps it). The
+    pairing goes last: cut short, the device is still paired, so the next unpair (the user's, or the Muse's when the
+    device connects) finishes it. A directory this package didn't make (a MUSEGADGET_STATE_DIR pointed at another)
+    gives up only the pairing."""
     directory = directory or state_dir()
     if not directory.is_dir():
         return True
     with owner_lock(directory):
         if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
+            return False
+        if owner is not None and pairing_owner(load_json(PAIRING_FILE, directory)) != owner:
             return False
         if _owned(directory):
             _forget_owner_locked(directory)

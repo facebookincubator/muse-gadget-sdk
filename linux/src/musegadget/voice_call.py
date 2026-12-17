@@ -231,6 +231,14 @@ def _stall_seconds(room: int) -> float:
     return room / (SAMPLE_RATE * 2) + FRAME_SECONDS
 
 
+def _call_ending(on_ending: Optional[Callable[[], None]]) -> None:
+    if on_ending is not None:
+        try:
+            on_ending()
+        except (Exception, asyncio.CancelledError) as exc:   # the end-call and the cleanup still run
+            log.warning("could not say the call is ending (%s)", type(exc).__name__)
+
+
 class VoiceCall:
     def __init__(self, session, *, device_id: str, thread_id: str | None = None,
                  half_duplex: bool = True,
@@ -240,10 +248,12 @@ class VoiceCall:
                  speech_timeout: float | None = None,
                  speech_after_bytes: int = 0,
                  on_event: Optional[Callable[[VoiceEvent], None]] = None,
-                 screen: bool = False) -> None:
+                 screen: bool = False, on_ending: Optional[Callable[[], None]] = None) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
         self.session, self.device_id = session, device_id
+        self._on_ending = on_ending   # called once the call starts to end: a stop's drain, else its cleanup
+        self._ending_said = False
         self.thread_id = thread_id
         self.screen = screen
         self.session_id: str | None = None  # learned from this fresh call's readiness
@@ -794,8 +804,14 @@ class VoiceCall:
             else:
                 self._clear_waiting()
 
+    def _ending(self) -> None:
+        if not self._ending_said:
+            self._ending_said = True
+            _call_ending(self._on_ending)
+
     async def _drain_playback(self) -> None:
         self._remote_ended = True
+        self._ending()   # Muse ended the call: before the last of its speech plays
         # Keep final speech, but a stalled sink cannot postpone hangup forever: a full queue,
         # after what the output still holds from a catch-up.
         deadline = (max(time.monotonic(), self._output_until)
@@ -804,6 +820,10 @@ class VoiceCall:
         # audible ones), and while one that declares its room still holds any: a device that
         # starts late hasn't begun what playback wrote at once.
         while True:
+            if not self._owned():
+                # Its pairing is gone (Muse removed the device): nothing more of the reply plays.
+                self._flush()
+                raise ConnectionError("the device's pairing was removed or replaced")
             self._observe_audible()
             holds = self._output_holds()   # every pass: a stopped device fails the drain at once
             now = time.monotonic()
@@ -811,6 +831,12 @@ class VoiceCall:
                     self._playback or now < max(self._playing_until, self._output_until) or holds)):
                 break
             await asyncio.sleep(FRAME_SECONDS)
+
+    def _owned(self) -> bool:
+        # The session's pairing check (LinkSession.owned(), voice-call's owner_guard); a session with none is always
+        # its pairing's.
+        owned = getattr(self.session, "owned", None)
+        return owned is None or owned()
 
     def _output_holds(self) -> bool:
         # queued_bytes raising (a stopped device) ends the call, as a failed write() does.
@@ -1109,6 +1135,8 @@ class VoiceCall:
             await asyncio.sleep(min(0.1, self.idle_timeout, self.overall_timeout))
 
     async def _cleanup(self) -> None:
+        self._ending()
+
         async def finish():
             try:
                 if self._admission_sent:

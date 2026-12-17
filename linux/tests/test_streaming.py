@@ -180,6 +180,22 @@ def test_data_received_before_a_stream_fails_is_still_read(ending):
     asyncio.run(scenario())
 
 
+def test_a_body_before_a_duplicate_response_head_is_still_read():
+    # The second head fails the stream, but the successful head's body that came first is read before the failure.
+    async def scenario():
+        async with connected() as (session, vm, unused):
+            stream = await session.stream_request("POST", "/test")
+            await vm.next_frame()
+            await response(vm, stream.stream_id, b"body")
+            await response(vm, stream.stream_id)
+            await asyncio.sleep(0.05)   # the session has taken both
+            assert await asyncio.wait_for(stream.wait_response(), 1) == 200
+            assert await asyncio.wait_for(stream.read(), 1) == b"body"
+            with pytest.raises(ValueError):
+                await asyncio.wait_for(stream.read(), 1)
+    asyncio.run(scenario())
+
+
 def test_disconnect_fails_stream_reader_and_cleans_requests():
     async def scenario():
         async with connected() as (session, vm, unused):
@@ -190,4 +206,60 @@ def test_disconnect_fails_stream_reader_and_cleans_requests():
             with pytest.raises(ConnectionError):
                 await asyncio.wait_for(reader, 1)
             assert not session._requests
+    asyncio.run(scenario())
+
+
+def test_a_whole_send_waiting_behind_another_reports_nothing_went_when_the_connection_ends():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            stream = await session.stream_request("POST", "/api/gadget/control", service="gadget")
+            await vm.next_frame()
+            async with session._send_lock:   # another send holds the connection
+                send = asyncio.ensure_future(stream.send_whole(b"answer"))
+                await asyncio.sleep(0)
+                await vm.ws.close()   # the connection drops meanwhile
+                while session._running:
+                    await asyncio.sleep(0.01)
+            assert await asyncio.wait_for(send, 1) is False   # none of it went: someone else may send it
+    asyncio.run(scenario())
+
+
+def test_a_whole_send_whose_check_fails_under_the_lock_sends_nothing():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            stream = await session.stream_request("POST", "/api/gadget/control", service="gadget")
+            await vm.next_frame()
+
+            def ended():
+                raise ConnectionError("the stream ended meanwhile")
+            assert await stream.send_whole(b"answer", check=ended) is False
+            assert session._running   # nothing was sent, so the connection carries on
+    asyncio.run(scenario())
+
+
+def test_a_stream_reset_before_its_response_fails_the_wait_whatever_it_keeps():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            stream = await session.stream_request("POST", "/api/gadget/control", service="gadget",
+                                                  read_through_reset=True)
+            request = await vm.next_frame()
+            await vm.send_frame(ServiceFrame.reset(request.stream_id, Reset(reason="refused")))
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(stream.wait_response(), 1)
+    asyncio.run(scenario())
+
+
+def test_a_control_stream_keeps_what_arrived_before_its_end_and_a_reset():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            stream = await session.stream_request("POST", "/api/gadget/control", service="gadget",
+                                                  read_through_reset=True)
+            request = await vm.next_frame()
+            await response(vm, request.stream_id, b"last words", end=True)
+            await vm.send_frame(ServiceFrame.reset(request.stream_id, Reset(reason="gone")))
+            await vm.send_frame(ServiceFrame.reset(request.stream_id, Reset(reason="gone again")))
+            assert await asyncio.wait_for(stream.wait_response(), 1) == 200
+            assert await stream.read() == b"last words"
+            with pytest.raises(ConnectionError):
+                await stream.read()
     asyncio.run(scenario())

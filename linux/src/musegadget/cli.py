@@ -198,7 +198,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     import asyncio
     import signal
 
-    from musegadget import muse_api, server_hosts
+    from musegadget import call_register, muse_api, server_hosts
     from musegadget.link_client import DeviceDescription, LinkSession
     from musegadget.voice_audio import LiveAudio, WavAudio
     from musegadget.voice_call import TRANSPORT_READY_TIMEOUT_S, VoiceCall
@@ -253,6 +253,9 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             raise ValueError("--vm-id must exactly match one leased VM")
         vm = matches[0]
         owner = config.pairing_owner(current_pairing)
+        # Set when the Muse removes the device on this call's connection: nothing more goes, whatever the disk says
+        # (a state directory that can't be changed keeps the pairing).
+        removed = []
         session = LinkSession(
             noise_host=server_hosts.noise_host(current_pairing.get("noise_host")),
             vm_id=muse_api.vm_session_id(vm), vm_auth_token=vm["vm_auth_token"], app_id=args.app_id,
@@ -261,15 +264,45 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             run_command=lambda *unused: {"ok": False, "error": "unsupported command"},
             # This call's audio goes only while its pairing is the saved one: an unpair or a new pairing meanwhile
             # ends it, with nothing more sent to the old owner's Muse.
-            owner_guard=lambda: config.pairing_is(owner),
+            owner_guard=lambda: not removed and config.pairing_is(owner),
         )
+
+        registered = asyncio.get_running_loop().create_future()   # this call's CallRegistration
+        forgetting = []
+
+        def unpaired():
+            removed.append(True)
+            stop.set()   # the call ends now, even one sending nothing while Muse holds the caller's input
+            forgetting.append(asyncio.ensure_future(forget_once_reported()))
+
+        async def forget_once_reported():
+            # The service hears of the removal first, then the pairing goes, off the event loop (it may wait for the
+            # owner lock).
+            try:
+                registration = await asyncio.wait_for(asyncio.shield(registered), call_register.REGISTER_WAIT_S + 1)
+                await registration.removal_reported()
+            except asyncio.TimeoutError:
+                pass
+            try:
+                await asyncio.to_thread(_forget_owner, owner)
+            except Exception as exc:
+                log.warning("could not forget the pairing: %s", type(exc).__name__)
+
         stop = asyncio.Event()
         connection = asyncio.create_task(session.run(stop))
+        registration = None
         try:
             await session.wait_transport_ready(TRANSPORT_READY_TIMEOUT_S)
+            # Before the call is admitted: Muse lists the commands of the device registered on the call's own
+            # connection when it admits the call (call_register).
+            registration = await call_register.register(
+                session, config.socket_path(), vm_id=muse_api.vm_session_id(vm), owner=owner, on_unpaired=unpaired)
+            registered.set_result(registration)
+            # At hang-up, before the end-call and the drain: none of the call's commands waiting for a slot starts.
             options = dict(device_id=node_id, thread_id=args.thread_id,
                            half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
-                           idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout)
+                           idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout,
+                           on_ending=registration.ending)
             if video is None:
                 if detector is not None:
                     # A false wake opens a call too: one that hears no speech
@@ -296,6 +329,14 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                     raise
                 return "capture_backlog"
         finally:
+            interrupted = None
+            if registration is not None:
+                try:
+                    await registration.close()   # hands the device back before the connection closes
+                except asyncio.CancelledError as exc:
+                    interrupted = exc
+            if forgetting:
+                await asyncio.wait(forgetting, timeout=10)
             stop.set()
             try:
                 await asyncio.wait_for(connection, 3)
@@ -308,6 +349,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             except Exception:
                 connection.cancel()
                 await asyncio.gather(connection, return_exceptions=True)
+            if interrupted is not None:
+                raise interrupted
 
     async def run(audio):
         current = asyncio.current_task()
@@ -392,6 +435,13 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                 log.warning("could not close call video output")
             if calls:  # after closing, so the outputs' last drops are counted
                 print(_video_report(calls[-1].summary(), video), file=report)
+
+
+def _forget_owner(owner: object) -> None:
+    """The Muse removed the device on a voice call's connection: unpair, as the service would, unless the device was
+    paired again meanwhile. The service notices the pairing is gone and ends its session."""
+    if config.forget_owner(owner=owner):
+        log.warning("the Muse removed this device; run `musegadget pair` to set up again")
 
 
 def _video_report(stats: dict, video) -> str:

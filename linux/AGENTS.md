@@ -42,6 +42,7 @@ pairing and control protocols, so the same app pairs either.
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
 | `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |
+| `call_register.py` | Registers the device on a voice call's own connection with the service's commands, and hands it back |
 | `video_call.py`, `voice_video.py`, `rtc/` | Video calls: JOIN over Noise, SRTP media (ICE-lite over UDP/TCP, Opus, H.264), H.264 outputs |
 | `wakeword.py`, `wakeword_input.py`, `wakeword_check.py` | Optional Hey Muse detector (the native library from `wakeword/`), wake-word admission in front of a voice call, local check |
 | `service.py` | `musegadget run`: reconnect loop, token rotation, local socket |
@@ -180,7 +181,9 @@ made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. 
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
-until the service has read it.
+until the service has read it. `{"op": "call"}` is `voice-call`'s channel
+and `{"op": "revoke"}` a call's report that the Muse removed the device (see
+"Realtime voice"), both refused to any other account than the service's.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -316,8 +319,58 @@ never has a command's parameters, output or error message.
   which goes straight to its endpoint, asks the session (`LinkSession.owned()`)
   before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
-  the control stream or `link.register`, preserving the normal run service's live
-  transport. Reuse the persistent identity for attribution only.
+  registering the device itself.
+- Muse takes the device registered on a call's own connection as the calling
+  device: it lists that device's commands once, when it admits the call, and
+  sends them there. It keeps only the newest registration of a device, tells
+  the connection it took the device from nothing, and drops the device with
+  the stream or connection that holds it. So before admission a voice or video
+  call registers on its own connection (`call_register.register()`): it asks
+  the running service over the local socket (`{"op": "call"}`, only for the
+  service's own account, and only when the service is connected to the call's
+  VM for the same pairing and node) for its exact `link.register`, opens
+  `/api/gadget/control`, sends it and waits at most 1.5 s in all, then places
+  the call whatever the answer (refused or unanswered: logged). The service
+  runs the commands that come there (its account, drop-ins, `Service` subclass
+  and command slots); the call answers on its stream once the service has
+  handed the answer over. An answer none of which went there goes on the
+  service's session; one handed over goes nowhere else. Each command that came
+  there gets one answer: one the service took stays the service's to answer
+  when the call loses its local connection, and one still waiting for a slot
+  when the call hangs up or Muse stops it (`{"type": "ended"}`, through the
+  call's `on_ending`, before the last of its reply plays and its end-call) or
+  goes never starts (the service answers it with an error). At the end, before the
+  connection closes, the service registers again (`LinkSession.reregister()`,
+  asked 3 times 1 s apart while unanswered), then the call closes its stream
+  0.5 s later. A stream or connection that ends first has the service register
+  again at once, and so does a call whose channel closes without handing back
+  (killed); only the call that registered last (and wasn't refused) does
+  either. A call whose `link.register` Muse accepted only after the hand-back
+  has the service register again at once, before its stream closes, and one
+  whose `link.register` Muse never answered has it do so once the stream has
+  closed (`{"type": "reclaim"}`); neither while a call that registered after
+  it still holds the device. No record on the channel is over its line limit:
+  the call answers an invoke whose id is over 256 bytes with an error itself,
+  and an answer too long for the channel goes on the service's session. The
+  call decodes its control stream as each piece arrives, as the service does
+  its own, so no piece, however large, drops a complete message it carries.
+  `link.unpaired` on the call's stream ends the call at once (nothing more
+  goes) and forgets the pairing as the service would, once it has said so,
+  on its channel and over a connection of its own (`{"op": "revoke"}`,
+  answered once the service has taken it); the forgetting runs off the event
+  loop. The service then runs and answers
+  nothing more for that pairing, ends its own session for it, routes nothing to
+  it and doesn't connect for it again, and tells every other call for it
+  (`{"type": "revoked"}`), including one it lends no commands to (for its own
+  account a refused channel stays open for this) and one opened after the
+  removal, which stops at once too (its audio, its commands, a video call
+  still starting and the rest of a reply still playing after Muse's stop). All of it holds while the pairing can't be
+  removed from disk, until the service restarts; a call that can't reach the
+  service stops anyway. The service's own session hearing `link.unpaired` does
+  the same, before the session's teardown (`LinkSession(on_unpaired=...)`). Without a service connected for the pairing nothing could run the
+  commands: the call registers nothing and has nothing to hand back. Tests
+  point `MUSEGADGET_SOCKET` away from the machine's own service
+  (`tests/conftest.py`).
 - Each voice invocation admits a fresh call. Omit the realtime `session_id`
   query (it is for an already-admitted call); optional `thread_id` belongs in
   the admission record. Do not imply that this client implements resumption.
@@ -551,11 +604,15 @@ run_command=...)` is one encrypted session with a Muse VM.
   anything is encrypted, and in the worker thread right before a command
   Muse sent starts; when it returns false the send raises `ConnectionError`
   and nothing goes, and the command doesn't run. `Service` and `voice-call`
-  pass `config.pairing_is()` for the pairing they started with, so nothing
+  pass `config.pairing_is()` for the pairing they started with (both also
+  stop once Muse removes the device on a voice call's connection), so nothing
   reaches the Muse of a pairing that was removed or replaced, and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
   media) asks that before each send.
+- `on_unpaired`, optional, is called at once when Muse removes the device
+  (`link.unpaired`), before the session's teardown; `run()` then returns
+  `Outcome.UNPAIRED`.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session
@@ -653,6 +710,10 @@ run_command=...)` is one encrypted session with a Muse VM.
   exception it raises ends the call. Without `on_event` no events are built.
   Raised outside `barge_in()`, `KeyboardInterrupt` and `SystemExit` can stop
   the event loop, as asyncio lets them, before the explicit end-call.
+- `VoiceCall(..., on_ending=callback)` (and `VideoCall`) calls `callback()`
+  once, when the call starts to end (a voice call that Muse stops: before the
+  last of its reply plays), before its end-call request; an exception it
+  raises, a cancellation included, is logged, and the call still ends.
 - If `barge_in()`'s flush fails, it still sends `response.cancel` for the open
   response, and `run()` raises the failure after cleanup. Once `run()` has
   started shutting down, `barge_in()` raises the failure itself. If `run()` is

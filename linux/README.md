@@ -133,8 +133,8 @@ permissions. If it can use sudo, so can Muse.
 
 The service runs at most four commands at once, including commands still running
 from a disconnected session. Disconnecting does not stop a command that already
-started; it keeps its slot until it returns. Queued commands from the old session
-are cancelled. Results from that session are not resent after reconnecting, and
+started; it keeps its slot until it returns. Queued commands from the old session,
+or from a voice call that has ended, are cancelled. Results from that session are not resent after reconnecting, and
 the service does not automatically retry those commands.
 
 Ask Muse things like:
@@ -167,16 +167,18 @@ call can replace a phone or another device's call. These timers are client
 behavior, not server-enforced limits for a paired device. Treat output WAVs as
 private recordings.
 
-Credentials come only from the existing host-local pairing store and the
-normal VM lookup. `--vm-id` never changes your account's default VM and never
-falls back to it. If lookup rejects an expired device token, let the normal
+Credentials come only from the existing host-local pairing store and the normal
+VM lookup. `--vm-id` never changes your account's default VM and never falls
+back to it. If lookup rejects an expired device token, let the normal
 `musegadget run` service refresh it first. Do not copy tokens into command-line
-arguments. The voice connection uses a **voice-only Noise transport**: it never
-opens the control stream or sends `link.register`, so it cannot replace the normal
-run service's live transport for the same persistent device identity. That
-identity is used only for call attribution. Use `--thread-id` when targeting a
-particular conversation. Every invocation admits a fresh call; resume/session-ID
-targeting is not supported.
+arguments. While `musegadget run` is connected to the same VM, the call
+registers the device on its own connection before Muse admits it, with the
+service's own commands, so Muse can use them during the call as it can outside
+calls; the service runs them. When the call ends, the service registers again
+before the call's connection closes. Without the service the call registers
+nothing and has no commands. Use `--thread-id` when targeting a particular
+conversation. Every invocation admits a fresh call; resume/session-ID targeting
+is not supported.
 
 `--app-id` defaults to the protocol's `hatch-web` identity; a configured positive
 signed 64-bit integer is also accepted. It is sent in the **Noise upgrade query**,
@@ -347,8 +349,8 @@ admitting a call if the file ends before a detection. Audio queued after a
 detection (the pre-roll and capture from before the call was ready) is sent up
 to three times faster than real time until it has caught up, so speech doesn't
 arrive later and later. The queue holds the pre-roll plus every start stage's
-full limit (VM lookup 15 s, transport 35 s, call readiness 35 s) and a little
-slack, 91 seconds; a live capture backlog beyond that fails the call closed rather than silently truncating the user's
+full limit (VM lookup 15 s, transport 35 s, registering the call's connection
+2 s, call readiness 35 s) and a little slack, 93 seconds; a live capture backlog beyond that fails the call closed rather than silently truncating the user's
 question, and live mode then returns to listening.
 Startup needs the configured VM to be reachable.
 

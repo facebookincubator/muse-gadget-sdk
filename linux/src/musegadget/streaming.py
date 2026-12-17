@@ -49,10 +49,21 @@ class StreamingRequest:
     """
 
     def __init__(self, session, stream_id: int, *, max_buffer_bytes: int,
-                 max_buffer_chunks: int) -> None:
+                 max_buffer_chunks: int, service: str = "daemon",
+                 max_send_bytes: int = MAX_SEND_BYTES, read_through_reset: bool = False,
+                 on_data=None) -> None:
         self.session, self.stream_id = session, stream_id
+        self.service = service
         self.max_buffer_bytes = max_buffer_bytes
         self.max_buffer_chunks = max_buffer_chunks
+        self.max_send_bytes = max_send_bytes
+        # A reset still lets the reader take what arrived before it, then fails reads (a control stream: every
+        # message counts). Otherwise a reset drops what is queued at once.
+        self.read_through_reset = read_through_reset
+        # Given each piece of a successful response's body as it arrives, instead of the queue (so no size of piece
+        # can make it drop what came first); raising fails the stream.
+        self.on_data = on_data
+        self._reset = False
         self.status = None
         self.headers = []
         self._chunks = deque()
@@ -79,6 +90,12 @@ class StreamingRequest:
     def on_frame(self, frame) -> None:
         if self._closed or self._error is not None:
             return
+        if self.read_through_reset and (self._ended or frame.kind == "reset"):
+            # What arrived before stays readable; a reset fails reads after it, anything else after the end is dropped.
+            if frame.kind == "reset":
+                self._reset = self._ended = True
+                self._changed.set()
+            return
         if self._ended:
             self.fail(ValueError("response data after EOF"))
             return
@@ -96,7 +113,13 @@ class StreamingRequest:
         else:
             self.fail(ValueError("response body before head"))
             return
-        if data:
+        if data and self.on_data is not None and 200 <= self.status < 300:
+            try:
+                self.on_data(data)
+            except Exception as exc:
+                self.fail(exc)
+                return
+        elif data:
             if (self._bytes + len(data) > self.max_buffer_bytes
                     or len(self._chunks) >= self.max_buffer_chunks):
                 self.fail(ValueError("response stream buffer full"))
@@ -109,9 +132,13 @@ class StreamingRequest:
     async def wait_response(self) -> int:
         while self.status is None:
             self._check()
+            if self._reset:
+                raise ConnectionError("request stream reset")
             self._changed.clear()
             await self._changed.wait()
-        self._check()
+        if self._closed or not (200 <= self.status < 300 and self._chunks):
+            # A failure after a successful head still lets the reader take the body that came before it.
+            self._check()
         if not 200 <= self.status < 300:
             body = bytearray()
             while len(body) < MAX_ERROR_BYTES:
@@ -137,6 +164,8 @@ class StreamingRequest:
                 self._bytes -= len(chunk)
                 return chunk
             self._check()
+            if self._reset:
+                raise ConnectionError("request stream reset")
             if self._ended:
                 return None
             self._changed.clear()
@@ -156,14 +185,54 @@ class StreamingRequest:
         self._check()
         if self._input_closed:
             raise ValueError("request body already closed")
-        if len(data) > MAX_SEND_BYTES:
-            raise ValueError("request chunk exceeds 64 KiB")
+        if len(data) > self.max_send_bytes:
+            raise ValueError(f"request chunk exceeds {self.max_send_bytes} bytes")
         if end_body:
             self._input_closed = True
             async with self._end_lock:
                 await self._send_body(data, end_body=True, check=check)
         else:
             await self._send_body(data, check=check)
+
+    async def send_whole(self, data: bytes, *, check=None) -> bool:
+        """Send ``data`` as one chunk (at most ``max_send_bytes``), never cut short by cancellation.
+
+        ``check``, optional, runs under the send lock right before encryption, as ``send_body``'s does: raising
+        there sends nothing.
+
+        True once any of it may have gone: a send that fails after it started is never repeated, and it fails the
+        session as every failed send does. False when none of it did (the stream or session was closed first, even
+        while this waited for the send lock). Cancelling the caller waits for the send to finish, then raises.
+        """
+        if len(data) > self.max_send_bytes:
+            raise ValueError(f"request chunk exceeds {self.max_send_bytes} bytes")
+        started = False
+
+        def encrypt():
+            nonlocal started
+            started = True
+            return self.session._transport.encrypt_body_chunk(self.stream_id, data, service=self.service)
+        # Its own task, outside the session's: the session's teardown cancels those, which would hide whether a
+        # send waiting for the lock ever started.
+        def admissible():
+            self._check_send()
+            if check is not None:
+                check()
+
+        sender = asyncio.ensure_future(self.session._send_encrypted(encrypt, check=admissible))
+        cancelled = False
+        while not sender.done():
+            try:
+                await asyncio.shield(sender)
+            except asyncio.CancelledError:
+                cancelled = cancelled or not sender.done()
+            except Exception:
+                pass
+        if not sender.cancelled():
+            sender.exception()   # retrieved: a failed send is reported by the result below
+        if cancelled:
+            raise asyncio.CancelledError
+        return started
 
     def _check_send(self) -> None:
         self._check()
@@ -177,7 +246,7 @@ class StreamingRequest:
                 check()
 
         await self.session._send_encrypted(lambda: self.session._transport.encrypt_body_chunk(
-            self.stream_id, data, end_body=end_body,
+            self.stream_id, data, service=self.service, end_body=end_body,
         ), check=admissible)
         if end_body:
             self._input_eof_sent = True
@@ -203,7 +272,7 @@ class StreamingRequest:
                 return
             if not (self._ended and self._input_eof_sent):
                 await self.session._send_encrypted(lambda: self.session._transport.encrypt_reset(
-                    self.stream_id, reason="client closed stream",
+                    self.stream_id, service=self.service, reason="client closed stream",
                 ))
             self._close_complete = True
             self.session._requests.pop(self.stream_id, None)

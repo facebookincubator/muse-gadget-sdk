@@ -258,6 +258,32 @@ def test_hangup_on_errors_and_cancellation_preserves_original_failure(failure):
     asyncio.run(scenario())
 
 
+def test_a_removal_during_the_reply_after_muse_s_stop_ends_its_playback():
+    # Muse stops the call and its last reply still plays: the device is removed meanwhile, so the rest doesn't play
+    # and the call ends at once.
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            owned = [True]
+            session._owner_guard = lambda: owned[0]
+            output = Output()
+            call = VoiceCall(session, device_id="gadget-synthetic")
+            task = asyncio.create_task(call.run(source(TONE), output))
+            media, start = await admit(vm)
+            await chunk(vm, media, line(cavd(TONE * 75)))   # three seconds of reply
+            await chunk(vm, media, line({"type": "conversation.item.added", "item": {
+                "type": "session_control", "name": "stop", "call_id": "synthetic-control", "arguments": "{}"}}))
+            await asyncio.sleep(0.3)
+            owned[0] = False
+            removed = time.monotonic()
+            with pytest.raises(Exception):
+                await asyncio.wait_for(task, 5)
+            return time.monotonic() - removed, len(output.pcm)
+
+    elapsed, played = asyncio.run(scenario())
+    assert elapsed < 1.0
+    assert played < len(TONE) * 75
+
+
 def test_hold_gates_input_and_speech_start_flushes_playback():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
