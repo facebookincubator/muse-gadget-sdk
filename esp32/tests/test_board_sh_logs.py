@@ -49,16 +49,20 @@ class BoardShLogs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.root = Path(self.tmp, "esp32")
+        self.root = Path(self.tmp, "checkout", "esp32")
         (self.root / "tools" / "muse").mkdir(parents=True)
-        shutil.copyfile(ROOT / "tools" / "muse" / "board.sh", self.root / "tools" / "muse" / "board.sh")
+        for name in ("tools/muse/board.sh", "tools/idf_env.sh", "tools/sdk_token.sh", "tools/sdkconfig.no_sdk_token"):
+            shutil.copyfile(ROOT / name, self.root / name)
         bin_dir = Path(self.tmp, "bin")
         bin_dir.mkdir()
         for name, text in (("idf.py", FAKE_IDF), ("python", FAKE_PYTHON), ("python3", FAKE_PYTHON3)):
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
-        self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": self.tmp}
-        self.build = self.root / "build-muse-waveshare-s3-175c"
+        # board.sh builds outside the checkout and adds the SDK token fragment, or none without one.
+        self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": self.tmp,
+                    "MUSE_BUILD_ROOT": str(Path(self.tmp, "builds")),
+                    "MUSE_SDK_TOKEN_FRAGMENT": str(Path(self.tmp, "no-sdk-token"))}
+        self.build = Path(self.tmp, "builds", "build-muse-waveshare-s3-175c")
 
     def board_sh(self, *args):
         return subprocess.run(["bash", str(self.root / "tools" / "muse" / "board.sh"), *args], cwd=self.tmp,
@@ -78,10 +82,11 @@ class BoardShLogs(unittest.TestCase):
         self.assertIn(f"build log: {log}", p.stdout)                      # and where the rest is
 
     def test_a_flash_logs_in_its_build_directory(self):
-        self.build.mkdir()
+        self.build.mkdir(parents=True)
         (self.build / "flash_args").write_text("--flash-mode dio\n0x0 bootloader/bootloader.bin\n"
                                                "0x10000 partition_table/partition-table.bin\n"
                                                "0x1d000 ota_data_initial.bin\n0x20000 muse-gadget.bin\n")
+        (self.build / "muse-gadget.bin").write_bytes(b"app, no token")   # what flash checks, then writes
         p = self.board_sh("flash", "s3")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertPrivateLog(self.build / "muse_flash.log", "Hash of data verified.")

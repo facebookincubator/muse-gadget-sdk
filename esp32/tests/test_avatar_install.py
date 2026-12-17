@@ -119,6 +119,11 @@ def skip_without_sanitizers():
 
 
 def setUpModule():
+    builds = tempfile.mkdtemp(prefix="avatar-builds-")   # avatar.build_root(): never your own builds
+    unittest.addModuleCleanup(shutil.rmtree, builds, ignore_errors=True)
+    root = mock.patch.dict(os.environ, {"MUSE_BUILD_ROOT": builds})
+    root.start()
+    unittest.addModuleCleanup(root.stop)
     if SANITIZERS_MISSING:
         patcher = mock.patch.object(avatar, "need_sanitizers", skip_without_sanitizers)
         patcher.start()
@@ -231,6 +236,9 @@ class Installing(unittest.TestCase):
         quiet = mock.patch.object(avatar, "say", lambda msg: None)
         quiet.start()
         self.addCleanup(quiet.stop)
+        builds = mock.patch.dict(os.environ, {"MUSE_BUILD_ROOT": os.path.join(self.tmp, "builds")})
+        builds.start()   # this test's candidates and kept builds (avatar.avatar_builds())
+        self.addCleanup(builds.stop)
         Path(self.active).write_text(GOOD_A)
         Path(self.active + ".prev").write_text(GOOD_PREV)
         shutil.copyfile(ROOT / "avatar" / "muse_pixel.c", avatar.DEFAULT_SRC)   # a copy builds with it
@@ -394,7 +402,7 @@ class FirmwareBuild(unittest.TestCase):
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(self.log)
             if self.result[0] and self.image:
-                b = os.path.join(root, avatar.build_dir(args[1], root))
+                b = os.path.join(avatar.builds_of(root), avatar.build_dir(args[1], root))   # beside the copy's checkout
                 os.makedirs(b, exist_ok=True)
                 Path(b, "project_description.json").write_text(json.dumps({"app_bin": "muse.bin"}))
                 Path(b, "muse.bin").write_text("image with " + (built or ""))
@@ -412,6 +420,10 @@ class FirmwareBuild(unittest.TestCase):
         self.assertEqual(args, ("build", "s3"))
         self.assertNotEqual(root, avatar.ROOT)
         self.assertEqual(made.root, avatar.kept_dir("s3"))
+        for tree in (root, made.root):   # they hold your SDK token: never in the tree
+            self.assertTrue(avatar.is_copy(tree))
+            self.assertNotEqual(os.path.commonpath([avatar.ROOT, tree]), avatar.ROOT)
+            self.assertNotEqual(os.path.commonpath([avatar.AVATAR_DIR, tree]), avatar.AVATAR_DIR)
         self.assertEqual(built.strip(), GOOD_B.strip())
         self.assertEqual(self.active_text().strip(), GOOD_B.strip())
 
@@ -493,6 +505,7 @@ class SameConfiguration(unittest.TestCase):
         self.root = Path(self.tmp, "esp32")
         (self.root / "tools/muse").mkdir(parents=True)
         shutil.copyfile(ROOT / "tools/muse/board.sh", self.root / "tools/muse/board.sh")
+        shutil.copyfile(ROOT / "tools/idf_env.sh", self.root / "tools/idf_env.sh")
         (self.root / "components/muse").mkdir(parents=True)
         for d in avatar.SDK_DIRS:
             Path(self.tmp, d).mkdir()
@@ -504,15 +517,20 @@ class SameConfiguration(unittest.TestCase):
             patcher = mock.patch.object(avatar, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.builds = Path(tempfile.mkdtemp())   # board.sh builds outside the checkout (avatar.build_root)
+        self.addCleanup(shutil.rmtree, self.builds)
+        env = mock.patch.dict(os.environ, {"MUSE_BUILD_ROOT": str(self.builds)})
+        env.start()
+        self.addCleanup(env.stop)
 
     def board_sh(self, *args, root=None):
-        cfg = Path(root, self.expect_dir, "sdkconfig")
+        cfg = Path(avatar.copy_builds(avatar.copy_base(root)), self.expect_dir, "sdkconfig")   # the copy's build root
         self.seen["sdkconfig"] = cfg.read_bytes() if cfg.exists() else None
         return True, "built"
 
-    def mine(self, build_dir):
-        cfg = self.root / build_dir / "sdkconfig"
-        cfg.parent.mkdir()
+    def mine(self, build_dir, where=None):
+        cfg = (where or self.builds) / build_dir / "sdkconfig"
+        cfg.parent.mkdir(parents=True)
         cfg.write_bytes(b'CONFIG_GADGET_SDK_TOKEN="test-token-not-real"\nCONFIG_SOME_OPTION=y\n')
         return cfg.read_bytes()
 
@@ -521,6 +539,15 @@ class SameConfiguration(unittest.TestCase):
         yours = self.mine(self.expect_dir)
         avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work"))
         self.assertEqual(self.seen["sdkconfig"], yours)   # byte for byte
+
+    def test_your_configuration_is_where_board_sh_builds_not_in_the_tree(self):
+        self.expect_dir = "build-muse-waveshare-s3-175c"
+        self.mine(self.expect_dir, where=self.root)   # an old in-tree build: not one board.sh uses now
+        avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work"))
+        self.assertIsNone(self.seen["sdkconfig"])
+        yours = self.mine(self.expect_dir)
+        avatar.build_candidate(str(self.src), "s3", os.path.join(self.tmp, "work2"))
+        self.assertEqual(self.seen["sdkconfig"], yours)
 
     def test_the_bench_build_has_its_own(self):
         self.expect_dir = "build-muse-waveshare-c6-18-bench"
@@ -614,11 +641,11 @@ class SameConfiguration(unittest.TestCase):
         overlays = "\n".join(l for l in lines if l.startswith('defaults="sdkconfig.defaults;')
                              or l.startswith('[ -n "${extra:-}" ] && [ -f "devices/sdkconfig.muse-$profile-$extra" ]'))
         self.assertEqual(overlays.count("\n"), 1)
-        script = ("set -u\nwhile read -r board; do (gadget=; extra=\n" + cases + base + overlays
+        script = ("set -u\nbuild_root=BUILD_ROOT\nwhile read -r board; do (gadget=; extra=\n" + cases + base + overlays
                   + '\necho "$B $defaults"); done\n')
         out = subprocess.run(["bash", "-c", script], input="\n".join(usage) + "\n", capture_output=True, text=True,
                              cwd=ROOT, env={"PATH": os.environ["PATH"]}, check=True).stdout.splitlines()
-        self.assertEqual([line.split()[0] for line in out], [avatar.build_dir(b) for b in usage])
+        self.assertEqual([line.split()[0] for line in out], ["BUILD_ROOT/" + avatar.build_dir(b) for b in usage])
         def here(files):   # board.sh loads an optional overlay only if it's there
             return [f for f in files if (ROOT / f).exists()]
         self.assertEqual([here(line.split()[1].split(";")) for line in out],
@@ -677,7 +704,7 @@ class SameConfiguration(unittest.TestCase):
 
     def test_your_build_configured_into_another_firmware_is_not_used(self):
         self.copy_overlays()
-        cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
+        cfg = self.builds / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
         cfg.parent.mkdir()
         board = "CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\n"
         for text in (board + "# CONFIG_MUSE_GADGET_BLE_AUDIO is not set\n",             # BLE gadget code off
@@ -689,7 +716,7 @@ class SameConfiguration(unittest.TestCase):
                 avatar.check_config("s3-gadget")
         cfg.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
         avatar.check_config("s3-gadget")
-        video = self.root / "build-muse-waveshare-s3-175c-ble" / "sdkconfig"   # s3-video's, video off
+        video = self.builds / "build-muse-waveshare-s3-175c-ble" / "sdkconfig"   # s3-video's, video off
         video.parent.mkdir()
         video.write_text(board + "CONFIG_MUSE_GADGET_BLE_AUDIO=y\nCONFIG_MUSE_GADGET_BLE_STANDALONE=y\n")
         with self.assertRaises(avatar.Stop):
@@ -701,7 +728,7 @@ class SameConfiguration(unittest.TestCase):
     def test_the_configuration_the_image_is_built_from_is_checked(self):
         # Your build's configuration can change while Muse draws: the candidate checks the copy it builds from.
         self.copy_overlays()
-        cfg = self.root / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
+        cfg = self.builds / "build-muse-waveshare-s3-175c-gadget" / "sdkconfig"
         cfg.parent.mkdir()
         cfg.write_text("CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n")
         copy = Path(tempfile.mkdtemp(dir=self.root))
@@ -715,7 +742,7 @@ class SameConfiguration(unittest.TestCase):
     def test_a_board_that_does_not_answer_gets_nothing_from_a_wrong_build(self):
         # Flashing firmware that chats onto a board that doesn't answer checks your build first.
         self.copy_overlays()
-        cfg = self.root / "build-muse-waveshare-s3-175c" / "sdkconfig"
+        cfg = self.builds / "build-muse-waveshare-s3-175c" / "sdkconfig"
         cfg.parent.mkdir()
         cfg.write_text("CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y\nCONFIG_MUSE_GADGET_BLE_AUDIO=y\n")   # s3-gadget's
         calls = []
@@ -959,8 +986,9 @@ class KeptBuild(unittest.TestCase):
         kept = avatar.kept_dir("s3")
         self.assertTrue(os.path.isdir(kept))
         said = "\n".join(self.out)
-        self.assertIn(avatar.flash_command("s3", None, kept), said)
-        self.assertIn(os.path.join(avatar.rel(kept), "tools", "muse", "board.sh") + " flash s3", said)
+        self.assertIn(avatar.flash_command("s3", None, avatar.copy_root(kept)), said)
+        self.assertIn(os.path.join(avatar.rel(avatar.copy_root(kept)), "tools", "muse", "board.sh") + " flash s3", said)
+        self.assertIn("MUSE_BUILD_ROOT=" + os.path.join(kept, "builds"), said)
         self.assertIn("rm -r " + avatar.rel(kept), said)
 
     def test_the_kept_build_has_your_avatar_and_its_image(self):
@@ -968,9 +996,9 @@ class KeptBuild(unittest.TestCase):
         kept = avatar.kept_dir("s3")
         record = dict(l.split(" ", 1) for l in Path(kept, "VERIFIED").read_text().splitlines())
         self.assertEqual(record["renderer_sha256"], sha(self.active))
-        self.assertEqual(record["renderer_sha256"], sha(os.path.join(kept, "components", "muse", "avatar",
-                                                                      "muse_pixel.c")))
-        self.assertEqual(record["image_sha256"], sha(avatar.image_path("s3", kept)))
+        self.assertEqual(record["renderer_sha256"], sha(os.path.join(avatar.copy_root(kept), "components", "muse",
+                                                                      "avatar", "muse_pixel.c")))
+        self.assertEqual(record["image_sha256"], sha(avatar.image_path("s3", avatar.copy_root(kept))))
         self.assertEqual(avatar.verify_kept("s3"), kept)
 
     def test_a_build_without_an_image_is_not_called_checked(self):
@@ -1009,7 +1037,7 @@ class KeptBuild(unittest.TestCase):
 
     def test_a_changed_image_is_not_flashed(self):
         self.run_tool("no_flash")
-        with open(avatar.image_path("s3", avatar.kept_dir("s3")), "a") as f:
+        with open(avatar.image_path("s3", avatar.copy_root(avatar.kept_dir("s3"))), "a") as f:
             f.write("x")
         with self.assertRaises(avatar.Stop):
             avatar.verify_kept("s3")
@@ -1024,8 +1052,41 @@ class KeptBuild(unittest.TestCase):
         self.run_tool()
         kept = avatar.kept_dir("s3")
         flashes = [(args, root) for args, root, _ in self.calls if args[0] == "flash"]
-        self.assertEqual(flashes, [(("flash", "s3", "PORT0"), kept)])
+        self.assertEqual(flashes, [(("flash", "s3", "PORT0"), avatar.copy_root(kept))])
         self.assertFalse(os.path.exists(kept))
+
+    def test_the_flash_command_names_the_fragment_you_built_with(self):
+        # Its path, never the token: the flash checks the image against that fragment.
+        with mock.patch.dict(os.environ, {"MUSE_SDK_TOKEN_FRAGMENT": "my/fragment"}):
+            self.run_tool("no_flash")
+        said = "\n".join(self.out)
+        self.assertIn("MUSE_SDK_TOKEN_FRAGMENT=" + os.path.abspath("my/fragment") + " ", said)
+
+    def test_the_flash_command_keeps_an_empty_fragment(self):
+        # Set but empty means no token: the printed flash checks the image against none, not your default fragment.
+        with mock.patch.dict(os.environ, {"MUSE_SDK_TOKEN_FRAGMENT": ""}):
+            self.run_tool("no_flash")
+        self.assertIn("MUSE_SDK_TOKEN_FRAGMENT='' ", "\n".join(self.out))
+
+    def test_a_build_kept_the_old_way_is_dropped_not_flashed(self):
+        # Before builds moved beside their copies, a kept build was the copy itself, with its build inside.
+        old = Path(avatar.kept_dir("c6"))
+        old.mkdir(parents=True)
+        Path(old, "VERIFIED").write_text("".join(f"{k} {v}\n" for k, v in
+                                                 {"board": "c6", **avatar.current(), "image_sha256": "x"}.items()))
+        with self.assertRaises(avatar.Stop):
+            avatar.verify_kept("c6")
+        self.run_tool("no_flash")   # keeping a new build clears it out
+        self.assertFalse(old.exists())
+        self.assertTrue(os.path.isdir(avatar.kept_dir("s3")))
+
+    def test_a_flash_refused_for_its_token_says_to_build_again(self):
+        self.flash_result = (False, f"error: x/muse-gadget.bin holds an SDK token that f doesn't give (...), "
+                                    f"{avatar.TOKEN_REFUSED}: build it again")
+        with self.assertRaises(avatar.Stop) as stop:
+            self.run_tool()
+        self.assertIn("Run this again with --board s3", str(stop.exception))
+        self.assertNotIn("Close anything else using the port", str(stop.exception))
 
     def test_a_ble_gadget_gets_its_own_profile_back(self):
         st = SameConfiguration.status("M5Stack StopWatch", True, "off")
@@ -1046,7 +1107,7 @@ class KeptBuild(unittest.TestCase):
             self.run_tool()
         kept = avatar.kept_dir("s3")
         self.assertTrue(os.path.isdir(kept))
-        self.assertIn(avatar.flash_command("s3", "PORT0", kept), str(stop.exception))
+        self.assertIn(avatar.flash_command("s3", "PORT0", avatar.copy_root(kept)), str(stop.exception))
         self.assertNotIn("run: tools/muse/board.sh", str(stop.exception))
 
 
@@ -1245,6 +1306,38 @@ class Restore(unittest.TestCase):
         with mock.patch.object(avatar.chat, "Board", mock.Mock(side_effect=AssertionError("opened a board"))), \
                 mock.patch.object(avatar.chat, "pick_port", mock.Mock(side_effect=AssertionError("looked"))):
             self.status()
+
+    def test_status_changes_nothing(self):
+        # Not even what a run would clear first: a build kept in the tree before (it's named instead), a dead
+        # run's scratch, a half-done slot swap; and no lock file of its own.
+        self.run_tool("no_flash")
+        legacy = Path(avatar.AVATAR_DIR, "firmware-s3")
+        legacy.mkdir()
+        Path(legacy, "VERIFIED").write_text("board s3\n")
+        Path(avatar.avatar_builds(), ".work-dead" + avatar.TMP_SUFFIX).mkdir()
+        Path(self.active + ".prev.next").write_text(GOOD_B)
+        lock = Path(avatar.AVATAR_DIR, avatar.LOCK)
+        lock.unlink(missing_ok=True)
+
+        def snapshot():
+            return {str(p): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for top in (avatar.AVATAR_DIR, avatar.avatar_builds()) for p in Path(top).rglob("*")}
+        before = snapshot()
+        del self.out[:]
+        with mock.patch.object(sys, "argv", ["avatar.py", "--status"]):
+            avatar.main()
+        self.assertEqual(snapshot(), before)
+        said = "\n".join(self.out)
+        self.assertIn(f"{avatar.rel(str(legacy))}: a build this tool kept in the tree before", said)
+        self.assertIn("retained checked build for s3", said)
+        self.assertIn("left the switch to the previous avatar unfinished", said)
+
+    def test_status_names_a_build_kept_the_old_way(self):
+        old = Path(avatar.kept_dir("c6"))
+        Path(old, "tools", "muse").mkdir(parents=True)   # the copy itself, its build inside
+        Path(old, "VERIFIED").write_text("board c6\n")
+        self.assertIn(f"build for c6 in {avatar.rel(str(old))} was kept the old way", self.status())
+        self.assertTrue(old.exists())
 
 
 class Interrupted(unittest.TestCase):

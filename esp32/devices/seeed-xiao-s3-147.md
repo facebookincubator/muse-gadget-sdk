@@ -83,9 +83,7 @@ touch interrupt.
 Use ESP-IDF v6.0.3. From `esp32/`:
 
 ```sh
-tools/muse/board.sh build xiao147
-idf.py -B build-muse-seeed-xiao-s3-147 menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-tools/muse/board.sh build xiao147
+tools/muse/board.sh build xiao147   # adds your SDK token from its protected fragment (../AGENTS.md)
 tools/muse/board.sh flash xiao147
 ```
 

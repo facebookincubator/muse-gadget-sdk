@@ -97,15 +97,9 @@ check_fits() {
 }
 
 activate_idf() {
-    if ! command -v idf.py >/dev/null 2>&1; then
-        for d in "$HOME/.espressif/esp-idf-v6.0.3" "${IDF_PATH:-}" "$HOME/esp/esp-idf-v6.0.3" "$HOME/esp/esp-idf-v6" "$HOME/esp/esp-idf" "$HOME/.platformio/packages/framework-espidf"; do
-            if [ -n "$d" ] && [ -f "$d/export.sh" ]; then
-                # shellcheck disable=SC1090
-                . "$d/export.sh" >/dev/null 2>&1
-                break
-            fi
-        done
-    fi
+    # shellcheck source=tools/idf_env.sh
+    . "$ROOT/tools/idf_env.sh"
+    idf_env_activate "${IDF_EXPORT:-}" || true
     command -v idf.py >/dev/null 2>&1 || { echo "Error: idf.py not found in PATH; activate ESP-IDF v6.0.3 first." >&2; exit 1; }
 }
 

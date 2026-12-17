@@ -114,24 +114,18 @@ in it, then its `install.sh` again. Delete each build directory's generated
 
 ### 2. Build
 
-From this directory, set your SDK token, then build:
+Keep your SDK token in its protected fragment,
+`~/.config/muse-gadgets/sdkconfig.sdk_token`, outside the repository (one line,
+`CONFIG_GADGET_SDK_TOKEN="mgst_..."`; `AGENTS.md`, Muse Gadgets SDK token).
+From this directory, build:
 
 ```sh
-idf.py menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-idf.py build
+tools/board.sh devkit build
 ```
 
-This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board:
-
-1. Build it once with its command or setup page from [Boards](#boards).
-   `tools/board.sh` builds in `build-<board>/`, and
-   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
-   build, prints a UI board's directory.
-2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
-   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
-   master for ESP-Mosaico).
-3. Build it again the same way.
+This builds for the ESP32-C5 DevKitC-1 with the fragment's token, in a private
+directory outside the tree that it prints, and ends with `SDK token: ...`, what
+the image holds. The firmware is `build-devkit/muse-gadget.bin` there.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -151,7 +145,7 @@ other than its current one.
 Plug in the board. For the DevKitC-1 build in `build/`, flash it with:
 
 ```sh
-idf.py -p /dev/cu.usbmodem1101 flash monitor
+tools/board.sh devkit flash-monitor /dev/cu.usbmodem1101
 ```
 
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the

@@ -98,10 +98,11 @@ tools/muse/board.sh build smartring-plus
 On Windows, from `esp32` in an ESP-IDF PowerShell environment:
 
 ```powershell
+$b = "$env:USERPROFILE\.cache\muse-gadgets\builds\build-muse-viewe-smartring-plus"   # outside the tree
 $ringArgs = @(
-    '-B', 'build-muse-viewe-smartring-plus',
+    '-B', $b,
     '-DIDF_TARGET=esp32s3',
-    '-DSDKCONFIG=build-muse-viewe-smartring-plus/sdkconfig',
+    "-DSDKCONFIG=$b\sdkconfig",
     '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus'
 )
 idf.py @ringArgs build
@@ -109,14 +110,14 @@ idf.py @ringArgs build
 
 ## SDK token
 
-A firmware that pairs needs an SDK token. It is not in git. Before flashing,
-run `idf.py @ringArgs menuconfig` (or the `tools/muse/board.sh` build, then
-menuconfig against `build-muse-viewe-smartring-plus/sdkconfig`) and set
-**ESP32 Device SDK > Muse Gadgets SDK token** (`CONFIG_GADGET_SDK_TOKEN`).
-The token stays in that sdkconfig and in the compiled binary. Do not copy it
-into `devices/sdkconfig.muse-viewe-smartring-plus`, and do not commit the
-build directory. A build without the token only checks that the port
-compiles.
+A firmware that pairs needs the owner's SDK token, which never goes into the
+tree (`../AGENTS.md`, Muse Gadgets SDK token). `tools/muse/board.sh build
+smartring-plus` adds it from the protected fragment. With `idf.py @ringArgs`,
+add the fragment last to `-DSDKCONFIG_DEFAULTS`; `$b` keeps the build outside
+the tree, where it stays private. Don't type it into
+menuconfig or copy it into `devices/sdkconfig.muse-viewe-smartring-plus`, and
+keep the build directory and its images to yourself. A build without the
+token only checks that the port compiles.
 
 ## Flash
 

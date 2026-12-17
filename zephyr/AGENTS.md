@@ -128,9 +128,11 @@ A Muse Gadget build that pairs with the Muse app needs the owner's Muse
 Gadgets SDK token (`mgst_...`, from gadgets.muse.ai > Account > SDK tokens).
 The firmware hands it to the app in Link setup's `pairing_confirmed`.
 
-- **If no token was provided to you in context, ask the person for it.**
-  Never invent one, never reuse one from another project, and never build an
-  image meant for a person's gadget without it unless they tell you to.
+- **If you don't have it, ask the person for the path to the protected file
+  that holds it** (one in `~/.config/muse-gadgets/`, below), never for the
+  token itself: one pasted into chat stays in the transcript. Never invent
+  one, never reuse one from another project, and never build an image meant
+  for a person's gadget without it unless they tell you to.
 - **Keep it only in protected local storage outside the repository**: the
   owner keeps it in `~/.config/muse-gadgets/` (directory 0700, files 0600:
   `sdk_token`, plus ready-made build fragments beside it). Builds read it from

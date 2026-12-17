@@ -121,8 +121,8 @@ endif()
 if("${CONFIG_GADGET_SDK_TOKEN}" STREQUAL "")
     if(CONFIG_GADGET_SDK_TOKEN_WARN AND NOT CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH)
         set(GADGET_SDK_TOKEN_WARNING
-            "No SDK token: set CONFIG_GADGET_SDK_TOKEN (idf.py menuconfig > ESP32 Device SDK)"
-            "to the token from gadgets.muse.ai. Gadgets without one will stop pairing.")
+            "No SDK token: add the protected fragment that sets CONFIG_GADGET_SDK_TOKEN"
+            "(AGENTS.md, Muse Gadgets SDK token). Gadgets without one will stop pairing.")
         list(GET GADGET_SDK_TOKEN_WARNING 0 GADGET_SDK_TOKEN_LINE1)
         list(GET GADGET_SDK_TOKEN_WARNING 1 GADGET_SDK_TOKEN_LINE2)
         string(JOIN " " GADGET_SDK_TOKEN_WARNING_TEXT ${GADGET_SDK_TOKEN_WARNING})

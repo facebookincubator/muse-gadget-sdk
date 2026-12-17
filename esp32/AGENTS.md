@@ -133,17 +133,92 @@ default). If yours shows green as red and amber as green, it takes green first
 like most WS2812s: turn the option off in `idf.py menuconfig`, or in
 `build-devkit/sdkconfig`, and rebuild.
 
+## Muse Gadgets SDK token (secret)
+
+A Muse Gadget build that pairs with the Muse app needs the owner's Muse
+Gadgets SDK token (`mgst_...`, from gadgets.muse.ai > Account > SDK tokens).
+The firmware hands it to the app in Link setup's `pairing_confirmed`.
+
+- **If you don't have it, ask the person for the path to the protected file
+  that holds it** (one in `~/.config/muse-gadgets/`, below), never for the
+  token itself: one pasted into chat stays in the transcript. Never invent
+  one, never reuse one from another project, and never build an image meant
+  for a person's gadget without it unless they tell you to.
+- **Keep it only in protected local storage outside the repository**: the
+  owner keeps it in `~/.config/muse-gadgets/` (directory 0700, files 0600:
+  `sdk_token`, plus ready-made build fragments beside it). Builds read it from
+  there (or from a path the person gives you) at build time, into a build
+  directory outside the source tree.
+- **Never store or check it in anywhere unprotected**: not in a tracked file,
+  a committed or generated config/header inside the repo (gitignored is not
+  protected), a test fixture, a commit message, a diff, a log, a paste, an
+  artifact, chat, or a world-readable path such as `/tmp` or a shared folder.
+- **Never print any of it.** Its length and the start of its SHA-256
+  (`48 chars, sha256 1a2b3c4d`, all the firmware and the tools show) tell
+  tokens apart.
+- **An image with the token compiled in is a secret too**: don't upload it to
+  artifact stores, GitHub releases, pastes or shared storage. Release images
+  that are published either carry no token (the token is written on the
+  device, e.g. over a console or the web flasher) or are built without one.
+- If a token is ever committed, uploaded or printed, stop and tell the owner
+  at once so it can be revoked; don't try to hide it with a new commit.
+
+For ESP32 builds:
+
+- The fragment `~/.config/muse-gadgets/sdkconfig.sdk_token` holds one line,
+  `CONFIG_GADGET_SDK_TOKEN="mgst_..."`, and nothing else (ESP-IDF prints a
+  line it can't read, and both values of an option set twice). Add it last
+  to `SDKCONFIG_DEFAULTS`, pass `--no-hints` (else idf.py keeps an unmasked
+  copy of its output in the build's `log/`) and build into a directory
+  outside the source tree (a directory that was configured with another
+  token keeps that one: take it out first, printing nothing, with
+  `. tools/sdk_token.sh; sdk_token_sync $B <fragment>`, or use a new
+  directory):
+
+  ```sh
+  B=$HOME/.cache/muse-gadgets/builds/build-muse-aipi
+  idf.py --no-hints -B $B -DIDF_TARGET=esp32s3 -DSDKCONFIG=$B/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-aipi;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
+  ```
+
+- `tools/muse/board.sh` and `tools/board.sh` do that by themselves: they add
+  the fragment's token when it's there (`MUSE_SDK_TOKEN_FRAGMENT` names
+  another fragment; set but empty, no token), alone in a copy in the build
+  directory, so ESP-IDF never reads (or prints) the fragment's other lines,
+  and without one `tools/sdkconfig.no_sdk_token` (no token) last instead, so
+  no other defaults file gives a build one. They refuse a fragment holding a token they can't
+  use, and keep idf.py from logging its output unmasked (`--no-hints`). They build in
+  `~/.cache/muse-gadgets/builds/<checkout>-<cksum>/` (one checkout's own;
+  `MUSE_BUILD_ROOT` names another, and one inside the checkout is refused;
+  relative paths in both variables are from where you run the command), mode
+  0700, and mask any token in the build output, the logs and
+  `tools/board.sh`'s monitor (not in the file the monitor writes if you turn
+  its logging on with Ctrl-T Ctrl-L: leave that off). A build directory keeps
+  the token it was configured with, so they take it out when the fragment
+  changes or goes (`tools/sdk_token.sh`). A build ends with `SDK token: ...`,
+  what its app image holds, and fails, flashing nothing, if that image holds
+  a token the fragment doesn't give (any, without one). The monitor's own
+  build-and-flash keys skip that check: flash with the `flash` action.
+- Never type it into `menuconfig` or a build directory's `sdkconfig`: inside
+  the tree the file sits in the tree, ESP-IDF echoes a value it finds there
+  into the build output, and the helpers take any token but the fragment's
+  out again. The build directory's `sdkconfig`,
+  `config/sdkconfig.h` and images hold the token: keep the directory private
+  and the images to yourself.
+- An image built without one takes it on the board's console,
+  `>sdk_token=mgst_...` (stored in NVS), as the web flasher does. The
+  firmware logs none of it, only its length and a SHA-256 prefix (Build,
+  below).
+
 ## Build
 
-Every application build needs the user's SDK token (`mgst_…`, from gadgets.muse.ai >
-Account > SDK tokens). Ask for it, then set `CONFIG_GADGET_SDK_TOKEN="mgst_…"`
-in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
-building. Without it the build warns, and the gadget will stop pairing once
-Muse requires tokens. Never commit the token or print it in full. The firmware
-logs no token characters, only whether it has one, its length and a SHA-256
-prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
-record and every line of a gadget's console or log through `tools/redact.py`,
-which masks secrets the same way. Scanners and scrubbers find tokens by their
+Every application build needs the owner's SDK token, from protected storage
+outside the tree (Muse Gadgets SDK token, above). Without it the build warns,
+and the gadget can't finish pairing with the Muse app. The firmware logs no
+token characters, only whether it has one, its length and a SHA-256 prefix
+(`token_fp_text()`, `main/token_fp.h`), and the bench tools print every record
+and every line of a gadget's console or log through `tools/redact.py`, which
+masks secrets the same way. Scanners and scrubbers find tokens by their
 prefixes, so no code or file name starts with `mga_`, `mgr_` or `mgst_`: spell
 it out (`mg_access_`, `manager_`, `sdk_token_`; `../CONTRIBUTING.md`, Names).
 
@@ -177,11 +252,19 @@ tools/board.sh ideaspark flash-monitor /dev/cu.usbserial-110
 ```
 
 Without a port it uses the only matching serial port, and fails if it finds
-none or more than one. If `idf.py` is not on `PATH`, it sources `export.sh`
-from `$IDF_PATH`, `~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf`.
+none or more than one. If `idf.py` is not on `PATH`, it takes ESP-IDF's
+environment from the first of `$IDF_PATH`, `~/.espressif/esp-idf-v6.0.3`,
+`~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf` (`IDF_EXPORT`
+names its `export.sh`) through `tools/idf_env.sh`: only the `export` lines of
+ESP-IDF's activation script, never `. export.sh` itself (its bash completion
+runs idf.py), and `LC_ALL=en_US.UTF-8` (without a usable UTF-8 locale idf.py
+starts itself again, endlessly on some hosts). Both helpers stop when idf.py
+already runs several times for the tree, or when started inside another build.
+Build or test scripts of your own that run idf.py should do the same:
+`. tools/idf_env.sh; idf_env_activate "${IDF_EXPORT:-}"`.
 The Sticky's Muse and Link status profiles build in `build-reterminal-sticky/`
-and `build-reterminal-sticky-link/`. Set the SDK token in the chosen build
-directory through `idf.py -B <dir> menuconfig`.
+and `build-reterminal-sticky-link/`. The SDK token comes from its protected
+fragment (Muse Gadgets SDK token, above), never through `menuconfig`.
 
 ### Home Assistant Voice Preview Edition
 
@@ -211,15 +294,17 @@ firmware files, controls and validation limits.
 ### Boards with the full UI, by hand
 
 `tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
-builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
-(an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
+builds one board in `build-muse-<profile>/` under
+`~/.cache/muse-gadgets/builds/<checkout>-<cksum>/` (outside the tree, 0700; it prints
+the path, and `board.sh dir BOARD` prints it without building), logs to `muse_build.log` there with any token masked (an esptool flash
+to `muse_flash.log`), adds the SDK token fragment, and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
 board's port with `tools/muse/ports.py`, by the USB device behind it rather
 than the port name, which changes when boards are re-cabled. With several
 boards of one kind attached, pass the device's USB serial number (on the chip's
 own USB serial port, its MAC) or the port; `tools/muse/ports.py --list` shows
-them. It finds ESP-IDF the way `tools/board.sh` does, trying
-`~/.espressif/esp-idf-v6.0.3` first. For an install anywhere else, set
+them. It finds ESP-IDF the way `tools/board.sh` does (`tools/idf_env.sh`,
+above). For an install anywhere else, set
 `IDF_EXPORT` to its `export.sh`, e.g. in your shell profile:
 `export IDF_EXPORT=/path/to/esp-idf/export.sh`. `tools/muse/avatar.py` builds
 through `board.sh`, so it needs the same.
@@ -250,12 +335,13 @@ rate, frame time split into render, panel wait and flush, pixels per frame,
 the avatar's frame tick, free internal RAM and each task's CPU share, plus a
 line per touch (interrupt, read, first flush, frame done) and per talk press
 (mode change, UI tick, first flush, frame done). On a musegadgets BLE build
-`tools/mg_ble_client.py log` shows them over the Nordic UART mirror. `>face=` works in any build. Or run `idf.py` directly:
+`tools/mg_ble_client.py log` shows them over the Nordic UART mirror. `>face=` works in any build. Or run `idf.py` directly (with the
+fragment as in Muse Gadgets SDK token, above):
 
 ```sh
-idf.py -B build-muse-aipi -DIDF_TARGET=esp32s3 \
-  -DSDKCONFIG=build-muse-aipi/sdkconfig \
-  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-aipi" build
+B=$HOME/.cache/muse-gadgets/builds/build-muse-aipi
+idf.py --no-hints -B $B -DIDF_TARGET=esp32s3 -DSDKCONFIG=$B/sdkconfig \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-aipi;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 To flash, add `-p PORT flash` with the same `-B`, target and defaults
@@ -435,8 +521,8 @@ unbootable again. To watch the progress, run the wrapper from the build
 directory:
 
 ```sh
-cd build-muse-sensecap-watcher
-python ../tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
+cd ~/.cache/muse-gadgets/builds/<checkout>-<cksum>/build-muse-sensecap-watcher
+python <repo>/esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT -b 115200 \
   --before default-reset --after hard-reset write-flash "@flash_args"
 ```
 
@@ -526,8 +612,9 @@ The exit status says what kind of failure it was:
   failed, or the sanitizers can't run here. A file that fails a check or the
   build isn't saved: their avatar is as it was. If only the flash failed, the
   new avatar is saved (the one before is `muse_pixel.c.prev`) and its checked
-  build stays in `components/muse/avatar/firmware-BOARD/`; the error says how
-  to flash it.
+  build stays in
+  `~/.cache/muse-gadgets/builds/<checkout>-<cksum>/avatar/firmware-BOARD/`,
+  outside the tree; the error says how to flash it.
 
 Don't commit anything in `components/muse/avatar/`. To see what the board
 says, run `python3 tools/muse/chat.py --status`. To ask their Muse something,

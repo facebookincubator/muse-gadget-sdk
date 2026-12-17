@@ -57,6 +57,48 @@ pairing and control protocols, so the same app pairs either.
 | `noise/` | Noise XX handshake, framing and service envelopes |
 | `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
+## Muse Gadgets SDK token (secret)
+
+A Muse Gadget build that pairs with the Muse app needs the owner's Muse
+Gadgets SDK token (`mgst_...`, from gadgets.muse.ai > Account > SDK tokens).
+The firmware hands it to the app in Link setup's `pairing_confirmed`.
+
+- **If you don't have it, ask the person for the path to the protected file
+  that holds it** (one in `~/.config/muse-gadgets/`, below), never for the
+  token itself: one pasted into chat stays in the transcript. Never invent
+  one, never reuse one from another project, and never build an image meant
+  for a person's gadget without it unless they tell you to.
+- **Keep it only in protected local storage outside the repository**: the
+  owner keeps it in `~/.config/muse-gadgets/` (directory 0700, files 0600:
+  `sdk_token`, plus ready-made build fragments beside it). Builds read it from
+  there (or from a path the person gives you) at build time, into a build
+  directory outside the source tree.
+- **Never store or check it in anywhere unprotected**: not in a tracked file,
+  a committed or generated config/header inside the repo (gitignored is not
+  protected), a test fixture, a commit message, a diff, a log, a paste, an
+  artifact, chat, or a world-readable path such as `/tmp` or a shared folder.
+- **Never print any of it.** Its length and the start of its SHA-256
+  (`48 chars, sha256 1a2b3c4d`, all the firmware and the tools show) tell
+  tokens apart.
+- **An image with the token compiled in is a secret too**: don't upload it to
+  artifact stores, GitHub releases, pastes or shared storage. Release images
+  that are published either carry no token (the token is written on the
+  device, e.g. over a console or the web flasher) or are built without one.
+- If a token is ever committed, uploaded or printed, stop and tell the owner
+  at once so it can be revoked; don't try to hide it with a new commit.
+
+For the Linux client: `install.sh` asks for it with a hidden prompt and stores
+it root-only in `/var/lib/musegadget/sdk_token` (0600). `--sdk-token TOKEN`
+works too, but leaves it in shell history and in an agent's transcript, so
+don't use it from an agent: install the owner's protected copy without putting
+it on a command line, e.g. `sudo install -m 0600 -o root
+~/.config/muse-gadgets/sdk_token /var/lib/musegadget/sdk_token` on the device
+(from wherever the owner keeps it there), and `install.sh` keeps it.
+`MUSEGADGET_SDK_TOKEN` in the service's environment overrides it.
+`musegadget info` and the logs show only its length and a SHA-256 prefix
+(the 12-character hint `pairing.json` keeps is never shown); tests use made-up
+tokens.
+
 ## Prerequisites
 
 - Python 3.9 or later. The package supports Debian 11 / Raspberry Pi OS
@@ -136,7 +178,8 @@ in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
 as given; a local source goes as a link under that work directory, so uv
 never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
-Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
+Installer flags: `--sdk-token TOKEN` (never from an agent: Muse Gadgets SDK
+token, above), `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
 keep it that way. It writes files from a pipe with `write_root_file` (a new
 root-only file beside the target, then a rename), never `install /dev/stdin`,

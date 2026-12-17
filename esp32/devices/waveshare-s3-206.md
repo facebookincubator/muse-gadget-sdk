@@ -45,14 +45,15 @@ Registry, which pulls in `waveshare/esp_lcd_sh8601` and
 ## Build and flash
 
 ```sh
-tools/muse/board.sh build s3-206        # -> build-muse-waveshare-s3-206/muse-gadget.bin
+tools/muse/board.sh build s3-206        # -> build-muse-waveshare-s3-206/ in the build directory it prints
 tools/muse/board.sh flash s3-206        # finds the port by its USB serial number (the chip's MAC)
 ```
 
-Set `CONFIG_GADGET_SDK_TOKEN` in `build-muse-waveshare-s3-206/sdkconfig`
-before building (see `../AGENTS.md`). The build uses `devices/sdkconfig.muse` and
-`devices/sdkconfig.muse-waveshare-s3-206` with `partitions_muse.csv`. The
-console and flashing both go through the chip's own USB port.
+The build takes the SDK token from its protected fragment (`../AGENTS.md`,
+Muse Gadgets SDK token), never from the build's `sdkconfig`. It uses
+`devices/sdkconfig.muse` and `devices/sdkconfig.muse-waveshare-s3-206` with
+`partitions_muse.csv`. The console and flashing both go through the chip's own
+USB port.
 
 The board ships with Waveshare's factory firmware. Back up the flash before
 the first Muse flash:

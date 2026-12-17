@@ -15,8 +15,11 @@
 # Flash one bench build and stream its log detached.
 # Usage: run_variant.sh BUILD_DIR PORT LOG [SECS]
 set -u
-cd "$(dirname "$0")/../../.."
-. "${IDF_EXPORT:-$HOME/.espressif/esp-idf-v6.0.3/export.sh}" >/dev/null 2>&1
+cd "$(dirname "$0")/../../.." || exit 1
+# ESP-IDF: its `export` lines only, never `. export.sh` (tools/idf_env.sh: its bash completion runs idf.py)
+. tools/idf_env.sh
+idf_env_activate "${IDF_EXPORT:-}" || { echo "idf.py not found; activate ESP-IDF v6.0.3 first"; exit 1; }
+idf_env_guard "$(pwd)"
 idf.py -B "$1" -p "$2" flash > "$3.flash" 2>&1 || { echo "flash failed: see $3.flash"; exit 1; }
 nohup python -u tools/coexist/bench/serial_log.py "$2" "${4:-900}" > "$3" 2>&1 &
 echo "flashed $1; logging to $3"

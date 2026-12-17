@@ -930,15 +930,18 @@ class BoardShHandoffTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.root = self.tmp / "esp32"
+        self.root = self.tmp / "sdk" / "esp32"   # a checkout of its own: the builds go outside it
         for rel in ("tools/muse/board.sh", "tools/muse/ports.py", "tools/wg1200_dualboot.sh",
-                    "tools/wg1200_unit.py", "partitions_wg1200_dualboot.csv"):
+                    "tools/wg1200_unit.py", "partitions_wg1200_dualboot.csv", "tools/sdk_token.sh",
+                    "tools/sdkconfig.no_sdk_token", "tools/idf_env.sh"):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.root / rel)
+        # board.sh's builds, outside the checkout (MUSE_BUILD_ROOT; they hold the SDK token)
+        self.builds = self.tmp / "builds"
         for build in ("build-muse-wxm-wg1200", "build-muse-wxm-wg1200-bench"):
-            (self.root / build / "partition_table").mkdir(parents=True)
-            (self.root / build / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
-            (self.root / build / "muse-gadget.bin").write_bytes(muse_image(build.encode()))
+            (self.builds / build / "partition_table").mkdir(parents=True)
+            (self.builds / build / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
+            (self.builds / build / "muse-gadget.bin").write_bytes(muse_image(build.encode()))
         stubs = self.tmp / "stubs"
         stubs.mkdir()
         pythonpath = install_fake_esptool(stubs)
@@ -959,7 +962,8 @@ class BoardShHandoffTest(unittest.TestCase):
         self.env.update(PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", HOME=str(self.tmp),
                         STUB_LOG=str(self.log), STUB_TABLE=str(self.table), MUSE_BENCH="1",
                         STUB_REGIONS=json.dumps({"0x820000": str(ota_1)}), PYTHONPATH=str(pythonpath),
-                        STUB_WRITTEN=str(written))
+                        STUB_WRITTEN=str(written), MUSE_BUILD_ROOT=str(self.builds),
+                        MUSE_SDK_TOKEN_FRAGMENT=str(self.tmp / "no-sdk-token"))
 
     def flashed_image(self, *command: str) -> bytes:
         result = subprocess.run(["/bin/bash", *command], env=self.env, capture_output=True, text=True)

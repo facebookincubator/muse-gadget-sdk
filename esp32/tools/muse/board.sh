@@ -15,11 +15,20 @@
 
 # Build or flash Home Link for one board, or print its build directory (dir):
 #   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
-# Logs: muse_build.log and muse_flash.log in the build directory. flash finds
-# the board's port by its USB device (tools/muse/ports.py); with several of a
-# kind attached, pass the one's USB serial number (the MAC on native USB) or its
-# port. Flashing from a sandboxed agent needs the sandbox disabled (serial port
-# access).
+# The SDK token comes from the protected fragment
+# ~/.config/muse-gadgets/sdkconfig.sdk_token (MUSE_SDK_TOKEN_FRAGMENT), never
+# from a file in the tree, and builds go outside the tree, private (0700), in
+# ~/.cache/muse-gadgets/builds/<checkout>-<cksum>/ (MUSE_BUILD_ROOT): their
+# generated config and images hold the token (../AGENTS.md, Muse Gadgets SDK
+# token). A build takes the fragment's token even when its build directory was
+# configured with another, or none when the fragment is gone, whatever another
+# defaults file sets, and build and flash say which the app image holds
+# (tools/sdk_token.sh); both stop on an image holding a token it wasn't given.
+# Logs: muse_build.log (any token in the build output masked) and
+# muse_flash.log in the build directory. flash finds the board's port by its
+# USB device (tools/muse/ports.py); with several of a kind attached, pass the
+# one's USB serial number (the MAC on native USB) or its port. Flashing from a
+# sandboxed agent needs the sandbox disabled (serial port access).
 # MUSE_BENCH=1 adds devices/sdkconfig.muse-bench (screenshots) and builds and
 # flashes in build-muse-<profile>-bench/, so neither build's sdkconfig hides
 # the other's.
@@ -120,6 +129,12 @@ case $board in
     *) echo "unknown board $board"; exit 2 ;;
 esac
 baud=${baud:-460800}
+# The SDK token and the build directory (tools/sdk_token.sh); relative paths
+# in MUSE_SDK_TOKEN_FRAGMENT or MUSE_BUILD_ROOT are from where this runs.
+. "$root/tools/sdk_token.sh"
+token_fragment=$(sdk_token_fragment "$root")
+sdk_token_fragment_ok "$token_fragment" || exit 1
+build_root=$(muse_build_root "$root") || exit 1
 if [ "$target" = esp32s31 ]; then
     # The S31 isn't in v6.0.3: Espressif's ESP-Mosaico pins master at 7b9cc1ac.
     IDF_EXPORT=${IDF_EXPORT_S31:-$HOME/.espressif/esp-idf-s31/export.sh}
@@ -135,21 +150,20 @@ if [ "$target" = esp32s31 ]; then
     [ -d "$MOSAICO_UTILS/esp-mosaico-vibe-mode" ] && vibe2=0.2
     echo "ESP-Mosaico: building for Vibe Mode ${vibe2:-0.1} (utils at $MOSAICO_UTILS)" >&2
 fi
-if [ "$cmd" = dir ]; then
-    :   # needs no ESP-IDF
-elif [ -n "${IDF_EXPORT:-}" ]; then
-    . "$IDF_EXPORT" >/dev/null 2>&1
-elif ! command -v idf.py >/dev/null 2>&1; then
-    for d in "$HOME/.espressif/esp-idf-v6.0.3" "${IDF_PATH:-}" "$HOME/esp/esp-idf-v6.0.3" "$HOME/esp/esp-idf-v6" "$HOME/esp/esp-idf"; do
-        [ -n "$d" ] && [ -f "$d/export.sh" ] && { . "$d/export.sh" >/dev/null 2>&1; break; }
-    done
+if [ "$cmd" != dir ]; then   # dir needs no ESP-IDF
+    # ESP-IDF: its `export` lines only, never `. export.sh` (tools/idf_env.sh: its bash completion runs idf.py)
+    . "$root/tools/idf_env.sh"
+    idf_env_activate "${IDF_EXPORT:-}" ||
+        { echo "idf.py not found; install ESP-IDF v6.0.3 (or set IDF_EXPORT to its export.sh)" >&2; exit 1; }
 fi
-[ "$cmd" = dir ] || command -v idf.py >/dev/null 2>&1 || { echo "idf.py not found; activate ESP-IDF v6.0.3 first" >&2; exit 1; }
 cd "$root"
+[ "$cmd" = dir ] || idf_env_guard "$root"
+# ESP-IDF echoes some config values into its output: keep tokens out of logs.
+mask_tokens() { sed -E 's/mgst_[A-Za-z0-9_-]{6,}/mgst_<masked>/g'; }
 if [ -n "${extra:-}" ]; then
-    B=build-muse-$profile-ble
+    B=$build_root/build-muse-$profile-ble
 else
-    B=build-muse-$profile${gadget:+-gadget}
+    B=$build_root/build-muse-$profile${gadget:+-gadget}
 fi
 defaults="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-$profile${gadget:+;devices/sdkconfig.muse-$profile-gadget}${extra:+;devices/sdkconfig.muse-$extra}"
 # A board's own settings for one extra profile, when it has them
@@ -195,12 +209,13 @@ if [ -n "${MUSE_POWER_TEST:-}" ]; then
 fi
 # In the build directory, which only you can write: a fixed name in a shared /tmp
 # could be a link someone planted, and the redirect would overwrite its target.
-log=$root/$B/muse_build.log
-flog=$root/$B/muse_flash.log
+log=$B/muse_build.log
+flog=$B/muse_flash.log
+muse_outside_checkout "$root" "$B" || exit 1   # a link in the build root, maybe
 # dir: the build directory for these options, which tools/wg1200_dualboot.sh
 # signs and flashes from too.
-[ "$cmd" = dir ] && { echo "$root/$B"; exit 0; }
-[ -d "$root/$B" ] && chmod -R go= "$root/$B"   # one made before umask 077 (or by hand): private too
+[ "$cmd" = dir ] && { echo "$B"; exit 0; }
+[ -d "$B" ] && chmod -R go= "$B"   # one made before umask 077 (or by hand): private too
 # ESP-Mosaico: its Vibe Mode firmware installs an ESP-Iris System Update
 # bundle (the app and its partition table; never the bootloader or the
 # retained first 2 MB). Built with Espressif's tools, in a venv of their own.
@@ -209,14 +224,14 @@ flog=$root/$B/muse_flash.log
 # here) and only warns, so check the slot that matters and fail if it's full.
 # The partition table the build used: partitions_mosaico.csv, or the one the
 # vibe2 overlay names.
-mosaico_parts() { sed -n 's/^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="\(.*\)"$/\1/p' $B/sdkconfig; }
+mosaico_parts() { sed -n 's/^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="\(.*\)"$/\1/p' "$B/sdkconfig"; }
 mosaico_fits() {
     local app size free parts
     parts=$(mosaico_parts)
-    app=$(wc -c < $B/muse-gadget.bin) || return 1
+    app=$(wc -c < "$B/muse-gadget.bin") || return 1
     # The app slot by type and subtype (Vibe Mode 0.2's table names it main_app).
     size=$(awk -F, '/^ *#/ { next } { for (i = 2; i <= 5; i++) gsub(/[ \t]/, "", $i) }
-        $2 == "app" && $3 == "ota_0" { print $5 }' $parts)
+        $2 == "app" && $3 == "ota_0" { print $5 }' "$parts")
     [ -n "$size" ] || { echo "no app,ota_0 partition in $parts"; return 1; }
     [ "$(printf '%s\n' "$size" | wc -l)" -eq 1 ] || { echo "more than one app,ota_0 partition in $parts"; return 1; }
     size=$((size)); free=$((size - app))
@@ -233,11 +248,13 @@ mosaico_bundle() {
     fi
     local parts; parts=$(mosaico_parts)
     rm -rf "$B/system-update"
-    "$venv/bin/python" "$MOSAICO_UTILS/mosaico-tools/tools/prepare_system_update.py" \
-        --partition-csv "$parts" --partition-table $B/partition_table/partition-table.bin \
-        --application $B/muse-gadget.bin --stage-dir $B/system-update --release "$(tr -d '[:space:]' < version.txt)" >> "$log" 2>&1 &&
-    "$venv/bin/python" "$tools/esp_iris.py" bundle build $B/system-update/manifest.json \
-        --component-root $B/system-update --output $B/muse-gadget-system-update.irisfw >> "$log" 2>&1 || { tail -5 "$log"; return 1; }
+    # Into the build log masked, as the build's output is.
+    { "$venv/bin/python" "$MOSAICO_UTILS/mosaico-tools/tools/prepare_system_update.py" \
+        --partition-csv "$parts" --partition-table "$B/partition_table/partition-table.bin" \
+        --application "$B/muse-gadget.bin" --stage-dir "$B/system-update" --release "$(tr -d '[:space:]' < version.txt)" &&
+      "$venv/bin/python" "$tools/esp_iris.py" bundle build "$B/system-update/manifest.json" \
+        --component-root "$B/system-update" --output "$B/muse-gadget-system-update.irisfw"; } 2>&1 | mask_tokens >> "$log"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || { tail -5 "$log"; return 1; }
     echo "System Update bundle: $B/muse-gadget-system-update.irisfw"
 }
 if [ "$cmd" = build ]; then
@@ -248,22 +265,36 @@ if [ "$cmd" = build ]; then
     # can recreate files mid-delete, so retry.
     clean() { for _ in 1 2 3; do rm -rf managed_components dependencies.lock 2>/dev/null && return; sleep 1; done; }
     clean
-    mkdir -p $B
-    idf.py ${preview:-} -B $B -DIDF_TARGET=$target ${iris:-} -DSDKCONFIG=$B/sdkconfig \
+    mkdir -p "$B"
+    # A failed rebuild leaves no older bundle or wrapped image (an older token, maybe) to flash.
+    rm -f "$B/muse-gadget-system-update.irisfw" "$B/muse-gadget.mcuboot.bin"
+    token_defaults=$(sdk_token_defaults "$token_fragment" "$B") || { echo "couldn't set up the SDK token for $B" >&2; exit 1; }
+    defaults="$defaults$token_defaults"
+    sdk_token_sync "$B" "$token_fragment" || { echo "couldn't take the old SDK token out of $B/sdkconfig" >&2; exit 1; }
+    echo "build directory: $B"; echo "log: $log"
+    # --no-hints: without it idf.py keeps its own copy of the output, unmasked, in $B/log/.
+    idf.py --no-hints ${preview:-} -B "$B" -DIDF_TARGET=$target ${iris:-} -DSDKCONFIG="$B/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="$defaults" \
-        build > "$log" 2>&1; rc=$?
+        build 2>&1 | mask_tokens > "$log"; rc=${PIPESTATUS[0]}
+    # Checked before the image goes into a bundle or an MCUboot envelope.
+    checked=
+    [ "$rc" -eq 0 ] && { checked=$(sdk_token_check "$B" "$token_fragment" 2>&1) || rc=1; }
     [ $rc -eq 0 ] && [ -n "${iris:-}" ] && { mosaico_fits && mosaico_bundle || rc=1; }
     # BLE builds that take updates over BLE (MCUmgr SMP): the same image in an
     # MCUboot envelope, for the Muse app or tools/mg_ble_client.py dfu.
-    if [ $rc -eq 0 ] && grep -q '^CONFIG_MUSE_GADGET_BLE_SMP=y' $B/sdkconfig; then
-        python3 tools/muse/mcuboot_wrap.py $B/muse-gadget.bin || rc=1
+    if [ $rc -eq 0 ] && grep -q '^CONFIG_MUSE_GADGET_BLE_SMP=y' "$B/sdkconfig"; then
+        python3 tools/muse/mcuboot_wrap.py "$B/muse-gadget.bin" || rc=1
     fi
     clean
     grep -E "error:|undefined reference" "$log" | head -20
     tail -3 "$log"
+    if [ "$rc" -eq 0 ] || [ -n "$checked" ]; then sdk_token_status "$B" "$token_fragment"; fi
+    [ -n "$checked" ] && echo "$checked" >&2
     [ $rc -eq 0 ] || echo "build log: $log"
     exit $rc
 fi
+sdk_token_status "$B" "$token_fragment"   # the image this flashes
+sdk_token_check "$B" "$token_fragment" || exit 1
 if [ -n "${iris:-}" ]; then
     # Through the board's Vibe Mode firmware, with Espressif's product command:
     # it switches the running app to Vibe Mode over ESP-Iris (or uses Vibe Mode
@@ -271,14 +302,17 @@ if [ -n "${iris:-}" ]; then
     # the app comes up healthy. Never esptool: the first 2 MB hold Vibe Mode.
     # mosaico.py runs a Gateway per application project in its workspace:
     # this directory is that project (projects/muse_gadget, a link here).
+    # Only the bundle built with this app: its SDK token is the one said above.
+    [ -f "$B/muse-gadget.bin" ] && [ ! "$B/muse-gadget.bin" -nt "$B/muse-gadget-system-update.irisfw" ] ||
+        { echo "no System Update bundle of the app in $B, or an older one: build it again with tools/muse/board.sh build $board" >&2; exit 1; }
     ws=${MOSAICO_WORKSPACE:-$(cd "$MOSAICO_UTILS/../.." && pwd)}
     [ -e "$ws/projects/muse_gadget" ] || { mkdir -p "$ws/projects" && ln -s "$root" "$ws/projects/muse_gadget"; }
-    cd "$ws" && exec python3 mosaico.py iris system-update --bundle "$root/$B/muse-gadget-system-update.irisfw" ${3:+--device-id $3}
+    cd "$ws" && exec python3 mosaico.py iris system-update --bundle "$B/muse-gadget-system-update.irisfw" ${3:+--device-id $3}
 fi
 if [ -n "${wg1200_dualboot:-}" ]; then
     # Never write @flash_args on WG1200: 0x0..0x81FFFF and 0xC20000..0xF20FFF
     # hold the WeatherXM bootloader, X.509 cert, NVS and factory/ota_0 slots.
-    BUILD_DIR="$root/$B" exec "$root/tools/wg1200_dualboot.sh" install ${3:-}
+    BUILD_DIR="$B" exec "$root/tools/wg1200_dualboot.sh" install ${3:-}   # (B: the build root, outside the tree)
 fi
 port=$(python "$root/tools/muse/ports.py" $board ${3:-}) || exit 1
 esptool="-m esptool"
@@ -289,7 +323,7 @@ esptool="-m esptool"
 # verified" (esptool checks each one's MD5 on the chip) and esptool must exit
 # 0; only then reset, then expect a boot within 60 s. The whole log is kept.
 regions=$(awk 'NR>1 && NF>=2 {n++} END {print n+0}' "$B/flash_args")
-cd $B && python $esptool --chip $target -p $port -b $baud --before default-reset --after no-reset write-flash "@flash_args" > "$flog" 2>&1
+cd "$B" && python $esptool --chip $target -p $port -b $baud --before default-reset --after no-reset write-flash "@flash_args" > "$flog" 2>&1
 rc=$?
 verified=$(grep -c "Hash of data verified" "$flog")
 tail -3 "$flog"

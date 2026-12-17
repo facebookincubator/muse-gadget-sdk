@@ -66,23 +66,15 @@ Use ESP-IDF v6.0.3. From `esp32/`:
 
 ```sh
 tools/board.sh seeed-respeaker-xvf3800 build
-```
-
-Set your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) under ESP32
-Device SDK, then rebuild and flash:
-
-```sh
-tools/board.sh seeed-respeaker-xvf3800 build
 tools/board.sh seeed-respeaker-xvf3800 flash /dev/cu.usbmodemXXXX
 ```
 
+The helper adds your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens)
+from its protected fragment (`../AGENTS.md`, Muse Gadgets SDK token).
+
 Use the actual port. Linux normally exposes `/dev/ttyACM0` and Windows a
-`COM` port; `tools/board.sh` is bash, so on Windows run it in Git Bash or call
-`idf.py` with the same `-B build-seeed-respeaker-xvf3800`,
-`-DIDF_TARGET=esp32s3` and
-`-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.seeed-respeaker-xvf3800"`
-arguments. See the [flashing guide](../AGENTS.md#flash) before replacing
-firmware.
+`COM` port; `tools/board.sh` is bash, so on Windows run it in Git Bash. See the
+[flashing guide](../AGENTS.md#flash) before replacing firmware.
 
 ## Pairing and controls
 

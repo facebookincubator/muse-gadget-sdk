@@ -98,16 +98,20 @@ class TokenLogsTest(unittest.TestCase):
                                  f"{doc.name}: back up with tools/flash_backup.py: {line}")
 
     def test_board_builds_are_private(self) -> None:
-        # build-<board>/sdkconfig holds the SDK token: both helpers build under umask 077, whatever the caller's,
-        # and make a build directory from before that (or made by hand) private too.
+        # A build's sdkconfig holds the SDK token: both helpers build under umask 077, whatever the caller's, in the
+        # private build root outside the checkout (tools/sdk_token.sh), and make a build directory there from before
+        # that (or made by hand) private too.
         for helper, args, build in (("tools/board.sh", ["devkit", "build"], "build-devkit"),
                                     ("tools/muse/board.sh", ["build", "s3"], "build-muse-waveshare-s3-175c")):
             with self.subTest(helper=helper), tempfile.TemporaryDirectory() as tmp:
-                project = Path(tmp) / "esp32"
-                (project / helper).parent.mkdir(parents=True)
-                shutil.copy2(ROOT / helper, project / helper)
-                old = project / build
-                old.mkdir(mode=0o755)
+                project = Path(tmp) / "checkout" / "esp32"
+                for f in (helper, "tools/sdk_token.sh", "tools/sdkconfig.no_sdk_token", "tools/idf_env.sh"):
+                    if (ROOT / f).exists():
+                        (project / f).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(ROOT / f, project / f)
+                broot = Path(tmp) / "builds"
+                old = broot / build
+                old.mkdir(parents=True, mode=0o755)
                 (old / "sdkconfig").write_text("CONFIG_GADGET_SDK_TOKEN=\"\"\n")
                 os.chmod(old, 0o755)
                 os.chmod(old / "sdkconfig", 0o644)
@@ -118,7 +122,8 @@ class TokenLogsTest(unittest.TestCase):
                 seen = Path(tmp) / "umask"
                 subprocess.run(["bash", str(project / helper), *args], capture_output=True, text=True, timeout=60,
                                env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "IDF_UMASK": str(seen),
-                                    "HOME": tmp, "IDF_EXPORT": ""},
+                                    "HOME": tmp, "IDF_EXPORT": "", "MUSE_BUILD_ROOT": str(broot),
+                                    "MUSE_SDK_TOKEN_FRAGMENT": ""},
                                preexec_fn=lambda: os.umask(0o022))
                 self.assertEqual(seen.read_text().strip(), "0077")
                 self.assertEqual(stat.S_IMODE(old.stat().st_mode) & 0o077, 0)

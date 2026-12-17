@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Build, flash or monitor one of the bench boards, each in its own build-<board>
-# directory with its own sdkconfig.
+# directory (outside the tree, see below) with its own sdkconfig.
 #
 # Usage: board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]
 #
@@ -64,7 +64,7 @@
 # The action defaults to build. Without PORT, flash and monitor use the only
 # matching serial port, if there is exactly one.
 set -euo pipefail
-umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
+umask 077   # build outputs and images hold the SDK token: private
 
 usage() { sed -n '16,65p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
@@ -162,24 +162,15 @@ case "$BOARD" in
 esac
 
 case "$ACTION" in
-  build)         IDF_ACTIONS=(build) ;;
-  flash)         IDF_ACTIONS=(flash) ;;
-  monitor)       IDF_ACTIONS=(monitor) ;;
-  flash-monitor) IDF_ACTIONS=(flash monitor) ;;
+  build|flash|flash-monitor|monitor) ;;   # flash-monitor: flash, then the monitor
   *) echo "error: unknown action '$ACTION'" >&2; usage 2 ;;
 esac
 
-if ! command -v idf.py >/dev/null 2>&1; then
-  for d in "${IDF_PATH:-}" "$HOME/esp/esp-idf-v6.0.3" "$HOME/esp/esp-idf-v6" "$HOME/esp/esp-idf"; do
-    if [ -n "$d" ] && [ -f "$d/export.sh" ]; then
-      # shellcheck disable=SC1091
-      . "$d/export.sh" >/dev/null 2>&1
-      break
-    fi
-  done
-  command -v idf.py >/dev/null 2>&1 || {
-    echo "error: idf.py not found; activate ESP-IDF v6 first" >&2; exit 1; }
-fi
+# ESP-IDF: its `export` lines only, never `. export.sh` (tools/idf_env.sh: its bash completion runs idf.py)
+# shellcheck source=SCRIPTDIR/idf_env.sh
+. "$PROJECT/tools/idf_env.sh"
+idf_env_activate "${IDF_EXPORT:-}" || {
+  echo "error: idf.py not found; install ESP-IDF v6.0.3 (or set IDF_EXPORT to its export.sh)" >&2; exit 1; }
 
 PORT_ARGS=()
 if [ "$ACTION" != build ]; then
@@ -196,11 +187,48 @@ if [ "$ACTION" != build ]; then
   PORT_ARGS=(-p "$PORT")
 fi
 
-BUILD_DIR="$PROJECT/build-$BOARD"
+# The SDK token comes from the protected fragment (MUSE_SDK_TOKEN_FRAGMENT),
+# never from a file in the tree, and the build directory, whose generated
+# config and images hold it, lives outside the checkout, private, under
+# ~/.cache/muse-gadgets/builds/<checkout>-<cksum>/ (MUSE_BUILD_ROOT); AGENTS.md,
+# Muse Gadgets SDK token. A build takes the fragment's token even when its
+# build directory was configured with another, or none when the fragment is
+# gone, whatever another defaults file sets, and says which its image holds
+# (tools/sdk_token.sh). build and flash stop on an image holding a token it
+# wasn't given (the monitor's own build-and-flash keys don't check: flash with
+# flash). Build output and the board's console are passed through with any
+# token masked.
+# shellcheck source=SCRIPTDIR/sdk_token.sh
+. "$PROJECT/tools/sdk_token.sh"
+TOKEN_FRAGMENT="$(sdk_token_fragment "$PROJECT")"
+sdk_token_fragment_ok "$TOKEN_FRAGMENT" || exit 1
+BUILD_ROOT="$(muse_build_root "$PROJECT")" || exit 1
+BUILD_DIR="$BUILD_ROOT/build-$BOARD"
+muse_outside_checkout "$PROJECT" "$BUILD_DIR" || exit 1   # a link in the build root, maybe
+TOKEN_DEFAULTS="$(sdk_token_defaults "$TOKEN_FRAGMENT" "$BUILD_DIR")" ||
+  { echo "error: couldn't set up the SDK token for $BUILD_DIR" >&2; exit 1; }
+DEFAULTS="$DEFAULTS$TOKEN_DEFAULTS"
+echo ">> build directory $BUILD_DIR"
 [ -d "$BUILD_DIR" ] && chmod -R go= "$BUILD_DIR"   # one made before umask 077 (or by hand): private too
 cd "$PROJECT"
-exec idf.py -B "$BUILD_DIR" \
-  -DIDF_TARGET="$TARGET" \
-  -DSDKCONFIG="$BUILD_DIR/sdkconfig" \
-  -DSDKCONFIG_DEFAULTS="$DEFAULTS" \
-  ${PORT_ARGS[@]+"${PORT_ARGS[@]}"} "${IDF_ACTIONS[@]}"
+idf_env_guard "$PROJECT"
+BOARD_IDF_ARGS=(-B "$BUILD_DIR" -DIDF_TARGET="$TARGET" -DSDKCONFIG="$BUILD_DIR/sdkconfig"
+  -DSDKCONFIG_DEFAULTS="$DEFAULTS" ${PORT_ARGS[@]+"${PORT_ARGS[@]}"})
+# Before the monitor too: its own build-and-flash keys build this directory.
+sdk_token_sync "$BUILD_DIR" "$TOKEN_FRAGMENT" ||
+  { echo "error: couldn't take the old SDK token out of $BUILD_DIR/sdkconfig" >&2; exit 1; }
+# --no-hints: without it idf.py keeps its own copy of the output, unmasked, in the build's log/.
+idf() { idf.py --no-hints "${BOARD_IDF_ARGS[@]}" "$@" 2>&1 | sed -E 's/mgst_[A-Za-z0-9_-]{6,}/mgst_<masked>/g'; }
+if [ "$ACTION" != monitor ]; then
+  # Built and checked before anything is flashed.
+  idf build || exit
+  echo ">> $(sdk_token_status "$BUILD_DIR" "$TOKEN_FRAGMENT")"
+  sdk_token_check "$BUILD_DIR" "$TOKEN_FRAGMENT" || exit 1
+  [ "$ACTION" = build ] && exit 0
+  idf flash || exit
+  [ "$ACTION" = flash-monitor ] || exit 0
+fi
+# The monitor keeps the terminal for its keys; everything else it and idf.py
+# print comes through tools/redact.py, masked a whole line at a time (a line
+# shows once it ends), and --no-hints keeps idf.py from logging it unmasked.
+idf.py --no-hints "${BOARD_IDF_ARGS[@]}" monitor 2>&1 | python3 "$PROJECT/tools/redact.py"

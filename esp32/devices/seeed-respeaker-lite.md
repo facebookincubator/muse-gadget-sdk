@@ -41,16 +41,11 @@ ESP32's USB Serial/JTAG console (`303a:1001`). From `esp32/`:
 
 ```sh
 tools/board.sh seeed-respeaker-lite build
-idf.py -B build-seeed-respeaker-lite menuconfig
-```
-
-In menuconfig, set your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens)
-under ESP32 Device SDK. Then rebuild and flash:
-
-```sh
-tools/board.sh seeed-respeaker-lite build
 tools/board.sh seeed-respeaker-lite flash /dev/cu.usbmodemXXXX
 ```
+
+The helper adds your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens)
+from its protected fragment (`../AGENTS.md`, Muse Gadgets SDK token).
 
 Use the actual serial port; Linux normally exposes `/dev/ttyACM0`.
 See [the flashing guide](../AGENTS.md#flash) for identification and backup steps.

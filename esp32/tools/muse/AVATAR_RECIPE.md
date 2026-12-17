@@ -76,9 +76,11 @@ What it does, step by step:
    `components/muse/avatar/muse_pixel.c` (the file it replaces becomes
    `muse_pixel.c.prev`) and its GIFs in `components/muse/avatar/gifs/`.
 5. Flashes the firmware it built and checked. With `--no-flash`, that build
-   stays in `components/muse/avatar/firmware-BOARD/`, with the hashes of its
-   avatar and app image in `VERIFIED`, and the tool prints the command that
-   flashes it. A later run that fails leaves it; a new avatar replaces it.
+   stays in `~/.cache/muse-gadgets/builds/<checkout>-<cksum>/avatar/firmware-BOARD/`,
+   beside your own builds and outside the tree (it holds your SDK token), with
+   the hashes of its avatar and app image in `VERIFIED`, and the tool prints
+   the command that flashes it. A later run that fails leaves it; a new avatar
+   replaces it.
    Your own `build-muse-*/` isn't rebuilt: `tools/muse/board.sh flash` there
    flashes the avatar before until a `board.sh build` picks up the new one.
 
@@ -105,15 +107,15 @@ checks `avatar/muse_pixel.c` as it is when the check starts, and stops if
 that file has changed by the time the firmware is built and the switch is
 made. It doesn't lock the file against editors.
 
-`--status` needs no board. It says which avatar the next firmware build on
-this computer uses, the previous one, and any checked build kept for
-flashing. It also says what this tool last flashed to each board, from its
-record in `components/muse/avatar/flashed`. That record says what was written,
-not what the board runs now. The board doesn't report which image it runs,
-and it may have been flashed since, by `board.sh`, another tool or another
-computer. Likewise, after flashing, the tool reports that the flash finished
-and whether the board answered after booting. To see your avatar, look at the
-board.
+`--status` needs no board and changes nothing. It says which avatar the next
+firmware build on this computer uses, the previous one, and any checked build
+kept for flashing. It also says what this tool last flashed to each board,
+from its record in `components/muse/avatar/flashed`. That record says what was
+written, not what the board runs now. The board doesn't report which image it
+runs, and it may have been flashed since, by `board.sh`, another tool or
+another computer. Likewise, after flashing, the tool reports that the flash
+finished and whether the board answered after booting. To see your avatar,
+look at the board.
 
 It needs Python 3 with `pyserial` and `pillow`, a C compiler, and ESP-IDF
 (see `../../AGENTS.md`). An agent in a sandbox needs the sandbox off to open

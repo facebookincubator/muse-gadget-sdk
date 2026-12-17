@@ -52,21 +52,11 @@ the build configuration, as below, or flash without one and send it over the
 serial console afterwards (`>sdk_token=mgst_…`, see the
 [SDK instructions](../README.md)). You do not need to edit any C source file.
 
-To set it in the build configuration, run the following command on one line in
-an activated ESP-IDF terminal (Windows, macOS or Linux):
-
-```sh
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" menuconfig
-```
-
-Open **ESP32 Device SDK > Muse Gadgets SDK token**, enter your Token, save,
-and exit. The setting is stored in the ignored file
-`build-muse-dfrobot-unihiker-k10/sdkconfig`. If editing that generated file
-directly, replace the placeholder below with your own Token:
-
-```ini
-CONFIG_GADGET_SDK_TOKEN="mgst_YOUR_TOKEN"
-```
+To build it in, keep it in the protected fragment
+`~/.config/muse-gadgets/sdkconfig.sdk_token`, outside the repository (one line,
+`CONFIG_GADGET_SDK_TOKEN="mgst_..."`; [`../AGENTS.md`](../AGENTS.md), Muse
+Gadgets SDK token). The build commands below add it, and build outside the tree.
+Don't type it into menuconfig or a build directory's `sdkconfig`.
 
 A Token set this way is embedded in the application binary. Keep it out of
 board overlays and commits, and keep binaries containing your personal Token
@@ -81,11 +71,17 @@ On Linux or macOS, use the existing helper:
 tools/muse/board.sh build k10
 ```
 
-On Windows, run this command on one line in an activated IDF PowerShell:
+On Windows, run these commands in an activated IDF PowerShell:
 
 ```powershell
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" build
+$b = "$env:USERPROFILE\.cache\muse-gadgets\builds\build-muse-dfrobot-unihiker-k10"
+idf.py --no-hints -B $b -DIDF_TARGET=esp32s3 "-DSDKCONFIG=$b\sdkconfig" "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token" build
 ```
+
+Without a fragment (to send the Token over serial later), leave its path off
+the end of `-DSDKCONFIG_DEFAULTS`. A build directory keeps the token it was
+first built with: after you change the fragment, use a new directory there
+(the Linux/macOS helper handles both).
 
 ### 3. Flash
 

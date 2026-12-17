@@ -30,34 +30,33 @@ speaker codec and ES7210 microphone ADC.
 
 Use an **ESP-IDF v6.0.3** PowerShell environment. The repository requires this
 version; a 5.5 environment is not supported. From the repository's `esp32`
-directory, define the profile arguments once:
+directory, define the profile arguments once. Your SDK token (from
+**gadgets.muse.ai → Account → SDK tokens**) comes from its protected fragment,
+`~/.config/muse-gadgets/sdkconfig.sdk_token` outside the repository
+([`../AGENTS.md`](../AGENTS.md), Muse Gadgets SDK token), added last, and the
+build goes outside the tree:
 
 ```powershell
+$b = "$env:USERPROFILE\.cache\muse-gadgets\builds\build-muse-espressif-box-3"
 $box3Args = @(
-    '-B', 'build-muse-espressif-box-3',
+    '--no-hints', '-B', $b,
     '-DIDF_TARGET=esp32s3',
-    '-DSDKCONFIG=build-muse-espressif-box-3/sdkconfig',
-    '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3'
+    "-DSDKCONFIG=$b\sdkconfig",
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token"
 )
-idf.py @box3Args menuconfig
-```
-
-Under **ESP32 Device SDK**, enter your SDK token from
-**gadgets.muse.ai → Account → SDK tokens** (`CONFIG_GADGET_SDK_TOKEN`). Save
-and exit, then build:
-
-```powershell
 idf.py @box3Args build
 ```
 
-The token stays in the ignored `build-muse-espressif-box-3/sdkconfig` and the
-compiled firmware. Do not put it in the board overlay or commit it. A build
-without the token is useful for compilation checks, but is not a completed
-pairing setup.
+The build directory's `sdkconfig` and the compiled firmware hold the token:
+keep them private, and never put it in the board overlay or menuconfig. A
+build directory keeps the token it was first built with, so after you change
+the fragment use a new one. To build without a token, leave the fragment's
+path off the end of `-DSDKCONFIG_DEFAULTS`: that is useful for compilation
+checks, but is not a completed pairing setup.
 
-The firmware is `build-muse-espressif-box-3/muse-gadget.bin`. Flashing also
-needs the bootloader and partition table from that directory; use `idf.py`
-with the same arguments instead of writing just the app at an assumed offset.
+The firmware is `muse-gadget.bin` in `$b`. Flashing also needs the bootloader
+and partition table from that directory; use `idf.py` with the same arguments
+instead of writing just the app at an assumed offset.
 
 On Linux/macOS, after activating ESP-IDF v6.0.3:
 
@@ -65,7 +64,8 @@ On Linux/macOS, after activating ESP-IDF v6.0.3:
 tools/muse/board.sh build box3
 ```
 
-The helper uses the same build directory. Builds for different boards share
+The helper adds the fragment too, and builds in a private directory outside
+the tree (it prints it). Builds for different boards share
 `managed_components/` and `dependencies.lock`; do not run them concurrently.
 
 ## Flash and pair

@@ -203,9 +203,11 @@ spans the signed bootloader and device identity partitions.
 
 ### 2. Build
 
-Set your SDK token in `build-muse-wxm-wg1200/sdkconfig` (see
-[`../AGENTS.md`](../AGENTS.md)) or leave it unset in the build and send it over
-USB serial after flashing (`>sdk_token=mgst_…`):
+The build takes your SDK token from its protected fragment (see
+[`../AGENTS.md`](../AGENTS.md), Muse Gadgets SDK token), or carries none without
+one; then send it over USB serial after flashing (`>sdk_token=mgst_…`). It
+builds in `build-muse-wxm-wg1200/` outside the checkout
+(`tools/muse/board.sh dir wg1200` prints where):
 
 ```sh
 tools/muse/board.sh build wg1200

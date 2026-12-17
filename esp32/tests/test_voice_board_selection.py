@@ -156,10 +156,19 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             fake_idf = tmp / "idf.py"
-            fake_idf.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$IDF_ARGS"\n')
+            # Its arguments, and an app image (in -B's directory) for board.sh's SDK token check.
+            fake_idf.write_text(
+                '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$IDF_ARGS"\n'
+                'while [ $# -gt 1 ]; do [ "$1" = -B ] && mkdir -p "$2" && : > "$2/muse-gadget.bin"; shift; done\n'
+            )
             fake_idf.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = f"{tmp}{os.pathsep}{env['PATH']}"
+            # board.sh builds outside the tree (MUSE_BUILD_ROOT) and adds the SDK token fragment when it's
+            # there (MUSE_SDK_TOKEN_FRAGMENT), else its no-token file: both in the temp dir, never your
+            # builds or your token.
+            env["MUSE_BUILD_ROOT"] = str(tmp / "builds")
+            env["MUSE_SDK_TOKEN_FRAGMENT"] = str(tmp / "no-sdk-token")
             for board in (
                 "home-assistant-voice",
                 "seeed-respeaker-lite",
@@ -178,16 +187,17 @@ class VoiceBoardSelectionTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     args = args_file.read_text().splitlines()
-                    build_dir = ROOT / f"build-{board}"
+                    build_dir = tmp / "builds" / f"build-{board}"
                     self.assertEqual(
                         args,
                         [
+                            "--no-hints",
                             "-B",
                             str(build_dir),
                             "-DIDF_TARGET=esp32s3",
                             f"-DSDKCONFIG={build_dir / 'sdkconfig'}",
                             "-DSDKCONFIG_DEFAULTS="
-                            f"sdkconfig.defaults;devices/sdkconfig.{board}",
+                            f"sdkconfig.defaults;devices/sdkconfig.{board};tools/sdkconfig.no_sdk_token",
                             "build",
                         ],
                     )

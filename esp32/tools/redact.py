@@ -141,3 +141,49 @@ class LineRedactor:
         """Whatever is left of the last line, masked."""
         rest, self._partial = self._partial, ""
         return redact_text(rest)
+
+
+LINE_LIMIT = 65536   # main(): the longest line it shows
+
+
+def main() -> None:
+    """Copies standard input to standard output with every secret masked, line by line:
+    a filter for a console, `idf.py monitor | python3 tools/redact.py` (tools/board.sh). A line
+    shows once it ends. One still unfinished past LINE_LIMIT characters never shows (only a note
+    that it was dropped): shown in pieces, a secret split across them could pass unmasked. It runs
+    until its input ends: like idf.py, it ignores Ctrl-C, which the monitor passes to the board."""
+    import codecs
+    import os
+    import signal
+    import sys
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+    lines = LineRedactor()
+    out = sys.stdout.buffer
+    dropping = False   # the rest of an overlong line, up to its newline
+    while True:
+        data = os.read(0, 4096)
+        text, chunk = "", decode(data, final=not data)
+        if dropping:
+            end = chunk.find("\n")
+            chunk, dropping = ("", True) if end < 0 else (chunk[end + 1:], False)
+        if chunk:
+            text = lines.feed(chunk)
+            if len(lines._partial) > LINE_LIMIT:
+                lines._partial, dropping = "", True
+                text += f"[a line over {LINE_LIMIT} characters, not shown]\n"
+        if not data and not dropping:
+            text += lines.flush()
+        if text:
+            try:
+                out.write(text.encode("utf-8", "replace"))
+                out.flush()
+            except BrokenPipeError:
+                return
+        if not data:
+            return
+
+
+if __name__ == "__main__":
+    main()

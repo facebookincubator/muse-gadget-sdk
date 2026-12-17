@@ -68,5 +68,5 @@ CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
 CONFIG_PM_PROFILING=y
 
-# Set your SDK token in build-muse-waveshare-s3-185c/sdkconfig (ignored by
-# Git), not here.
+# The SDK token comes from its protected fragment outside the tree
+# (esp32/AGENTS.md, Muse Gadgets SDK token), never from here.
