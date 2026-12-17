@@ -871,6 +871,18 @@ static mg_route_t route_press(mg_policy_t policy, bool client, bool wifi, bool q
 static bool loopback_claimed(void) { return true; }   /* no client to claim from */
 #endif
 
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+/* The phone call muse_call.c reports, as muse_voice.c reads it. */
+static muse_call_phase_t phone_phase;
+static bool phone_unproven, phone_ended;
+muse_call_phase_t muse_call_phase(int *live_s) { if (live_s) *live_s = 0; return phone_phase; }
+bool muse_call_active(void) { return phone_phase != MUSE_CALL_NONE; }
+bool muse_call_ended_within(int ms) { (void)ms; return phone_ended && phone_phase == MUSE_CALL_NONE; }
+bool muse_call_unproven(void) { return phone_unproven && phone_phase != MUSE_CALL_NONE; }
+bool muse_subs_band_holds(void) { return false; }
+void muse_subs_talk_pause(bool on) { (void)on; }
+void muse_subs_talk_press(void) {}
+#endif
 #if CONFIG_MUSE_SOUND_PLAY
 static esp_err_t clip_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
     (void)spk; (void)mic; return ESP_OK;
@@ -1534,6 +1546,27 @@ int main(int argc,char **argv) {
             assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_clip_call_started();
             assert(!clip_queued() && !muse_voice_clip_pending());
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+            /* The phases themselves: a proven call asked for, connecting or just ended holds the sound, which
+             * stays queued; an unproven central's connecting call doesn't, and the sound plays whole. */
+            for (int ph = MUSE_CALL_ASKED; ph <= MUSE_CALL_LIVE; ph++) {
+                phone_phase = (muse_call_phase_t)ph; writes = 0;
+                assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                play_clip();
+                assert(!writes && clip_queued());
+                phone_phase = MUSE_CALL_NONE; muse_voice_clip_call_started();
+            }
+            phone_ended = true; writes = 0;
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(!writes && clip_queued());
+            muse_voice_clip_call_started(); phone_ended = false;
+            phone_phase = MUSE_CALL_CONNECTING; phone_unproven = true; writes = write_ends = 0;
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && write_ends==1 && !clip_queued());
+            phone_phase = MUSE_CALL_NONE; phone_unproven = false;
+#endif
         } else if(scenario>=264 && scenario<=268) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_MUSE_REALTIME_VOICE
             if(scenario==268) {

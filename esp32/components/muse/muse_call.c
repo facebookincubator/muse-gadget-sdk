@@ -176,7 +176,10 @@ static void set_phase(muse_call_phase_t phase)
         }
         if (starts) {
 #if CONFIG_MUSE_SOUND_PLAY
-            muse_voice_clip_call_started();   /* a sound asked for before the call is stale by its end */
+            /* The raw mark: muse_call_unproven() needs a phase, and this one isn't stored yet. */
+            if (!(atomic_load(&s_call) & MUSE_CALL_WORD_UNPROVEN)) {
+                muse_voice_clip_call_started();   /* a sound asked for before the call is stale by its end */
+            }
 #endif
             s_close_gen = 0;         /* a new call: an older call's pending close is void */
             s_check_volume = true;   /* NVS writes: not here on the BLE worker */
@@ -194,7 +197,9 @@ static void set_phase(muse_call_phase_t phase)
 #endif
         if (phase == MUSE_CALL_NONE) {
             muse_subs_call_end();   /* the subtitles go with the call */
-            s_ended_us = now_us();   /* muse_call_ended_within() */
+            if (!muse_call_unproven()) {
+                s_ended_us = now_us();   /* the owner's call alone leaves a tail (muse_call_ended_within) */
+            }
         }
         if (phase != MUSE_CALL_NONE && muse_state_asleep()) {
             /* The call's video is on its way: a sleeping screen refuses it

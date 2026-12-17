@@ -57,7 +57,7 @@ class StopWatchPTT(unittest.TestCase):
         # ble=1 builds: with musegadgets BLE audio, where a press may go to the
         # phone instead.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (1, 1, 1), (1, 0, 1)):
+                                     (4, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -93,7 +93,8 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {int(bool(ble))}\n'
+                f'#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL {int(ble == 2)}\n')
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -149,7 +150,7 @@ class StopWatchPTT(unittest.TestCase):
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
                     command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'),
-                                '-I', str(ROOT.parent / 'protocols'), str(MG / 'mg_route.c')]
+                                '-I', str(ROOT.parent / 'protocols'), '-I', str(ROOT / 'components/muse_vstream/include'), str(MG / 'mg_route.c')]
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))
@@ -160,7 +161,7 @@ class StopWatchPTT(unittest.TestCase):
                     # Without the firmware's hook the link fails, naming it: no default stands in for it.
                     cls.handsfree_unlinked = subprocess.run([*command, '-lm', '-o', str(stage / 'voice_nohook')],
                                                             capture_output=True, text=True)
-                cls.binaries[(kind, board, realtime) + ((1,) if ble else ())] = out
+                cls.binaries[(kind, board, realtime) + ((ble,) if ble else ())] = out
                 if kind == 'input' and (board, realtime) == (1, 1):
                     # The same input, a test image (MUSE_NO_PERSON): injected input takes every person gate.
                     tb = stage / 'input_tb'
@@ -171,7 +172,7 @@ class StopWatchPTT(unittest.TestCase):
                     cls.binaries[('input_tb', board, realtime)] = tb
 
     def run_case(self, kind, scenario, board=1, realtime=1, ble=0):
-        key = (kind, board, realtime) + ((1,) if ble else ())
+        key = (kind, board, realtime) + ((ble,) if ble else ())
         result = subprocess.run([str(self.binaries[key]), str(scenario)],
                                 capture_output=True, text=True, timeout=10,
                                 env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
@@ -307,11 +308,17 @@ class StopWatchPTT(unittest.TestCase):
         # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
         # really starts (connecting or live), not when one is only asked for.
         self.run_case('voice', 269, board=1, realtime=0)
+        # With the Live call compiled in (ble=2): a proven phone call holds the sound, an unproven one doesn't.
+        self.run_case('voice', 269, board=1, realtime=0, ble=2)
         call = (MUSE / 'muse_call.c').read_text()
         start = call.index('static void set_phase(')
         body = call[start:call.index('\n}\n', start)]
         starts = body.index('if (starts) {')
-        self.assertIn('muse_voice_clip_call_started();', body[starts:body.index('}', starts)])
+        self.assertIn('muse_voice_clip_call_started();', body[starts:])
+        # muse_call.c itself isn't host-compiled: the unproven mark gates the drop, read raw because the phase
+        # isn't stored yet, and an unproven call leaves no ended tail.
+        self.assertIn('if (!(atomic_load(&s_call) & MUSE_CALL_WORD_UNPROVEN)) {', body[starts:body.index('muse_voice_clip_call_started();', starts)])
+        self.assertIn('if (!muse_call_unproven()) {\n                s_ended_us = now_us();', body)
 
     def test_a_capture_and_a_late_reply_in_one_chunk_take_the_capture_first(self):
         self.run_case('voice', 263, board=1, realtime=0, ble=1)

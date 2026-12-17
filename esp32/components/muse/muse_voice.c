@@ -2983,6 +2983,11 @@ static bool clip_call_waits(void)
         return true;
     }
 #endif
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    if (muse_call_unproven()) {
+        return false;   /* an unproven central gets no speaker, so it doesn't hold one either */
+    }
+#endif
     return call_pending() || call_on();
 }
 
