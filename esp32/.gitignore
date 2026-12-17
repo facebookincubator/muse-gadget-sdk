@@ -18,6 +18,7 @@ build-*/
 sdkconfig
 sdkconfig.old
 managed_components/
+components/gen_bmgr_codes/
 dependencies.lock
 .cache/
 *.o

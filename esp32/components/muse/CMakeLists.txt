@@ -193,7 +193,12 @@ if(CONFIG_MUSE_ENABLED)
                                         "MUSE_PIXEL_RING_CACHE=0")
         endif()
     endif()
-    if(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C OR CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
+    if(CONFIG_MUSE_BOARD_BMGR)
+        list(APPEND srcs "boards/muse_bmgr.c")
+    endif()
+    if(CONFIG_MUSE_BOARD_BMGR_GENERIC)
+        list(APPEND srcs "boards/board_bmgr.c")
+    elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_175C OR CONFIG_MUSE_BOARD_WAVESHARE_S3_175)
         # One driver: the 1.75 differs only in pins (its BSP's) and its PWR key.
         list(APPEND srcs "boards/board_waveshare_s3_175c.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_OSTB_ECHOEAR_2ST OR CONFIG_MUSE_BOARD_ESP_VOCAT_1_2)
@@ -413,6 +418,13 @@ if(IDF_TARGET STREQUAL "esp32s31")
     list(APPEND muse_priv_requires esp_driver_jpeg esp_driver_ppa)
 endif()
 list(APPEND muse_priv_requires muse_wakeword)   # registers empty unless MUSE_WAKEWORD_ENABLE
+if(COMMAND idf_build_get_property)
+    idf_build_get_property(muse_bmgr_generated MUSE_BMGR_GENERATED)
+    if(muse_bmgr_generated)
+        # The board's generated manifest supplies its panel, touch and sensor drivers.
+        list(APPEND muse_priv_requires gen_bmgr_codes)
+    endif()
+endif()
 
 idf_component_register(
     SRCS ${srcs}

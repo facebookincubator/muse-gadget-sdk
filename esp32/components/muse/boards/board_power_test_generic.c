@@ -466,7 +466,12 @@ static esp_err_t audio_open(void)
 {
     esp_err_t e = audio_initialize();
     if (e) { return e; }
-    esp_codec_dev_sample_info_t fs = { .sample_rate = 16000, .channel = 2, .bits_per_sample = 16 };
+    esp_codec_dev_sample_info_t fs = {
+        .sample_rate = 16000, .channel = 2, .bits_per_sample = 16,
+#if CONFIG_MUSE_BOARD_BMGR
+        .channel_mask = 3, .mclk_multiple = 256,
+#endif
+    };
     /* Failed opens can start shared I2S/amp resources; close both handles. */
     s_spk_needs_close = s_mic_needs_close = true;
     if (!s_spk_open) {

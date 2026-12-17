@@ -47,6 +47,9 @@ static const char *TAG = "muse_audio";
 
 static esp_codec_dev_handle_t s_spk;
 static esp_codec_dev_handle_t s_mic;
+#if CONFIG_MUSE_BOARD_BMGR
+static int s_mic_slot;
+#endif
 static bool s_open;
 /* The codecs should be open (initialized, not resting) but aren't: their DMA
  * buffers didn't fit (open_codecs). Reads and writes try again, at most once
@@ -195,6 +198,37 @@ static bool dma_fits(void)
     return false;
 }
 
+#if CONFIG_MUSE_BOARD_BMGR
+static int mic_input_slot(void)
+{
+    const int slot = muse_board->mic_slot;
+    if (slot >= 0 || !s_mic) {
+        return slot;
+    }
+    char label[32] = {0};
+    if (esp_codec_dev_get_data_layout_label(s_mic, label, sizeof(label)) != ESP_CODEC_DEV_OK) {
+        return slot;
+    }
+    int first_mic = -1;
+    int mic_count = 0;
+    const char *start = label;
+    for (int i = 0; i < CHANNELS && *start; i++) {
+        const size_t len = strcspn(start, ",");
+        if (len && !(len == 2 && (!strncmp(start, "RE", 2) || !strncmp(start, "NA", 2)))) {
+            if (first_mic < 0) {
+                first_mic = i;
+            }
+            mic_count++;
+        }
+        start += len;
+        if (*start == ',') {
+            start++;
+        }
+    }
+    return mic_count == CHANNELS ? -1 : first_mic;
+}
+#endif
+
 /* ESP_ERR_NO_MEM: not opened, their DMA buffers wouldn't fit (try again later). */
 static esp_err_t open_codecs(void)
 {
@@ -202,6 +236,10 @@ static esp_err_t open_codecs(void)
         .sample_rate = MUSE_AUDIO_RATE,
         .channel = CHANNELS,
         .bits_per_sample = 16,
+#if CONFIG_MUSE_BOARD_BMGR
+        .channel_mask = (1U << CHANNELS) - 1,
+        .mclk_multiple = 256,
+#endif
     };
     if (!dma_fits()) {
         return ESP_ERR_NO_MEM;
@@ -214,6 +252,9 @@ static esp_err_t open_codecs(void)
             return ESP_FAIL;
         }
     }
+#if CONFIG_MUSE_BOARD_BMGR
+    s_mic_slot = mic_input_slot();
+#endif
     s_open = true;
     s_held_buf = dma_budget().buf;   /* the channels hold buffers of this size from here on */
     if (s_short) {
@@ -474,13 +515,19 @@ void muse_audio_selftest(void)
 
     /* Capture: drop the DMA backlog, then time a known number of frames. */
     for (int n = 0; n < FLUSH; n += MUSE_AUDIO_CHUNK) {
-        read_input(MUSE_AUDIO_CHUNK);
+        if (read_input(MUSE_AUDIO_CHUNK) != ESP_OK) {
+            ESP_LOGE(TAG, "self-test: mic read failed");
+            return;
+        }
     }
     double sl = 0, sr = 0, slr = 0, ml = 0, mr = 0;
     int pl = 0, pr = 0;
     int64_t t0 = esp_timer_get_time();
     for (int n = 0; n < MEASURE; n += MUSE_AUDIO_CHUNK) {
-        read_input(MUSE_AUDIO_CHUNK);
+        if (read_input(MUSE_AUDIO_CHUNK) != ESP_OK) {
+            ESP_LOGE(TAG, "self-test: mic read failed");
+            return;
+        }
         for (int i = 0; i < MUSE_AUDIO_CHUNK; i++) {
             int l = s_in_stereo[2 * i], r = s_in_stereo[2 * i + 1];
             ml += l;
@@ -501,11 +548,17 @@ void muse_audio_selftest(void)
     /* Playback: fill the DMA queue with silence, then time more silence. */
     memset(s_out_stereo, 0, sizeof(s_out_stereo));
     for (int n = 0; n < FLUSH; n += MUSE_AUDIO_CHUNK) {
-        esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
+        if (esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo)) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "self-test: speaker write failed");
+            return;
+        }
     }
     t0 = esp_timer_get_time();
     for (int n = 0; n < MEASURE; n += MUSE_AUDIO_CHUNK) {
-        esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
+        if (esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo)) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "self-test: speaker write failed");
+            return;
+        }
     }
     float play_hz = MEASURE * 1e6f / (float)(esp_timer_get_time() - t0);
 
@@ -571,8 +624,11 @@ void muse_audio_loopback_test(int volume)
                     phase += 2.0f * (float)M_PI * f / MUSE_AUDIO_RATE;
                     s_out_stereo[2 * i] = s_out_stereo[2 * i + 1] = v;
                 }
-                esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
-                read_input(MUSE_AUDIO_CHUNK);
+                if (esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo)) != ESP_CODEC_DEV_OK ||
+                    read_input(MUSE_AUDIO_CHUNK) != ESP_OK) {
+                    ESP_LOGE(TAG, "loopback: audio I/O failed");
+                    goto done;
+                }
                 /* Skip the first SKIP*2 frames: DMA latency plus the previous tone's tail. */
                 if (n >= 2 * SKIP && got + MUSE_AUDIO_CHUNK <= MEAS) {
                     memcpy(cap + got * CHANNELS, s_in_stereo, sizeof(s_in_stereo));
@@ -597,6 +653,7 @@ void muse_audio_loopback_test(int volume)
         }
         ESP_LOGI(TAG, "%s | peak %.1f dBFS", line, 20.0 * log10((peak + 1) / 32768.0));
     }
+done:
     free(cap);
     muse_audio_set_mic_gain(muse_audio_mic_gain());
     muse_audio_set_volume(muse_settings_volume());
@@ -608,6 +665,11 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
         return closed_wait(frames);
     }
     apply_pending_mic_gain();
+#if CONFIG_MUSE_BOARD_BMGR
+    const int slot = s_mic_slot;
+#else
+    const int slot = muse_board->mic_slot;
+#endif
     while (frames) {
         size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;
         /* A mic without a codec: its gain applies in float, ahead of the
@@ -620,8 +682,8 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
         }
         for (size_t i = 0; i < n; i++) {
             float x = direct ? (float)mono[i] * s_mic_scale
-                     : muse_board->mic_slot < 0 ? 0.5f * ((float)s_in_stereo[2 * i] + (float)s_in_stereo[2 * i + 1])
-                                                : (float)s_in_stereo[2 * i + muse_board->mic_slot];
+                     : slot < 0 ? 0.5f * ((float)s_in_stereo[2 * i] + (float)s_in_stereo[2 * i + 1])
+                                : (float)s_in_stereo[2 * i + slot];
             float y = s_hpf_a * (s_hpf_y1 + x - s_hpf_x1);
             s_hpf_x1 = x;
             s_hpf_y1 = y;

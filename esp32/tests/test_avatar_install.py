@@ -807,6 +807,7 @@ class TreeCopy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp, "sdk", "esp32")
             for rel in ("main/app.c", "components/muse/muse_ui.c", "build-muse-x/app.bin", "managed_components/c/x",
+                        "components/gen_bmgr_codes/board_manager.defaults",
                         "dependencies.lock", "components/muse/avatar/muse_pixel.c",
                         "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif",
                         "../protocols/mgcommands.h", "../xplat/mg_rng/src/s.c", "../xplat/tinyh264/src/h.c",
