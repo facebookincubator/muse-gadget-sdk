@@ -547,7 +547,7 @@ static void text_ready(void)
     close_text();
     if (done && text) done(text);
     if (text) {
-        mbedtls_platform_zeroize(text, strlen(text));   /* (a memset before free() is dropped) */
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }

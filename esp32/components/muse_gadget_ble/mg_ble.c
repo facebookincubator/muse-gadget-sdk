@@ -5219,7 +5219,7 @@ static void worker(void *arg)
                 if (ev.conn_gen != s_conn_gen || s_conn == BLE_HS_CONN_HANDLE_NONE) {
                     /* Written on a connection that has since ended: never run against the next one. */
                     mg_unlock();
-                    mbedtls_platform_zeroize(ev.data, ev.len);   /* (a memset before free() is dropped) */
+                    mbedtls_platform_zeroize(ev.data, ev.len);
                     free(ev.data);
                     break;
                 }

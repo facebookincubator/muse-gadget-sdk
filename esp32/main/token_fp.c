@@ -33,7 +33,7 @@ bool token_fp_parts(const char *secret, unsigned *len, char hex[TOKEN_FP_HEX_LEN
     if (md && mbedtls_md(md, (const unsigned char *)secret, *len, hash) == 0) {
         snprintf(hex, TOKEN_FP_HEX_LEN, "%02x%02x%02x%02x", hash[0], hash[1], hash[2], hash[3]);
     }
-    mbedtls_platform_zeroize(hash, sizeof(hash));   /* (a memset of a local before return is dropped) */
+    mbedtls_platform_zeroize(hash, sizeof(hash));
     return true;
 }
 

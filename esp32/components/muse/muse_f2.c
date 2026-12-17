@@ -157,7 +157,7 @@ static void nvs_walk(int *entries, int *errors)
         e = nvs_entry_next(&it);
     }
     nvs_release_iterator(it);
-    mbedtls_platform_zeroize(buf, BUF_LEN);   /* NVS's values (tokens, Wi-Fi passwords); a memset before free() is dropped */
+    mbedtls_platform_zeroize(buf, BUF_LEN);   /* NVS's values: tokens, Wi-Fi passwords */
     free(buf);
 }
 

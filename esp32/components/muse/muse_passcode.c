@@ -192,7 +192,7 @@ bool muse_passcode_set(const char digits[MUSE_PASS_DIGITS])
     ESP_LOGI(TAG, "%s", stored ? "passcode set" : ok ? "the passcode couldn't be stored: not set"
                                                        : "the passcode couldn't be hashed: not set");
     give();
-    mbedtls_platform_zeroize(&before, sizeof(before));   /* (a memset of a local before return is dropped) */
+    mbedtls_platform_zeroize(&before, sizeof(before));
     mbedtls_platform_zeroize(salt, sizeof(salt));
     return stored;
 }

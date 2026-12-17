@@ -1145,7 +1145,7 @@ static void on_text_ready(lv_event_t *e)
         done(text);
     }
     if (text) {
-        mbedtls_platform_zeroize(text, strlen(text));   /* (a memset before free() is dropped) */
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }

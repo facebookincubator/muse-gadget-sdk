@@ -204,7 +204,7 @@ static bool load_creds(void) {
     }
     portEXIT_CRITICAL(&s_lock);
     if (saved) { network_proxy_wipe(saved, sizeof(s_saved)); free(saved); }
-    network_proxy_wipe(pass, sizeof(pass));   /* (a memset of a local nothing reads again is dropped) */
+    network_proxy_wipe(pass, sizeof(pass));
     s_linked = config_is_provisioned();
     return changed;
 }
