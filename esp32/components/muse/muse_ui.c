@@ -3278,7 +3278,7 @@ static void build_overlays(void)
     lv_label_set_text(s_notify_footer, "Tap to dismiss");
 #endif
 
-#if CONFIG_MUSE_HATCH
+#if CONFIG_MUSE_VOICE_SESSION
     /* Answers go out through the voice task, which display-only boards don't run. */
     if (muse_board->touch && (muse_board->audio_init || muse_board->mic_init))
         muse_options_ui_start(s_w, s_h, muse_board->round, caption_font());
@@ -3568,8 +3568,8 @@ static void update_chrome(float now)
         }
     }
     s_idle_name = idle_name(w.state);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
     /*
      * On Wi-Fi, Ready also needs Muse: a VM the gateway can't reach (a 502
@@ -3578,9 +3578,9 @@ static void update_chrome(float now)
      */
     static bool s_vm_unreachable;
     if (w.state == MUSE_WIFI_CONNECTED) {
-        if (h.state == MUSE_HATCH_UNREACHABLE) {
+        if (h.state == MUSE_CHAT_UNREACHABLE) {
             s_vm_unreachable = true;
-        } else if (h.state != MUSE_HATCH_TESTING) {
+        } else if (h.state != MUSE_CHAT_TESTING) {
             s_vm_unreachable = false;
         }
         if (s_vm_unreachable) s_idle_name = "Can't reach Muse";
@@ -3633,7 +3633,7 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    bool paired = h.state != MUSE_HATCH_NOT_SET;
+    bool paired = h.state != MUSE_CHAT_NOT_SET;
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     /* A BLE-only gadget never pairs with Muse itself: a client's session stands in. */
     paired = link >= MG_LINK_SESSION;

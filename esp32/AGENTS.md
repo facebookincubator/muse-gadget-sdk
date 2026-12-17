@@ -1145,7 +1145,7 @@ reSpeaker builds, whose voice task doesn't play late replies, wait as before
 too. Streamed pieces name no request, so the late reply is known by its
 finished `message.assistant` row, whose `reply_to_message_id` names the
 request. With no turn running, that row is held until the voice task is idle
-(`muse_hatch_incoming()`), then played as a turn of its own that wakes the
+(`muse_chat_incoming()`), then played as a turn of its own that wakes the
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
@@ -3930,9 +3930,12 @@ Users never see the name Hatch.
   - the bug report fields
   - the setup commands (`hatch.token` and the rest) and the `"hatch"` key
     in the status JSON, which the app and older tools use
-- Some older identifiers still carry the name (`muse_hatch_*`,
-  `MUSE_HATCH_*`, `CONFIG_MUSE_HATCH`). Leave them unless you're asked to
-  rename them. Don't copy the name into new code.
+- No identifier carries the name any more. The Kconfig options
+  `CONFIG_MUSE_HATCH` and `CONFIG_MUSE_HATCH_COMPACT_BUFFERS` are now
+  `CONFIG_MUSE_VOICE_SESSION` and `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS`;
+  `components/muse/sdkconfig.rename` maps the old names, so an sdkconfig or
+  overlay that still sets them keeps working. Don't bring the name back in new
+  code.
 
 ## Firmware behavior notes
 

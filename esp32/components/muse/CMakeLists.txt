@@ -108,9 +108,9 @@ if(CONFIG_MUSE_ENABLED)
         endif()
         list(APPEND srcs "muse_lv_mem.c")
     endif()
-    if(CONFIG_MUSE_HATCH)
+    if(CONFIG_MUSE_VOICE_SESSION)
         list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp" "muse_options_json.c")
-        list(APPEND embed "test_reply.mp3")   # muse_hatch_mp3_selftest
+        list(APPEND embed "test_reply.mp3")   # muse_chat_mp3_selftest
         if(CONFIG_MUSE_RESEND_NOTES)
             list(APPEND srcs "muse_resend.c")   # when a note that didn't send goes again
         endif()

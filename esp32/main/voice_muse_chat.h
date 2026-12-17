@@ -21,4 +21,4 @@
 
 // Re-read the pairing state and Noise host for the session. Call from a task
 // with its stack in internal RAM, before a turn and after pairing.
-void voice_hatch_refresh(void);
+void voice_chat_refresh(void);

@@ -1777,7 +1777,7 @@ static bool finish_staged_commit(const char *why) {
 static void setup_committed(void) {
     atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);
 #if CONFIG_HOMEHUB_VOICE
-    voice_hatch_refresh();
+    voice_chat_refresh();
 #endif
 }
 
@@ -6203,7 +6203,7 @@ typedef struct {
     muse_device_auth_t *auth;
     bool ok;
     TaskHandle_t waiter;
-} hatch_vm_request_t;
+} vm_credentials_request_t;
 
 // Muse's sessions on the paired VM authenticate like the device's control session:
 // a keyed device hands over its device key so Muse runs the device-key
@@ -6243,8 +6243,8 @@ static const vm_info_t *find_vm_by_id(const vm_info_t *vms, int count, const cha
 // (the caller's may be in PSRAM) unless code and rodata run from PSRAM and the
 // board puts setup task stacks there (helper_task.h): with live calls on, the
 // StopWatch has no 8 KB internal block left once Wi-Fi and Link are up.
-static void hatch_vm_task(void *arg) {
-    hatch_vm_request_t *req = arg;
+static void vm_credentials_task(void *arg) {
+    vm_credentials_request_t *req = arg;
     if (config_is_provisioned() && operation_gate_take(pdMS_TO_TICKS(15000), "Muse VM lookup")) {
         vm_info_t vms[VM_API_MAX_VMS];
         char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
@@ -6295,19 +6295,19 @@ static void hatch_vm_task(void *arg) {
     helper_task_delete(NULL);
 }
 
-bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+bool app_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth) {
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
     // No NVS read here: the caller (Muse chat) may run on a PSRAM stack, and a
     // flash read there asserts on boards that disable the cache for it (Voice
-    // PE). hatch_vm_task checks config_is_provisioned() on its own stack.
-    hatch_vm_request_t req = {
+    // PE). vm_credentials_task checks config_is_provisioned() on its own stack.
+    vm_credentials_request_t req = {
         .want_vm = want_vm, .vm_id = vm_id, .id_cap = id_cap,
         .vm_name = vm_name, .name_cap = name_cap, .host = host, .host_cap = host_cap,
         .auth = auth, .waiter = xTaskGetCurrentTaskHandle(),
     };
-    if (helper_task_create(hatch_vm_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
+    if (helper_task_create(vm_credentials_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Muse VM lookup: no memory for its task");
         return false;
     }

@@ -54,7 +54,7 @@ class ChatSession(unittest.TestCase):
         lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
         frames = source.index('static uint32_t reply_frames(')
         lookup += source[frames:source.index('\n}\n', frames) + 3]
-        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        caption = source.index('extern "C" bool muse_chat_turn_caption(')
         lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
@@ -101,20 +101,20 @@ static char done_text[EV_TEXT], console_type[32], console_fields[128];
 enum mark_t { M_TEXT, M_DONE, M_SENT };
 static void mark(mark_t) {}
 static int64_t now_us() { return clock_us; }
-static void emit(muse_hatch_ev_t type, const char *text) {
+static void emit(muse_chat_ev_t type, const char *text) {
     if (s_turn.text) return;
-    if (type == MUSE_HATCH_EV_REPLY) {
+    if (type == MUSE_CHAT_EV_REPLY) {
         captions++;
         strlcpy(last_caption, text ? text : "", sizeof(last_caption));
     }
-    if (type == MUSE_HATCH_EV_DONE) {
+    if (type == MUSE_CHAT_EV_DONE) {
         done_events++;
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
 static int console_finals;
 static char console_final[64];   /* the last "final" line's text */
-void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
+void muse_chat_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
     if (!strcmp(type, "final")) {
@@ -127,8 +127,8 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
     else console_fields[0] = '\0';
     va_end(args);
 }
-void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
-bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
+void muse_chat_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+bool muse_chat_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
@@ -142,7 +142,7 @@ static void turn_fail(const char *text) {
     turn_finish();
 }
 static bool ensure_connected() { return true; }
-bool muse_hatch_configured() { return true; }
+bool muse_chat_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 static void on_dictation_end(bool) {}
 static void log_marks() {}
@@ -1704,9 +1704,9 @@ static void caption_lookup_shows_nothing_once_taken_back() {
     begin();
     streamed("reply", "Draft answer");
     char page[64] = "stale";
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && page[0]);
     row("message.assistant", "reply", R"("display_text":"")");
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && !page[0]);
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1874,7 +1874,7 @@ static void message_given_text_after_another_is_the_caption() {
     start_tts();
     assert(s_turn.tts_msg == 0);
     char page[64] = "";
-    assert(muse_hatch_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    assert(muse_chat_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -2962,7 +2962,7 @@ int main(int argc, char **argv) {
 
 
 class ChatSessionStart(unittest.TestCase):
-    """The production muse_hatch_start() with allocations that can fail."""
+    """The production muse_chat_start() with allocations that can fail."""
 
     @classmethod
     def setUpClass(cls):
@@ -2974,7 +2974,7 @@ class ChatSessionStart(unittest.TestCase):
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
         streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
-        start = source.index('extern "C" void muse_hatch_start(void)')
+        start = source.index('extern "C" void muse_chat_start(void)')
         start = source[start:source.index('\n}\n', start) + 3]
         code = r'''
 #include <cassert>
@@ -2987,7 +2987,7 @@ class ChatSessionStart(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test", *last_error;
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
 typedef void *QueueHandle_t;
@@ -3016,20 +3016,20 @@ static int next_handle;
 static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
 static QueueHandle_t xQueueCreate(int, size_t) { return &handles[next_handle++]; }
 static StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t, size_t, int) { return &handles[next_handle++]; }
-static void hatch_task(void *) {}
+static void chat_task(void *) {}
 static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *, int, void *, int, void *, int, int) {
-    assert(fn == hatch_task);
+    assert(fn == chat_task);
     tasks++;
     return task_result;
 }
 ''' + start + r'''
 static void started() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(tasks == 1 && !last_error && line_allocs == MAX_STREAMS && lines_live == MAX_STREAMS);
     for (const auto &s : s_streams) assert(s.line && s.cap == NDJSON_LINE_MAX);
 }
 static void failed() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(last_error && strstr(last_error, "start failed") && lines_live == 0);
     for (const auto &s : s_streams) assert(!s.line);
 }
@@ -3113,7 +3113,7 @@ class ChatSessionLineBuffers(unittest.TestCase):
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test";
 static int skipped;
 #define ESP_LOGW(tag, fmt, ...) ((void)(tag), skipped++)

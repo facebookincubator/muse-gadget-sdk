@@ -467,7 +467,7 @@ static void test_mint_auth_failure_is_not_retried(void) {
 static void test_authorization_header_failure_sends_nothing(void) {
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     g_auth_fail_mask = ~0u;
     for (int i = 0; i < MAX_FAKE_RESPONSES; i++) fake_queue_response(401, "");
 
@@ -476,7 +476,7 @@ static void test_authorization_header_failure_sends_nothing(void) {
     CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
           "refresh token leg");
     CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms");
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED, "Muse account lookup");
+    CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED, "Muse account lookup");
     CHECK(g_request_count == 0, "%d requests sent without Authorization", g_request_count);
     CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
     expect_empty_tokens(&tokens);
@@ -554,7 +554,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
     };
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     vm_api_set_sdk_token("mgst_token");
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         fake_reset();
@@ -565,7 +565,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
         CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
               "refresh token leg: %s", targets[i]);
         CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms: %s", targets[i]);
-        CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED,
+        CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED,
               "Muse account lookup: %s", targets[i]);
         CHECK(g_request_count == 5, "%s: %d requests", targets[i], g_request_count);
         for (int j = 0; j < g_request_count; j++) {
@@ -1432,8 +1432,8 @@ static void test_set_base_url_changes_fetch_target(void) {
     // Muse voice boards have their own account client, with no base override.
     fake_reset();
     fake_queue_response(200, vm_body);
-    muse_hatch_vm_t vm = {0};
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == 0,
+    muse_account_vm_t vm = {0};
+    CHECK(muse_account_api_find_vm("access", "", &vm) == 0,
           "Muse account lookup failed");
     CHECK(g_request_count == 1, "Muse account request count=%d", g_request_count);
     expect_url(&g_requests[0], "/fetch_vms");
