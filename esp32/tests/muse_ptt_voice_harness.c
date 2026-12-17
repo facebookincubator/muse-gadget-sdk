@@ -985,7 +985,9 @@ static void client_starts_at_third_write(void) {
     if(writes==4) resume_frame=frame;
 }
 /* 264-267: the clip's writes apart from a call's own, and a client's reply that stops it at its third. */
-static void count_call_clip_writes(void) { if(s_clip_playing) ++clip_writes; }
+static void count_call_clip_writes(void) { if(s_clip_playing) { note_first_write(); ++clip_writes; } }
+/* 299: Wi-Fi back from its nap two seconds into the call's wait. */
+static void wifi_back_at_100(void) { if(frame==100) ready=true; }
 static void client_stops_clip_at_third_write(void) {
     if(!s_clip_playing) return;
     clip_write_check();
@@ -1178,7 +1180,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || scenario==298 || scenario==299) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1539,7 +1541,7 @@ int main(int argc,char **argv) {
                 assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
                 xQueueSend(&queue,&e,0);
-                ready=false;
+                ready=false; wifi_off=true;   /* nothing to wait for (298: Wi-Fi napping, so the call gets its ten seconds) */
                 terminate_task=true; terminate_after=frame+60;
                 if(!setjmp(finish)) voice_task(NULL);
                 terminate_task=false; on_write=NULL;
@@ -1584,7 +1586,7 @@ int main(int argc,char **argv) {
                 assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
                 assert(keep_call(&e) && s_call_kept && clip_queued());   /* kept isn't started */
-                if(scenario==266) ready=false;
+                if(scenario==266) { ready=false; wifi_off=true; }
                 terminate_task=true; terminate_after=frame+60;
                 if(!setjmp(finish)) voice_task(NULL);
                 terminate_task=false; on_read=NULL; on_write=NULL;
@@ -1598,6 +1600,32 @@ int main(int argc,char **argv) {
                     assert(!starts && !claim_aborts && clip_writes==11 && write_ends==1);
                 }
                 assert(!clip_queued() && !muse_voice_clip_pending() && !client_playing && !speaker_claimed);
+            }
+#else
+            assert(0);
+#endif
+        } else if(scenario==298 || scenario==299) {
+#if CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_MUSE_REALTIME_VOICE
+            /* A clip on an idle speaker with a hands-free call asked for while Wi-Fi naps (main's ten-second wait):
+             * the call still decides first. 298: Wi-Fi never comes back, so the sound sits out the whole wait and
+             * plays whole once the call is dropped, not before. 299: Wi-Fi returns inside the wait, and the call
+             * that starts then drops the sound that sat behind it. */
+            on_write=count_call_clip_writes;
+            if(scenario==299) on_read=wifi_back_at_100;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+            xQueueSend(&queue,&e,0);
+            ready=false;   /* connecting: napping, not off */
+            terminate_task=true; terminate_after=frame+(scenario==298?600:200);
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL; on_read=NULL;
+            assert(wifi_applies==1 && !s_call_kept && !clip_queued() && !muse_voice_clip_pending());
+            if(scenario==298) {
+                assert(!starts && clip_writes==11 && write_ends==1);
+                assert(first_write_frame>=500);   /* ten seconds of 20 ms passes before its first chunk */
+            } else {
+                assert(starts==1 && !ptt_starts && ended_event && !clip_queued_at_start);
+                assert(!clip_writes && !write_ends);
             }
 #else
             assert(0);

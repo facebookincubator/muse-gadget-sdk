@@ -250,7 +250,7 @@ class StopWatchPTT(unittest.TestCase):
         # A clip behind a client's reply with a hands-free call kept for the loop (264), and one put back
         # behind the reply that stopped it, the call asked for while that reply plays (265): the call takes
         # the speaker and the sound is gone by the time it starts, so neither plays after it. A kept call
-        # that can't start, Muse out of reach, leaves the sound to play after the reply (266), and one
+        # that can't start, Wi-Fi off, leaves the sound to play after the reply (266), and one
         # queued once a call is under way still waits the call out (267).
         for scenario in (264, 265, 266, 267):
             with self.subTest(scenario=scenario):
@@ -259,6 +259,13 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_call_asked_for_that_cant_start_leaves_a_waiting_clip(self):
         # On an idle speaker: the call decides first, and the sound plays whole after it (268).
         self.run_case('voice', 268, board=1, realtime=1, ble=1)
+
+    def test_a_clip_sits_out_a_call_waiting_for_wifi(self):
+        # Wi-Fi napping: the call gets its ten seconds first (298, it never starts and the sound plays whole
+        # after it; 299, Wi-Fi returns inside the wait and the starting call drops the sound).
+        for scenario in (298, 299):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=1, ble=1)
 
     def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
         # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280),
