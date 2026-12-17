@@ -4575,7 +4575,7 @@ static void hatch_task(void *arg)
         }
 #endif
         pending_expire(now_us());   /* connected or not */
-#if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
         cr_handback_poll();   /* connected or not */
 #endif
         if (!s_connected) {
