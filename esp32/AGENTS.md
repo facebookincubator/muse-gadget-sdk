@@ -3574,18 +3574,22 @@ For app authoring and the guide to send Muse, see
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
 - LVGL 9.6.0's `src/draw/lv_draw_image.c` (`lv_image_buf_get_transformed_area`)
-  transforms a scaled image's last pixel's own corner where 9.5 took its outer
-  corner, so the image's area ends a source pixel short of its far edge and
-  nothing under its last column and row is drawn (an 8 px picture stretched
-  over 232 px drew 203). `cmake/lvgl_transform_fix.cmake` compiles a copy with
-  9.5's corners too, beside the row walks (`muse_lvgl_fixes_target` swaps both
-  copies into a target: the firmware's LVGL component and the simulator's), and
-  configure stops unless the corners match once and the copy has its pinned
+  transforms an image's last pixel's own corner where 9.5 took its outer
+  corner. 9.6 changed its pivot (a percentage of `w - 1`) and pixel-centre
+  sampling with it, which suit turned and shrunk images, but an image enlarged
+  without turning ends a source pixel short of its far edge and nothing under
+  its last column and row is drawn (an 8 px picture stretched over 232 px drew
+  203). `cmake/lvgl_transform_fix.cmake` compiles a copy that takes the outer
+  corner on each axis an unturned image is enlarged along, and 9.6.0's corners
+  otherwise, beside the row walks (`muse_lvgl_fixes_target` swaps both copies
+  into a target: the firmware's LVGL component and the simulator's).
+  Configure stops unless the corners match once and the copy has its pinned
   sha256. LVGL's master still has the last-pixel corners. **On an LVGL version
   bump**, check whether the release fixed it (then drop the edit) or re-derive
   the edit and the hash (`tests/test_lvgl_transform_fix.py` runs it on
   `tests/vectors/lvgl/image_area_9.6.0.c`; the simulator's
-  `muse_image_transform` draws such an image and reads the frame back).
+  `muse_image_transform` draws an enlarged, a turned and a shrunk image and
+  reads the frame back).
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much

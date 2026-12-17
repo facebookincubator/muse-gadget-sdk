@@ -266,9 +266,10 @@ file(WRITE "${OUT}" "${code}")
 
 
 class LvglImageAreaFix(unittest.TestCase):
-    """LVGL 9.6.0's lv_image_buf_get_transformed_area transforms the last pixel's own corner (w - 1, h - 1), so a
-    scaled image's area ends a source pixel short of its far edge and nothing under its last column and row is drawn
-    (the simulator's muse_image_transform test renders it). The build's edit gives back 9.5's outer corners."""
+    """LVGL 9.6.0's lv_image_buf_get_transformed_area transforms the last pixel's own corner (w - 1, h - 1), so an
+    image enlarged without turning ends a source pixel short of its far edge and nothing under its last column and row
+    is drawn. The build's edit takes the outer corner (9.5's) on each enlarged axis of an unturned image only; turned
+    images and shrunk axes keep 9.6.0's corners (the simulator's muse_image_transform test draws all three)."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -286,18 +287,18 @@ class LvglImageAreaFix(unittest.TestCase):
         return subprocess.run([self.cmake, f"-DFIX={FIX}", f"-DIN={src}", f"-DOUT={out}", "-P",
                                str(self.tmp / "apply.cmake")], capture_output=True, text=True)
 
-    def test_the_outer_corners_less_one(self) -> None:
+    def test_only_an_unturned_enlarged_axis_takes_the_outer_corner(self) -> None:
         out = self.tmp / "area.c"
         r = self.apply(AREA_VECTOR, out)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         fixed = out.read_text()
-        self.assertIn("{w, 0},", fixed)
-        self.assertIn("{0, h},", fixed)
-        self.assertIn("{w, h},", fixed)
-        self.assertNotIn("{w - 1, h - 1},", fixed)
-        self.assertEqual(fixed.count("p[2].x, p[3].x) - 1;"), 1)
-        self.assertEqual(fixed.count("p[2].y, p[3].y) - 1;"), 1)
-        # the unscaled case (w - 1, h - 1 at once) is left as it is
+        self.assertIn("bool far_x = angle == 0 && scale_x > LV_SCALE_NONE;", fixed)
+        self.assertIn("bool far_y = angle == 0 && scale_y > LV_SCALE_NONE;", fixed)
+        self.assertIn("{far_x ? w : w - 1, far_y ? h : h - 1},", fixed)
+        self.assertEqual(fixed.count("p[2].x, p[3].x) - (far_x ? 1 : 0);"), 1)
+        self.assertEqual(fixed.count("p[2].y, p[3].y) - (far_y ? 1 : 0);"), 1)
+        self.assertNotIn("{w, h},", fixed)   # never the outer corner whatever the transform
+        # the unscaled, unturned case (w - 1, h - 1 at once) is left as it is
         self.assertIn("res->x2 = w - 1;", fixed)
 
     def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:

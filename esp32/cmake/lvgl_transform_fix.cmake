@@ -310,31 +310,40 @@ function(muse_lvgl_transform_fix_file src dir out_var)
             "sha256 ${fixed_sha}. Re-check lv_draw_sw_transform.c and cmake/lvgl_transform_fix.cmake "
             "(esp32/AGENTS.md, Configuration gotchas).")
     endif()
-    set(out "${dir}/lv_draw_sw_transform.c")
+    muse_lvgl_fix_write("${src}" "${dir}/lv_draw_sw_transform.c" "${code}")
+    set(${out_var} "${dir}/lv_draw_sw_transform.c" PARENT_SCOPE)
+endfunction()
+
+# Writes a fixed copy's text to `out` when it changed (so its object rebuilds only
+# then), and makes `src` and this file configure dependencies. The hash is of the
+# text: on Windows file(WRITE) stores it with CRLF line ends, which compile the
+# same, so the file on disk isn't hashed.
+function(muse_lvgl_fix_write src out code)
     set(previous "")
     if(EXISTS "${out}")
         file(READ "${out}" previous)
     endif()
-    # The hash is of the text: on Windows file(WRITE) stores it with CRLF line
-    # ends, which compile the same, so the file on disk isn't hashed.
     if(NOT previous STREQUAL code)
         file(WRITE "${out}" "${code}")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}" "${CMAKE_CURRENT_LIST_FILE}")
-    set(${out_var} "${out}" PARENT_SCOPE)
 endfunction()
 
 # LVGL 9.6.0's lv_image_buf_get_transformed_area transforms the image's last
 # pixel's own corner, (w - 1, h - 1), where 9.5 transformed its outer corner,
-# (w, h), and took one off after. A scaled image's area then ends one source
-# pixel short of its far edge: nothing under its last column and row is drawn.
-# An 8 px picture covering a 230 px tile drew 201 px of it; a photo loses a
-# pixel or less. The build compiles a copy of lv_draw_image.c with 9.5's
-# corners (muse_lvgl_image_area_fix_text), as for the row walks above, and
-# checks the copy's sha256 (9.6.0's file with only that edit). LVGL's master
-# still has the last-pixel corners: on an LVGL version bump, check the release
-# (then drop the fix) or re-derive the edit and the hash.
-set(MUSE_LVGL_IMAGE_AREA_FIX_SHA256 "d0b1838fb8519583d18b6ac065bbbd6388e2c888dcd90a3989e676534f05c6bb")
+# (w, h), and took one off after. 9.6 made that change together with its pivot
+# (a percentage of w - 1) and pixel-centre sampling, which suit it for turned
+# and shrunk images. But an image enlarged without turning ends one source
+# pixel short of its far edge: nothing under its last column and row is drawn
+# (an 8 px picture stretched over 232 px drew 203 of them). The build compiles a
+# copy of lv_draw_image.c (muse_lvgl_image_area_fix_text), as for the row walks
+# above, that takes the outer corner on each axis an unturned image is enlarged
+# along, where the renderer repeats the last pixel up to it; a turned image and
+# a shrunk axis keep 9.6.0's corners. The build checks the copy's sha256 (9.6.0's
+# file with only that edit). LVGL's master still has the last-pixel corners: on
+# an LVGL version bump, check the release (then drop the fix) or re-derive the
+# edit and the hash.
+set(MUSE_LVGL_IMAGE_AREA_FIX_SHA256 "681e2a2abaf9cca57377258196d0886d78722207b7863653108968b703c77c66")
 set(_muse_lvgl_area_old "    lv_point_t p[4] = {
         {0, 0},
         {w - 1, 0},
@@ -349,22 +358,25 @@ set(_muse_lvgl_area_old "    lv_point_t p[4] = {
     res->x2 = LV_MAX4(p[0].x, p[1].x, p[2].x, p[3].x);
     res->y1 = LV_MIN4(p[0].y, p[1].y, p[2].y, p[3].y);
     res->y2 = LV_MAX4(p[0].y, p[1].y, p[2].y, p[3].y);")
-set(_muse_lvgl_area_new "    /* muse fix: the image's outer corners, as LVGL 9.5 had them (the last pixel's own corner leaves a whole
-     * source pixel's extent out of the area after an upscale) */
+set(_muse_lvgl_area_new "    /* muse fix: an unturned image enlarged along an axis ends at its last pixel's far edge there, as in LVGL 9.5
+     * (the renderer repeats the last pixel up to it; the last pixel's own corner leaves a whole source pixel's extent
+     * out). A turned image and a shrunk axis keep 9.6.0's corners, which match its pivot and sampling. */
+    bool far_x = angle == 0 && scale_x > LV_SCALE_NONE;
+    bool far_y = angle == 0 && scale_y > LV_SCALE_NONE;
     lv_point_t p[4] = {
         {0, 0},
-        {w, 0},
-        {0, h},
-        {w, h},
+        {far_x ? w : w - 1, 0},
+        {0, far_y ? h : h - 1},
+        {far_x ? w : w - 1, far_y ? h : h - 1},
     };
     lv_point_transform(&p[0], angle, scale_x, scale_y, pivot, true);
     lv_point_transform(&p[1], angle, scale_x, scale_y, pivot, true);
     lv_point_transform(&p[2], angle, scale_x, scale_y, pivot, true);
     lv_point_transform(&p[3], angle, scale_x, scale_y, pivot, true);
     res->x1 = LV_MIN4(p[0].x, p[1].x, p[2].x, p[3].x);
-    res->x2 = LV_MAX4(p[0].x, p[1].x, p[2].x, p[3].x) - 1;
+    res->x2 = LV_MAX4(p[0].x, p[1].x, p[2].x, p[3].x) - (far_x ? 1 : 0);
     res->y1 = LV_MIN4(p[0].y, p[1].y, p[2].y, p[3].y);
-    res->y2 = LV_MAX4(p[0].y, p[1].y, p[2].y, p[3].y) - 1;")
+    res->y2 = LV_MAX4(p[0].y, p[1].y, p[2].y, p[3].y) - (far_y ? 1 : 0);")
 
 function(muse_lvgl_image_area_fix_text code out_var)
     muse_lvgl_transform_count("${code}" "${_muse_lvgl_area_old}" n)
@@ -389,16 +401,8 @@ function(muse_lvgl_image_area_fix_file src dir out_var)
             "the corner edit: sha256 ${fixed_sha}. Re-check lv_draw_image.c and cmake/lvgl_transform_fix.cmake "
             "(esp32/AGENTS.md, Configuration gotchas).")
     endif()
-    set(out "${dir}/lv_draw_image.c")
-    set(previous "")
-    if(EXISTS "${out}")
-        file(READ "${out}" previous)
-    endif()
-    if(NOT previous STREQUAL code)
-        file(WRITE "${out}" "${code}")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}" "${CMAKE_CURRENT_LIST_FILE}")
-    set(${out_var} "${out}" PARENT_SCOPE)
+    muse_lvgl_fix_write("${src}" "${dir}/lv_draw_image.c" "${code}")
+    set(${out_var} "${dir}/lv_draw_image.c" PARENT_SCOPE)
 endfunction()
 
 # Both fixes for a target that compiles LVGL from `lvgl_dir` (its source tree), their copies under `dir`.
@@ -430,7 +434,7 @@ function(muse_lvgl_transform_fix_target target fixed src)
         endif()
     endforeach()
     if(NOT swapped EQUAL 1)
-        message(FATAL_ERROR "LVGL transform fix: ${src_name} isn't in ${target}'s sources "
+        message(FATAL_ERROR "LVGL fix: ${src_name} isn't in ${target}'s sources "
                             "once (${swapped}): update cmake/lvgl_transform_fix.cmake.")
     endif()
     set_property(TARGET ${target} PROPERTY SOURCES ${new_srcs})
@@ -466,13 +470,13 @@ if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
             if(NOT "${_muse_lvgl_major}.${_muse_lvgl_minor}.${_muse_lvgl_patch}" STREQUAL
                "${MUSE_LVGL_TRANSFORM_FIX_VERSION}")
                 message(FATAL_ERROR
-                    "LVGL is ${_muse_lvgl_major}.${_muse_lvgl_minor}.${_muse_lvgl_patch}, the transform fix was "
-                    "made for ${MUSE_LVGL_TRANSFORM_FIX_VERSION}: re-check lv_draw_sw_transform.c and update "
-                    "cmake/lvgl_transform_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
+                    "LVGL is ${_muse_lvgl_major}.${_muse_lvgl_minor}.${_muse_lvgl_patch}, the transform fixes were "
+                    "made for ${MUSE_LVGL_TRANSFORM_FIX_VERSION}: re-check lv_draw_sw_transform.c and lv_draw_image.c "
+                    "and update cmake/lvgl_transform_fix.cmake (esp32/AGENTS.md, Configuration gotchas).")
             endif()
         endif()
         muse_lvgl_fixes_target(${_muse_lvgl_lib} "${_muse_lvgl_dir}" "${CMAKE_BINARY_DIR}/lvgl_transform_fix")
-        message(STATUS "LVGL ${MUSE_LVGL_TRANSFORM_FIX_VERSION}: image transform reads kept inside the source "
-                       "(cmake/lvgl_transform_fix.cmake)")
+        message(STATUS "LVGL ${MUSE_LVGL_TRANSFORM_FIX_VERSION}: image transform reads kept inside the source, "
+                       "enlarged images drawn to their far edge (cmake/lvgl_transform_fix.cmake)")
     endif()
 endif()
