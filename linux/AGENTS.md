@@ -194,9 +194,10 @@ never has a command's parameters, output or error message.
   A Pi has no button, so the app's own confirmation stands in for it, and BLE
   only advertises while `musegadget pair` runs.
 - The BLE name is `MuseGadget` plus the last six hex digits of the identity,
-  with **no hyphen**: the apps compare the text after the prefix with the six
-  hex digits that end the node id. `get_device_info` must report
-  `model: "hatch_link"`.
+  uppercase, with no hyphen; the ESP32 SDK advertises `MuseGadget-XXXXXX`.
+  The apps take either: they match the prefix in any case and drop a `-` or
+  space after it. They read the node id from `get_device_info`, never from
+  the name. `get_device_info` must report `model: "hatch_link"`.
 - Node ids: a new pairing offers `gadget-` and those six digits (lowercase)
   in `get_device_info` and the transcript, and stores the id in
   `pairing.json` with the tokens it was issued for. That stored id is the one
