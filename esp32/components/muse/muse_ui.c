@@ -3856,6 +3856,7 @@ static void update_chrome(float now)
             .paired = paired,
             .token = muse_link_token_stored(),
             .talks = mic,
+            .on_show = !s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face),
             .name = b.name,
         };
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE

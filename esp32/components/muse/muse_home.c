@@ -1221,9 +1221,11 @@ void muse_home_tick(const muse_home_state_t *st)
     }
     set_label(s_time, buf);
 
-    /* The state line: a fresh caption, else the link's state, else the date. */
+    /* The state line: a fresh caption, else the link's state, else the date.
+     * Covered (Settings over the face), the caption isn't read: its window
+     * and a pending hint's stay start when the home is back on show. */
     uint32_t now = lv_tick_get();
-    if (muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
+    if (st->on_show && muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
         s_caption_at = now;
         muse_mode_t m = muse_state_mode(NULL);
         s_caption_turn = m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING;
@@ -1240,7 +1242,9 @@ void muse_home_tick(const muse_home_state_t *st)
     if (s_caption[0] && lv_tick_diff(now, s_caption_at) < CAPTION_SHOW_MS && !(s_locked && s_caption_turn)) {
         line = s_caption;
         color = COLOR_TEXT;
-        muse_state_caption_shown();   /* the state line has it: a pending hint's stay runs */
+        if (st->on_show) {
+            muse_state_caption_shown();   /* the state line has it on show: a pending hint's stay runs */
+        }
     } else if (!st->token) {
         line = "";   /* not set up: the name has the date line */
     } else if (st->link) {

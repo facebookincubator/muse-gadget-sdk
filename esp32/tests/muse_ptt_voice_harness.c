@@ -213,6 +213,10 @@ void muse_state_set_progress(float v) {
 void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
+uint32_t muse_state_set_caption_owned(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    return 1;
+}
 static uint32_t hint_ms;
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
 void muse_state_set_hint_for(const char *text,uint32_t ms) { hint_ms=ms; muse_state_set_hint(text); }
