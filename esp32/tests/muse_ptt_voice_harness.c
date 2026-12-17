@@ -876,9 +876,10 @@ static esp_err_t clip_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_hand
     (void)spk; (void)mic; return ESP_OK;
 }
 static uint32_t clip_live = 7;   /* the session open now: the clips' fence */
-static bool mute_in_fence;   /* 257: the mute listener runs as the clip is being queued */
+static bool mute_in_fence, mute_blip_in_fence;   /* 257: the mute listener runs as the clip is being queued */
 static bool clip_fence(uint32_t token) {
     if(mute_in_fence) { mute_in_fence=false; volume_pct=0; muse_voice_clip_mute_changed(); }
+    if(mute_blip_in_fence) { mute_blip_in_fence=false; volume_pct=0; muse_voice_clip_mute_changed(); volume_pct=20; muse_voice_clip_mute_changed(); }
     return token==clip_live;
 }
 static int first_write_frame = -1, first_write_seq = -1;
@@ -1181,7 +1182,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=305)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=306)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1727,6 +1728,14 @@ int main(int argc,char **argv) {
             volume_pct=20;
             play_clip();
             assert(!writes);
+        } else if(scenario==306) {
+            /* A mute undone while the clip is being queued still refuses it: it isn't queued at all. */
+            mute_blip_in_fence=true;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(volume_pct==20 && !clip_queued() && !muse_voice_clip_pending());
+            play_clip();
+            assert(!writes);
+            free(pcm);
         } else if(scenario==255) {
             /* A mute undone before the chunk it came in has played stops the clip for good. */
             on_write=mute_blip_in_third_write;

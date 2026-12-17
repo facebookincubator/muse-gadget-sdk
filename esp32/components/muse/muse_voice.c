@@ -407,6 +407,7 @@ static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
 static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, the one playing's too */
+static volatile uint32_t s_clip_mutes;   /* under s_clip_mux: mutes alone, so a press can't look like one */
 /* The stops a clip goes on after, told apart by identity (clip_stop returns these very arrays), not by their text. */
 static const char CLIP_FOR_CLIENT_REPLY[] = "client reply";
 static const char CLIP_FOR_CALL[] = "a call asked for";   /* waits: one that starts drops it (run_call, muse_voice_clip_call_started) */
@@ -414,18 +415,20 @@ static const char CLIP_FOR_MUSE_REPLY[] = "reply from Muse";
 #define clip_queued() (s_clip != NULL)
 /* A talk press, a mute or a call starting stops a sound for good: one waiting to go on after a reply too, not
  * only one playing. */
-static void clip_drop(const char *why)
+static void clip_drop_muted(const char *why, bool mute)
 {
     taskENTER_CRITICAL(&s_clip_mux);
     int16_t *clip = s_clip;
     s_clip = NULL;
     s_clip_drops++;   /* and one playing now doesn't go on after a reply */
+    s_clip_mutes += mute;
     taskEXIT_CRITICAL(&s_clip_mux);
     if (clip) {
         ESP_LOGI(TAG, "sound.play: dropped for %s", why);
     }
     free(clip);
 }
+#define clip_drop(why) clip_drop_muted(why, false)
 #define clip_drop_for_press() clip_drop("a talk press")
 /* A client's capture reads the mic for as long as it runs: the clip's tail is its, not a later press's to settle. */
 #define clip_drop_for_capture() (clip_drop("a client's capture"), s_clip_settle = 0)
@@ -3674,7 +3677,7 @@ void muse_voice_clip_call_started(void)
 void muse_voice_clip_mute_changed(void)
 {
     if (muse_voice_clip_muted()) {
-        clip_drop("a mute");
+        clip_drop_muted("a mute", true);
     }
 }
 
@@ -3709,7 +3712,7 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
     if (!pcm || !frames || !fence || !muse_voice_clip_supported()) {
         return MUSE_VOICE_CLIP_UNSUPPORTED;
     }
-    uint32_t drops = s_clip_drops;
+    uint32_t mutes = s_clip_mutes;
     if (muse_voice_clip_muted()) {
         return MUSE_VOICE_CLIP_MUTED;
     }
@@ -3721,6 +3724,8 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
     taskENTER_CRITICAL(&s_clip_mux);
     if (atomic_load(&s_shutdown)) {
         r = MUSE_VOICE_CLIP_UNSUPPORTED;   /* shutting down: the speaker isn't available, failed power-off or not */
+    } else if (s_clip_mutes != mutes) {
+        r = MUSE_VOICE_CLIP_MUTED;   /* muted as it was being queued, undone or not: it isn't queued at all */
     } else if (atomic_load(&s_notes_owner) != owner) {
         r = MUSE_VOICE_CLIP_STALE;
     } else if (!s_clip && !s_clip_playing) {
@@ -3733,17 +3738,6 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
         r = MUSE_VOICE_CLIP_QUEUED;
     }
     taskEXIT_CRITICAL(&s_clip_mux);
-    if (r == MUSE_VOICE_CLIP_QUEUED && s_clip_drops != drops && muse_voice_clip_muted()) {
-        /* Muted as it was being queued: it goes, as one already queued would. */
-        taskENTER_CRITICAL(&s_clip_mux);
-        if (s_clip == pcm) {
-            s_clip = NULL;
-            r = MUSE_VOICE_CLIP_MUTED;   /* still the caller's */
-        } else {
-            s_clip_drops++;   /* the voice task has it: it stops at its next chunk */
-        }
-        taskEXIT_CRITICAL(&s_clip_mux);
-    }
     if (r == MUSE_VOICE_CLIP_QUEUED) {
         muse_state_nudge();
     }

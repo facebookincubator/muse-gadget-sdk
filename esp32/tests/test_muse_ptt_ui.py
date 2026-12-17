@@ -323,6 +323,8 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_mute_as_a_clip_is_queued_refuses_it(self):
         self.run_case('voice', 257, board=1, realtime=0)
+        # One undone again inside that window refuses it too (306).
+        self.run_case('voice', 306, board=1, realtime=0)
 
     def test_a_mute_undone_within_one_chunk_stops_a_clip_for_good(self):
         self.run_case('voice', 255, board=1, realtime=0)
