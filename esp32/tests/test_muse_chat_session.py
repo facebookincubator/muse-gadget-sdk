@@ -48,8 +48,9 @@ class ChatSession(unittest.TestCase):
         chat = source[source.index('static void option_unsent('):source.index('static void on_dictation_line(')]
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
-        tts = source.index('static void start_tts(void)')
-        start_tts = source[tts:source.index('\n}\n', tts) + 3]
+        # The muse_tts.h hook (provider, tts_speak, tts_pump) and start_tts.
+        tts = source.index('/* ---- Speaking replies (muse_tts.h)')
+        start_tts = source[tts:source.index('\n}\n', source.index('static void start_tts(void)')) + 3]
         # The voice task's caption lookup, with the playback-cursor helpers it uses.
         lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
         frames = source.index('static uint32_t reply_frames(')
@@ -75,8 +76,10 @@ class ChatSession(unittest.TestCase):
 #include "muse_review.h"
 #include "muse_text.h"
 #endif
+#include "muse_tts.h"
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
 ''' + constants + types + r'''
 static turn_t s_turn;
 static pending_t s_pending;
@@ -98,8 +101,10 @@ static char last_caption[EV_TEXT];
 static int done_events;
 static int64_t clock_us = 12345;
 static char done_text[EV_TEXT], console_type[32], console_fields[128];
-enum mark_t { M_TEXT, M_DONE, M_SENT };
+enum mark_t { M_TEXT, M_DONE, M_SENT, M_MP3 };
 static void mark(mark_t) {}
+static int mp3_inits;   /* tts_speak() resets the decoder for each spoken message */
+extern "C" void mp3dec_init(mp3dec_t *dec) { memset(dec, 0, sizeof(*dec)); mp3_inits++; }
 static int64_t now_us() { return clock_us; }
 static void emit(muse_hatch_ev_t type, const char *text) {
     if (s_turn.text) return;
@@ -298,6 +303,107 @@ static void paced_to_the_kept_text() {
     voice_reply({"Short reply"});   /* nothing left out: paced as before */
     start_tts();
     assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    s_turn.texts = nullptr;
+}
+/* A muse_tts.h provider: records what it's asked, hands over `fake_mp3`. */
+static char tts_text[TEXT_MAX];
+static int tts_starts, tts_cancels;
+static bool tts_accepts = true;
+static muse_tts_state_t tts_st = MUSE_TTS_RUNNING;
+static const uint8_t *fake_mp3;
+static size_t fake_mp3_len, fake_mp3_off;
+static bool fake_start(const char *text) {
+    tts_starts++;
+    strlcpy(tts_text, text, sizeof(tts_text));
+    return tts_accepts;
+}
+static size_t fake_read(uint8_t *buf, size_t len) {
+    size_t n = fake_mp3_len - fake_mp3_off < len ? fake_mp3_len - fake_mp3_off : len;
+    memcpy(buf, fake_mp3 + fake_mp3_off, n);
+    fake_mp3_off += n;
+    return n;
+}
+static muse_tts_state_t fake_state(void) { return tts_st; }
+static void fake_cancel(void) { tts_cancels++; }
+static const muse_tts_provider_t fake_tts = {fake_start, fake_read, fake_state, fake_cancel};
+static void tts_reset(const uint8_t *mp3, size_t len, muse_tts_state_t st, bool accepts) {
+    tts_starts = tts_cancels = 0;
+    tts_text[0] = '\0';
+    tts_accepts = accepts;
+    tts_st = st;
+    fake_mp3 = mp3;
+    fake_mp3_len = len;
+    fake_mp3_off = 0;
+    if (!s_turn.mp3) s_turn.mp3 = static_cast<uint8_t *>(malloc(MP3_BUF));
+}
+static void spoken_by_the_provider() {
+    /* A provider takes the reply: the message waits on its MP3, not on silence. */
+    static const uint8_t mp3[300] = {0xff, 0xfb};
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(mp3, sizeof(mp3), MUSE_TTS_RUNNING, true);
+    voice_reply({"Hello there"});
+    start_tts();
+    const msg_t &m = s_turn.msgs[0];
+    assert(tts_starts == 1 && !strcmp(tts_text, "Hello there"));
+    assert(m.tts == TTS_ACTIVE && s_turn.tts_msg == 0 && s_turn.spoken && !s_turn.silent);
+    assert(m.pcm_frames == 0 && m.pcm_start == s_turn.pcm_out && mp3_inits > 0);
+    /* Its bytes move into the session's MP3 buffer; the end waits for DONE. */
+    tts_pump();
+    assert(s_turn.mp3_len == sizeof(mp3) && !memcmp(s_turn.mp3, mp3, sizeof(mp3)) && !s_turn.mp3_ended);
+    tts_st = MUSE_TTS_DONE;
+    tts_pump();
+    assert(s_turn.mp3_ended && s_turn.mp3_len == sizeof(mp3));
+    /* The turn ends: the request is dropped. */
+    tts_cancel();
+    assert(tts_cancels == 1 && !s_turn.spoken);
+    tts_cancel();   /* not speaking: the provider isn't called again */
+    assert(tts_cancels == 1);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
+static void provider_declines_or_fails() {
+    /* Declined: shown in silence at reading pace, as without a provider. */
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(nullptr, 0, MUSE_TTS_IDLE, false);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken);
+    assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    /* Failed before any audio: the same silent pacing takes over. */
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(s_turn.spoken && !s_turn.silent);
+    tts_st = MUSE_TTS_FAILED;
+    tts_pump();
+    assert(s_turn.silent && !s_turn.spoken);
+    assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    /* Failed after some audio: what arrived plays, then the message ends. */
+    static const uint8_t part[100] = {0xff, 0xfb};
+    tts_reset(part, sizeof(part), MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    tts_pump();
+    tts_st = MUSE_TTS_FAILED;
+    tts_pump();
+    assert(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == sizeof(part));
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
+static void provider_must_be_whole() {
+    /* A provider missing a function is refused: replies stay text. */
+    muse_tts_provider_t partial = fake_tts;
+    partial.cancel = nullptr;
+    muse_tts_set_provider(&partial);
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 0 && s_turn.silent && !s_turn.spoken);
+    /* No provider at all: the same. */
+    muse_tts_set_provider(nullptr);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 0 && s_turn.silent);
     s_turn.texts = nullptr;
 }
 static void capped_voice(bool partial) {
@@ -2149,6 +2255,9 @@ int main(int argc, char **argv) {
     case 3: cut_inside_a_character(); break;
     case 4: character_split_across_pieces(); break;
     case 5: paced_to_the_kept_text(); break;
+    case 200: spoken_by_the_provider(); break;
+    case 201: provider_declines_or_fails(); break;
+    case 202: provider_must_be_whole(); break;
     case 6: capped_voice(false); break;
     case 7: capped_voice(true); break;
     case 8: completed_voice(); break;
@@ -2441,6 +2550,15 @@ int main(int argc, char **argv) {
 
     def test_long_reply_is_paced_to_the_text_kept(self):
         self.run_case(5)
+
+    def test_tts_provider_speaks_the_reply(self):
+        self.run_case(200)
+
+    def test_tts_provider_declining_or_failing_falls_back_to_silence(self):
+        self.run_case(201)
+
+    def test_incomplete_or_missing_tts_provider_keeps_replies_text(self):
+        self.run_case(202)
 
     def test_busy_voice_without_messages_fails_at_cap(self):
         self.run_case(6)
