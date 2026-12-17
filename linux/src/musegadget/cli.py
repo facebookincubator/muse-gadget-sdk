@@ -464,7 +464,11 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"BLE name:  {ident.ble_name}")
     print(f"SDK token: {sdk_token}")
     if pairing is None:
-        print("paired:    no")
+        if config.held_pairing() is not None:
+            print("paired:    no. The Muse refused the device token after a token rotation was cut short; "
+                  "run `musegadget pair` to set up again.")
+        else:
+            print("paired:    no")
     elif problem is not None:
         print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")
     elif paired_with is not None and paired_with != hint:
