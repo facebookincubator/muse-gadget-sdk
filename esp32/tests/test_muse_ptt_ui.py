@@ -267,6 +267,13 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, board=1, realtime=1, ble=1)
 
+    def test_a_call_starting_at_a_press_settles_a_clips_tail_first(self):
+        # No hold gate before a realtime call: hands-free by the firmware's hook (300) or push-to-talk (301),
+        # none of the clip's settle goes up as call audio. A barge-in's drain in record() counts too (302).
+        self.run_case('voice', 300, board=1, realtime=1)
+        self.run_case('voice', 301, board=1, realtime=1)
+        self.run_case('voice', 302, board=1, realtime=0)
+
     def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
         # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280),
         # with press-to-toggle notes (281) and for a press in the clip's last chunk (282) too.

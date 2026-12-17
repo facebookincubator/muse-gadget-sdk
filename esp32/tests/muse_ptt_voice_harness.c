@@ -966,7 +966,7 @@ static void count_clip_writes(void) {
 static void press_at_last_write(void) { if(writes==11) push(MUSE_PTT_DOWN); }   /* 282 */
 static void stop_clip_at_third_write(void) {
     if(writes!=3) return;
-    if(scenario==290 || scenario==280 || scenario==281 || scenario==287) push(MUSE_PTT_DOWN);
+    if(scenario==290 || scenario==280 || scenario==281 || scenario==287 || scenario==300 || scenario==301) push(MUSE_PTT_DOWN);
     if(scenario==291) speaker_on=false;
     if(scenario==240) motion_quiet=true;    /* put face down */
     if(scenario==292) muse_voice_notes_forget();
@@ -1180,7 +1180,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || scenario==298 || scenario==299) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=302)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1630,6 +1630,44 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==300 || scenario==301) {
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+            /* A talk press on a lit screen stops the clip at its third chunk and starts a call at the press, with
+             * no hold gate in between: 300 the firmware's hook makes it hands-free, 301 it's push-to-talk. Either
+             * way the clip's tail and the mic's buffered reads are settled before the call takes any audio, and
+             * the sound is gone. */
+            harness_handsfree = scenario==300;
+            on_write=stop_clip_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            terminate_task=true; terminate_after=frame+60;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(writes>=3 && !clip_queued() && !muse_voice_clip_pending() && harness_handsfree_asks==1);
+            assert(starts==1 && delivered);
+            if(scenario==300) assert(free_starts==1 && !ptt_starts);
+            else assert(ptt_starts==1 && !free_starts);
+            /* The idle pass read one frame of the settle; the other nine go before the call's first audio. */
+            for(int f=0;f<=SETTLE_CHUNKS;f++) assert(!mic_at[f]);
+#else
+            assert(0);
+#endif
+        } else if(scenario==302) {
+            /* A reply's barge-in drains the clip's tail in record(), whose reads aren't idle ones: the settle
+             * counts them too, so the next press keeps all its own reads. */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && !clip_queued());
+            pre_reset();
+            ready=false;
+            assert(can_record() && s_rec);
+            push(MUSE_PTT_UP);
+            size_t got=0; char why[64]="";
+            (void)record(false,true,&got,why,sizeof(why));
+            free(s_rec); s_rec=NULL;
+            s_press_at_us=clock_us;
+            int at=frame;
+            assert(hold_gate(false));
+            assert(s_pre_fill==(size_t)(frame-at));   /* every read the press's own */
         } else if(scenario==259) {
             /* A power-off asked for while a clip waits drops it, even when the power-off fails. */
             assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);

@@ -149,11 +149,19 @@ static void slow_audio(const char *what, int64_t t0, esp_err_t err)
     }
 }
 
+/* Reads left of the settle after Muse's sound.play clip, counted down by every read whatever else is settling: its
+ * tail and the mic's reads buffered meanwhile go before a press's pre-roll, in its hold or toggle gate too (a reply's
+ * barge-in drains them in record()). */
+static int s_clip_settle;
+
 static esp_err_t voice_read(int16_t *pcm, size_t frames)
 {
     voice_fed();
     int64_t t0 = esp_timer_get_time();
     esp_err_t err = (muse_audio_read)(pcm, frames);
+    if (err == ESP_OK && s_clip_settle > 0) {
+        s_clip_settle--;   /* every read counts: a call's, a capture's and record()'s too, not only idle ones */
+    }
     slow_audio("mic read", t0, err);
     voice_fed();
     return err;
@@ -548,10 +556,6 @@ static muse_adpcm_t s_pre_enc;
 #endif
 static int16_t s_chunk[MUSE_AUDIO_CHUNK];
 static int s_settle;
-/* Reads left of the settle after Muse's sound.play clip, counted down by every read whatever else is settling: its
- * tail and the mic's reads buffered meanwhile go before a press's pre-roll, in its hold or toggle gate too (a reply's
- * barge-in drains them in record()). */
-static int s_clip_settle;
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Wake word pre-roll seeded for the next record(), whole chunks. */
@@ -637,9 +641,6 @@ static void idle_capture(bool keep)
     if (s_monitor) {
         float db = muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK);
         s_monitor_db = db > s_monitor_db ? db : s_monitor_db * 0.9f + db * 0.1f;
-    }
-    if (s_clip_settle > 0) {
-        s_clip_settle--;
     }
     if (s_settle > 0) {
         s_settle--;
@@ -2335,6 +2336,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     /* A sound asked for before this call is stale by its end, and its PSRAM goes now. Here, not when a call is
      * asked for or kept: one that's locked, stale or out of reach never starts, and leaves the sound alone. */
     clip_drop_for_call();
+    settle_clip_tail();   /* a press starting this call had no hold gate: none of a clip's tail goes up as its audio */
     muse_wakeword_set_ptt_turn(true);   /* a call pauses the runner like a recorded turn */
     muse_state_set_level(0);
     muse_state_set_progress(0);
