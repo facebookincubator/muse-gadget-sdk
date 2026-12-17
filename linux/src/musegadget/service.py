@@ -46,7 +46,7 @@ from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, MAX_CONCURRENT_INVOKES, DeviceDescription, HttpStreamError,
     LinkSession, Outcome, acknowledgement, check_image, check_model,
 )
-from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids
+from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids, _bare_message_id
 
 log = logging.getLogger(__name__)
 
@@ -823,8 +823,11 @@ class _ReplyReader:
     Events repeating an earlier ``seq`` are dropped. User rows
     (``message.user``), Muse's rows (``message.assistant``) and the live
     status and delta events each keep their own order: rows are numbered
-    apart from live events, and an answer's row sent again keeps its number,
-    below the user rows after it. Until
+    apart from live events. Muse's rows are upserted by id and keep their
+    number when sent again (emptying an answer, say), so a row of a message
+    whose row came already always counts; a new one numbered at or below
+    the last row seen, or below the request's own message, is an older one.
+    Until
     Muse acknowledges the message, events wait here (bounded). Then a
     ``message.user`` event for the acknowledged message opens the answer,
     and one for any other message on the chat closes it again; events of a
@@ -840,6 +843,8 @@ class _ReplyReader:
         self.last_seq = 0
         self.last_user_seq = 0
         self.last_reply_seq = 0
+        self.row_ids: dict[str, None] = {}   # the messages whose rows came, bounded (oldest first)
+        self.note_seq = 0   # the request's own message's row number, once it came
         self.held: list[dict] = []
         self.held_text = 0
 
@@ -851,11 +856,20 @@ class _ReplyReader:
             # an answer's row sent again (emptying it) keeps its own, below a
             # later user row: comparing them drops our message or its answer.
             name = event.get("event")
-            counter = ("last_user_seq" if name == "message.user"
-                       else "last_reply_seq" if name == "message.assistant" else "last_seq")
-            if seq <= getattr(self, counter):
-                return
-            setattr(self, counter, seq)
+            if name == "message.assistant":
+                identity = _bare_message_id(_event_message_id(event))
+                if identity not in self.row_ids:
+                    if seq <= self.last_reply_seq:
+                        return
+                    self.row_ids[identity] = None
+                    if len(self.row_ids) > MAX_HELD_EVENTS:
+                        del self.row_ids[next(iter(self.row_ids))]
+                self.last_reply_seq = max(self.last_reply_seq, seq)
+            else:
+                counter = "last_user_seq" if name == "message.user" else "last_seq"
+                if seq <= getattr(self, counter):
+                    return
+                setattr(self, counter, seq)
         if self.user_ids is None:
             if len(self.held) >= MAX_HELD_EVENTS:
                 raise ValueError("too many chat events before Muse acknowledged the message")
@@ -883,17 +897,30 @@ class _ReplyReader:
         chat = payload.get("session_id") or event.get("session_id")
         if chat and self.turn.session_id and chat != self.turn.session_id:
             return  # another chat's events neither open nor close this answer
-        message_id = payload.get("message_id") or event.get("message_id") or payload.get("id")
-        message_id = message_id if isinstance(message_id, str) else None
+        message_id = _event_message_id(event)
+        seq = event.get("seq")
+        seq = seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
         if event.get("event") == "message.user":
             self.after_note = message_id in self.user_ids
+            if self.after_note and seq:
+                self.note_seq = seq
             return
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         parent = parent if isinstance(parent, str) else None
+        if (event.get("event") == "message.assistant" and seq and seq < self.note_seq and parent not in self.user_ids
+                and self.turn._reply_key(message_id) is None and self.turn._reply_key(parent) is None):
+            return  # an answer's row numbered before the request's own message: an older answer, not this one
         # A reply taken is one message whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
         if (self.after_note or parent in self.user_ids or self.turn._reply_key(message_id) is not None
                 or self.turn._reply_key(parent) is not None):
             self.turn.feed(event)
+
+
+def _event_message_id(event: dict) -> str | None:
+    payload = event.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    message_id = payload.get("message_id") or event.get("message_id") or payload.get("id")
+    return message_id if isinstance(message_id, str) else None
 
 
 def _text_bytes(event: dict) -> int:

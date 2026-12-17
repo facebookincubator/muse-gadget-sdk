@@ -305,6 +305,7 @@ class MuseTurn:
         self._follow_up_task_ids: set[str] = set()
         self._ignored_messages: dict[str, None] = {}
         self._reply_keys: dict[str, str] = {}   # each reply's message, whichever form names it -> its key in _replies
+        self._reply_parents: dict[str, str] = {}   # a reply taken as an answer to another reply -> that reply's key
 
     @property
     def replies(self) -> Mapping[str, Reply]:
@@ -500,12 +501,11 @@ class MuseTurn:
             parent = None
         parent_key = self._reply_key(parent)
         if parent and parent not in self._user_ids and parent_key is None:
-            # Another request's: never the answer. One taken before (it named no request then) goes, and so do its
-            # later events.
-            self._ignore(identity)
+            # Another request's: never the answer. One taken before (it named no request then) goes, with the replies
+            # taken as answers to it, and so do their later events.
             if reply is not None:
-                del self._replies[key]
-                self._reply_keys.pop(identity, None)
+                self._drop(key)
+            self._ignore(identity)
             return []
         if reply is None:
             if identity in self._ignored_messages or (
@@ -523,10 +523,24 @@ class MuseTurn:
         reply = _update_reply(replace(reply, bound=bound), name, payload)
         self._replies[key] = reply
         self._reply_keys[identity] = key
+        if parent_key is not None:
+            self._reply_parents[key] = parent_key
         if name == "delta.message_done" or (
                 name == "message.assistant" and payload.get("display_text_ready") is not False):
             self._unanswered_follow_up_ids.discard(parent)
         return [reply]
+
+    def _drop(self, key: str) -> None:
+        """Drop the reply under ``key`` and every reply taken as an answer to it, and ignore their later events."""
+        for child in [k for k, parent in self._reply_parents.items() if parent == key]:
+            self._drop(child)
+        self._reply_parents.pop(key, None)
+        reply = self._replies.pop(key, None)
+        if reply is not None:
+            identity = _bare_message_id(reply.message_id)
+            if identity is not None:
+                self._reply_keys.pop(identity, None)
+                self._ignore(identity)
 
     def _ignore(self, message_id: str) -> None:
         """Drop every later event of the message ``message_id`` (its bare id), even one that names no parent."""
