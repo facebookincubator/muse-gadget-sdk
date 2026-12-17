@@ -79,7 +79,7 @@ static void muse_wifi_forget(const char *ssid) { (void)ssid; }
 static bool muse_settings_set_server_host(const char *h) { (void)h; return true; }
 static void muse_settings_set_vm_id(const char *v) { (void)v; }
 static esp_err_t muse_settings_set_device_token(const char *t, bool append) { (void)t; (void)append; return ESP_OK; }
-static void muse_hatch_test(void) {}
+static void muse_chat_test(void) {}
 static void muse_voice_request_loopback(void) {}
 static void muse_settings_set_volume_by(int v, int by) { (void)v; (void)by; }
 static void muse_settings_set_speaker_on_by(int v, int by) { (void)v; (void)by; }

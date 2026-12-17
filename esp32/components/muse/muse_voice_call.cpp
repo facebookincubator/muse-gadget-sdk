@@ -507,7 +507,7 @@ static void reply_caption(muse_vc_span_t raw, bool final)
     }
     strlcat(s_reply, text, sizeof(s_reply));
     char line[EV_TEXT];
-    muse_hatch_tail_words(s_reply, line, sizeof(line));
+    muse_chat_tail_words(s_reply, line, sizeof(line));
     if (line[0]) emit(MUSE_VOICE_CALL_EV_REPLY, line);
 }
 
@@ -1252,7 +1252,7 @@ static void on_line(void *ctx, const char *line, size_t len)
     case MUSE_VC_EV_USER_TEXT:
         if (before) {
             char heard[EV_TEXT];
-            muse_hatch_tail_words(decode_caption(ev.text), heard, sizeof(heard));
+            muse_chat_tail_words(decode_caption(ev.text), heard, sizeof(heard));
             if (heard[0]) emit(MUSE_VOICE_CALL_EV_HEARD, heard);
         }
         break;
@@ -1484,7 +1484,7 @@ static bool begin_call(uint32_t gen)
     s_stop_drain_until = 0;
     s_stop_ended = false;
     if (!muse_session_call_connect()) {
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_chat_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return true;
     }
     if (s_end_gen.load() == gen || s_quit.load()) {
@@ -1931,7 +1931,7 @@ extern "C" bool muse_voice_call_quit(int wait_ms)
 
 extern "C" bool muse_voice_call_ready(void)
 {
-    return s_inited && muse_hatch_ready();
+    return s_inited && muse_chat_ready();
 }
 
 extern "C" void muse_voice_call_start(void)

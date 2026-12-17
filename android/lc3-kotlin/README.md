@@ -24,7 +24,7 @@ It's a translation of Google's [liblc3](https://github.com/google/liblc3) v1.1.3
 the protocol's default LC3 rate: for 24 kHz, ask the gadget for 16 kHz or use liblc3. Muse gadget
 builds use 10 ms frames. Its output is **bit-identical to liblc3** (see [Conformance](#conformance)).
 
-| | |
+| Property | Details |
 |---|---|
 | Sample rate | 16 kHz, mono, 16-bit PCM |
 | Frame duration | 10 ms (160 samples) or 7.5 ms (120 samples) |
@@ -135,7 +135,7 @@ allocates nothing and triggers no garbage collection.
 The first frames depend on how the code is compiled. First 100 frames of a fresh process, median and
 worst, encode / decode:
 
-| | X2 | A510 |
+| Compilation | X2 | A510 |
 |---|---|---|
 | JIT only (no baseline profile) | 207 / 100 µs, worst 0.6 / 2.8 ms | 943 / 347 µs, worst 2.4 / 1.2 ms |
 | JIT, after `Lc3.warmUp()` (took 133 ms on the X2, 619 ms on the A510) | 66 / 35 µs, worst 0.13 / 0.10 ms | 398 / 140 µs, worst 4.7 / 4.3 ms |
@@ -181,7 +181,7 @@ What keeps the rest at about 1.4×:
   checkout in `LIBLC3` and needs Python 3 with numpy); `tools/make_vectors.sh` regenerates the
   test vectors.
 
-| Path | |
+| Path | What's in it |
 |---|---|
 | `src/main/kotlin/com/musegadgets/lc3/` | the library: `Lc3Encoder`, `Lc3Decoder`, `Lc3` (public); the rest internal |
 | `src/main/resources/META-INF/` | R8 rule and baseline profile, packed in the jar |

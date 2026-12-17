@@ -133,7 +133,7 @@ class VoiceNoteHelpers(unittest.TestCase):
         return ran.stdout
 
     def encode(self, inputs):
-        """Each input through muse_hatch_base64: (returned length, output, guard bytes)."""
+        """Each input through muse_chat_base64: (returned length, output, guard bytes)."""
         out = self.run_harness('base64', data=b''.join(struct.pack('<I', len(d)) + d for d in inputs))
         results = []
         for data in inputs:
@@ -213,9 +213,9 @@ class VoiceNoteHelpers(unittest.TestCase):
             self.assertEqual(w.readframes(10 ** 6), pcm)
 
 
-HATCH_DRIVER = r'''
+CHAT_DRIVER = r'''
 extern "C" const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
-/* The note's guard (muse_hatch_turn_guard): says no once guard_no_after parts have gone (-1 never). */
+/* The note's guard (muse_chat_turn_guard): says no once guard_no_after parts have gone (-1 never). */
 static long guard_no_after = -1;
 static size_t guard_parts;
 __attribute__((unused)) static bool guard_wanted(void) { return guard_no_after < 0 || (long)guard_parts < guard_no_after; }
@@ -272,7 +272,7 @@ static void turn_fail(const char *why) { failed = why; s_turn.phase = P_IDLE; }
 extern "C" void muse_state_page(const char *, int *cols, int *lines) { *cols = 16; *lines = 2; }
 '''
 
-HATCH_MAIN = r'''
+CHAT_MAIN = r'''
 /* argv: bytes the mic adds between polls, 1 to release after the last of
  * stdin, and receive sizes ("-" for none). Prints the outcome, then the body. */
 int main(int argc, char **argv)
@@ -290,8 +290,8 @@ int main(int argc, char **argv)
     }
     mic = static_cast<uint8_t *>(malloc(cap));
     for (size_t got; (got = fread(mic + mic_len, 1, cap - mic_len, stdin)) > 0;) mic_len += got;
-    /* Sized as muse_hatch_start() allocates them, so ASan catches an overrun. */
-    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
+    /* Sized as muse_chat_start() allocates them, so ASan catches an overrun. */
+    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL)));
     s_turn.note = static_cast<uint8_t *>(malloc(NOTE_PART_BYTES));
     s_turn.phase = P_LISTEN;
     bool ok = open_note();
@@ -321,7 +321,7 @@ int main(int argc, char **argv)
 '''
 
 
-class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
+class ChatVoiceNote(NoteRequestAssertions, unittest.TestCase):
     """muse_chat_session.cpp's open_note/record_note/send_note_part, cut out of
     the source with the transport and mic backlog stubbed."""
 
@@ -355,7 +355,7 @@ class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
 /* Not assert(): the fakes must still check under -DNDEBUG. */
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(3); } } while (0)
 typedef struct fake_stream *StreamBufferHandle_t;
-''' + constants + line('enum kind_t') + line('enum mark_t') + types + HATCH_DRIVER + note + HATCH_MAIN
+''' + constants + line('enum kind_t') + line('enum mark_t') + types + CHAT_DRIVER + note + CHAT_MAIN
         (out / 'note.cpp').write_text(code)
         flags = ['-Wall', '-Wextra', '-Werror', *SANITIZE,
                  '-I', str(ROOT / 'tests'), '-I', str(MUSE),
@@ -514,7 +514,7 @@ int main(int argc, char **argv)
     const char *how = argv[5];
     mic = static_cast<uint8_t *>(malloc(cap));
     for (size_t got; (got = fread(mic + mic_len, 1, cap - mic_len, stdin)) > 0;) mic_len += got;
-    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
+    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL)));
     s_turn.note = static_cast<uint8_t *>(malloc(NOTE_PART_BYTES));
     s_turn.phase = P_LISTEN;
     s_turn.gen = 5;
@@ -566,7 +566,7 @@ def photo_base64(n):
     return b'/9j/' + bytes(alphabet[(i * 7) % 64] for i in range(4, n))
 
 
-class HatchPhotoNote(unittest.TestCase):
+class ChatPhotoNote(unittest.TestCase):
     """The same voice note code with CONFIG_MUSE_PHOTO_NOTES: a photo attached
     while the note records goes up after its audio, in the same request."""
 
@@ -584,8 +584,8 @@ class HatchPhotoNote(unittest.TestCase):
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
-        driver = HATCH_DRIVER[:HATCH_DRIVER.index('static char sent[')] + HATCH_DRIVER[
-            HATCH_DRIVER.index('static int64_t open_stream('):]
+        driver = CHAT_DRIVER[:CHAT_DRIVER.index('static char sent[')] + CHAT_DRIVER[
+            CHAT_DRIVER.index('static int64_t open_stream('):]
         sent = 'static char sent[1 << 20];\nstatic size_t sent_len, part_len[256], nparts;\nstatic bool part_end[256];\n'
         code = r"""
 #include <atomic>
@@ -746,7 +746,7 @@ int main(int argc, char **argv)
 """
 
 
-class HatchPhotoAttach(unittest.TestCase):
+class ChatPhotoAttach(unittest.TestCase):
     """muse_chat_attach_jpeg(): checks the photo, then hands it to the session
     task tagged with its note; whatever it refuses, it frees."""
 

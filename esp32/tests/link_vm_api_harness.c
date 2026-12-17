@@ -186,7 +186,13 @@ static void fake_queue_error(esp_err_t err, int status) {
 }
 
 static void fake_queue_connect_failure(void) {
-    fake_queue_error(ESP_FAIL, 0);
+    fake_queue_error(ESP_ERR_HTTP_CONNECT, 0);   // as ESP-IDF fails a connect, TLS handshake or proxy tunnel
+    g_responses[g_response_count - 1].before_headers = true;
+}
+
+// The request went whole, and no answer came: a read timed out (ESP-IDF's EAGAIN) or the server closed.
+static void fake_queue_no_answer(esp_err_t err) {
+    fake_queue_error(err, 0);
     g_responses[g_response_count - 1].before_headers = true;
 }
 
@@ -467,7 +473,7 @@ static void test_mint_auth_failure_is_not_retried(void) {
 static void test_authorization_header_failure_sends_nothing(void) {
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     g_auth_fail_mask = ~0u;
     for (int i = 0; i < MAX_FAKE_RESPONSES; i++) fake_queue_response(401, "");
 
@@ -476,7 +482,7 @@ static void test_authorization_header_failure_sends_nothing(void) {
     CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
           "refresh token leg");
     CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms");
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED, "Muse account lookup");
+    CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED, "Muse account lookup");
     CHECK(g_request_count == 0, "%d requests sent without Authorization", g_request_count);
     CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
     expect_empty_tokens(&tokens);
@@ -554,7 +560,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
     };
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     vm_api_set_sdk_token("mgst_token");
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         fake_reset();
@@ -565,7 +571,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
         CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
               "refresh token leg: %s", targets[i]);
         CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms: %s", targets[i]);
-        CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED,
+        CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED,
               "Muse account lookup: %s", targets[i]);
         CHECK(g_request_count == 5, "%s: %d requests", targets[i], g_request_count);
         for (int j = 0; j < g_request_count; j++) {
@@ -598,6 +604,80 @@ static void test_refresh_success_via_access_token(void) {
 }
 
 // The server's clock: a strict IMF-fixdate Date header, at 2024 or later.
+// The token service takes a refresh token as its request arrives and takes it once more, never twice, so a
+// refresh that may have reached it is never sent again within a call: each one it takes is a rotation, and a
+// second answer lost would leave the device two behind (unpaired). Only a failure that proves it unused goes
+// again: connecting or writing the request failed, or a 408, 429 or 503.
+static void test_a_refresh_that_may_have_been_used_is_never_sent_again(void) {
+    static const char pair[] = "{\"access_token\":\"new-a\",\"refresh_token\":\"new-r\"}";
+    static const char *const used[] = {
+        "a read that timed out", "a closed connection", "no answer in time", "a 500", "a 502", "a 504",
+        "a 200 cut short", "a 200 without a pair",
+    };
+    for (size_t i = 0; i < sizeof(used) / sizeof(used[0]); i++) {
+        fake_reset();
+        switch (i) {
+        case 0: fake_queue_no_answer(ESP_ERR_HTTP_EAGAIN); break;
+        case 1: fake_queue_no_answer(ESP_ERR_HTTP_CONNECTION_CLOSED); break;
+        case 2: fake_queue_response(200, pair); g_responses[g_response_count - 1].stall_ms = 60000; break;
+        case 3: fake_queue_response(500, ""); break;
+        case 4: fake_queue_response(502, ""); break;
+        case 5: fake_queue_response(504, ""); break;
+        case 6: fake_queue_error(ESP_ERR_HTTP_INCOMPLETE_DATA, 200);
+                g_responses[g_response_count - 1].body = "{\"access_token\":\"new-a\",\"refr"; break;
+        default: fake_queue_response(200, "{\"ok\":true}"); break;
+        }
+        fake_queue_response(200, pair);   // what a second request would get: it must never go
+        vm_device_tokens_t tokens = {0};
+        vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+        int rc = vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method);
+        CHECK(rc == VM_API_ERR_UNANSWERED, "%s: rc=%d", used[i], rc);
+        CHECK(g_request_count == 1, "%s: sent again (%d requests)", used[i], g_request_count);
+        CHECK(g_delay_count == 0, "%s: waited to send again", used[i]);
+        expect_empty_tokens(&tokens);
+    }
+
+    // Never reached it whole, or answered unused: sent again, as before.
+    for (int i = 0; i < 5; i++) {
+        fake_reset();
+        if (i == 0) fake_queue_connect_failure();
+        if (i == 1) fake_queue_no_answer(ESP_ERR_HTTP_WRITE_DATA);
+        if (i == 2) fake_queue_response(408, "");
+        if (i == 3) fake_queue_response(429, "");
+        if (i == 4) fake_queue_response(503, "{\"type\":\"deviceSessionUnavailable\"}");
+        fake_queue_response(200, pair);
+        vm_device_tokens_t tokens = {0};
+        vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+        int rc = vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method);
+        CHECK(rc == 0 && g_request_count == 2, "unused %d: rc=%d requests=%d", i, rc, g_request_count);
+        expect_token_pair(&tokens, "new-a", "new-r");
+        vm_device_tokens_free(&tokens);
+    }
+
+    // A refusal stays a refusal, and a 4xx is final, as before.
+    vm_device_tokens_t tokens = {0};
+    vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+    fake_reset();
+    fake_queue_response(401, "");
+    CHECK(vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method) == VM_API_ERR_REVOKED,
+          "401");
+    fake_reset();
+    fake_queue_response(400, "");
+    CHECK(vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method) == VM_API_ERR_FAILED
+          && g_request_count == 1, "400");
+    expect_empty_tokens(&tokens);
+
+    // The VM list is a read: it still goes again after any transport failure.
+    fake_reset();
+    fake_queue_no_answer(ESP_ERR_HTTP_EAGAIN);
+    fake_queue_response(502, "");
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_request_count == 3, "fetch: count=%d requests=%d", count, g_request_count);
+    vm_list_free(vms, count);
+}
+
 static void test_http_date(void) {
     CHECK(vm_api_parse_http_date("Thu, 05 Nov 2026 09:40:00 GMT") == 1793871600, "a date");
     CHECK(vm_api_parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT") == 784111777, "RFC 7231's example");
@@ -1432,8 +1512,8 @@ static void test_set_base_url_changes_fetch_target(void) {
     // Muse voice boards have their own account client, with no base override.
     fake_reset();
     fake_queue_response(200, vm_body);
-    muse_hatch_vm_t vm = {0};
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == 0,
+    muse_account_vm_t vm = {0};
+    CHECK(muse_account_api_find_vm("access", "", &vm) == 0,
           "Muse account lookup failed");
     CHECK(g_request_count == 1, "Muse account request count=%d", g_request_count);
     expect_url(&g_requests[0], "/fetch_vms");
@@ -1599,6 +1679,7 @@ int main(void) {
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);
+    RUN_TEST(test_a_refresh_that_may_have_been_used_is_never_sent_again);
     RUN_TEST(test_refresh_and_mint_carry_sdk_token);
     RUN_TEST(test_refresh_falls_back_to_refresh_token_on_401);
     RUN_TEST(test_refresh_does_not_fallback_on_403);
