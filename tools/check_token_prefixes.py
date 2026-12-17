@@ -19,7 +19,8 @@
 Muse's credentials carry their kind in their first characters: `mga_` (a device's access token), `mgr_` (its refresh
 token), `mgst_` (a Muse Gadgets SDK token). A scanner or a log scrubber that finds secrets by those prefixes must not
 find code: so no identifier, macro, header guard, file or directory name in the repository starts with one, in either
-case. Token strings (inside quotes: test vectors, fixtures, examples) are what the prefixes are for, and Markdown and the
+case: C-family, Python, shell, CMake, JavaScript, Kconfig options, YAML keys (workflows), Gradle scripts, HTML pages'
+scripts and devicetree sources and overlays alike. Token strings (inside quotes: test vectors, fixtures, examples) are what the prefixes are for, and Markdown and the
 protocol's test vectors are prose and data: neither is checked. Nor is third-party code kept as its upstream wrote it
 (VENDORED): its names aren't this repository's to choose. Exit 1 with each name and where, else 0.
 """
@@ -29,8 +30,9 @@ import subprocess
 import sys
 
 PREFIX = re.compile(r"\b(?:mga|mgr|mgst)_[A-Za-z0-9_]+", re.IGNORECASE)   # (the bare prefix is a token pattern)
-C_LIKE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|m|mm|java|kt|swift|rs|go|ld|S|s)$")
-CODE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|py|sh|bash|cmake|java|kt|js|mjs|ts|rs|go|swift|m|mm|ld|S|s|in)$|(^|/)CMakeLists\.txt$")
+C_LIKE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|m|mm|java|kt|kts|gradle|swift|rs|go|ld|S|s|dts|dtsi|overlay)$")
+CODE = re.compile(r"\.(c|h|cc|cpp|hpp|inc|py|sh|bash|cmake|java|kt|kts|gradle|js|mjs|ts|rs|go|swift|m|mm|ld|S|s|in|"
+                  r"yml|yaml|html|dts|dtsi|overlay)$|(^|/)(CMakeLists\.txt|Kconfig[^/]*)$")
 DATA = ("protocols/test-vectors/",)   # the protocol's vectors: tokens by design
 # Third-party code kept as its upstream wrote it, one entry per vendored tree (or file), each with its source. Add a
 # tree here only when it is someone else's code; first-party code, vendored from another Muse repository included,
@@ -53,6 +55,10 @@ C_STRIP = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^
 DEFINES = re.compile(r"(?m)(?:^|[;\s(])(?:export\s+|local\s+|readonly\s+|function\s+|const\s+|let\s+|var\s+|class\s+)?"
                      r"((?:mga|mgr|mgst)_[A-Za-z0-9_]+)\s*(?:=(?!=)|\(\s*\)|\s*\{)|"
                      r"(?:set|option|function|macro)\s*\(\s*((?:mga|mgr|mgst)_[A-Za-z0-9_]+)", re.IGNORECASE)
+# a Kconfig file names its options (and choices) where it defines them; prompts and help are prose
+KCONFIG = re.compile(r"(?mi)^\s*(?:menuconfig|config|choice)\s+((?:mga|mgr|mgst)_[A-Za-z0-9_]+)\b")
+# a YAML file (a workflow) names its keys: jobs, steps' ids, inputs, env; values are data
+YAML_KEY = re.compile(r"(?mi)^\s*(?:-\s+)?[\"']?((?:mga|mgr|mgst)_[A-Za-z0-9_]+)[\"']?\s*:(?=\s|$)")
 
 
 def names(path, text):
@@ -72,9 +78,22 @@ def names(path, text):
         for m in PREFIX.finditer(code):
             yield code.count("\n", 0, m.start()) + 1, m.group(0)
         return
+    if os.path.basename(path).startswith("Kconfig"):
+        for m in KCONFIG.finditer(text):
+            yield text.count("\n", 0, m.start(1)) + 1, m.group(1)
+        return
+    seen = set()
+    if path.endswith((".yml", ".yaml")):
+        for m in YAML_KEY.finditer(text):
+            hit = (text.count("\n", 0, m.start(1)) + 1, m.group(1))
+            seen.add(hit)
+            yield hit
+    # (a workflow's run: scripts and an HTML page's scripts define names as shell and JavaScript do)
     for m in DEFINES.finditer(text):
         g = 1 if m.group(1) else 2
-        yield text.count("\n", 0, m.start(g)) + 1, m.group(g)
+        hit = (text.count("\n", 0, m.start(g)) + 1, m.group(g))
+        if hit not in seen:
+            yield hit
 
 
 def files(root):

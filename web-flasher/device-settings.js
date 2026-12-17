@@ -174,7 +174,10 @@ export class DeviceSettingsSession {
   }
 
   // Opens the port and reads the status. Opening can restart the gadget, so
-  // ">status" goes again until it answers, for up to `readyTimeout` ms.
+  // ">status" goes again until it answers, for up to `readyTimeout` ms: once
+  // for each 2.5 s of it, the last taking what's left. How many is fixed up
+  // front, not by what the clock reads when a timer fires (one can fire a
+  // little early, which would send another query in the last millisecond).
   async connect({ readyTimeout = 18000 } = {}) {
     try {
       this.opening = this.port.open({ baudRate: 115200 });
@@ -197,13 +200,16 @@ export class DeviceSettingsSession {
       this.online = true;
       this.reading = this.readLoop();
       const deadline = Date.now() + readyTimeout;
-      do {
+      // (one query for a wait that isn't a positive number)
+      const queries = readyTimeout > 0 && Number.isFinite(readyTimeout) ? Math.ceil(readyTimeout / 2500) : 1;
+      for (let n = 1; n <= queries; n++) {
         try {
-          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now())));
+          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now() || 1)));
         } catch (error) {
           if (error.code !== "TIMEOUT" || !this.online) throw error;
         }
-      } while (Date.now() < deadline);
+        if (Date.now() >= deadline) break;   // (a late clock ends the wait sooner; nothing makes it send more)
+      }
       throw new DeviceSettingsError("CONNECT_TIMEOUT");
     } catch (error) {
       await this.close().catch(() => {});
