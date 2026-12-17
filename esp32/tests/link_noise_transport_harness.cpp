@@ -106,8 +106,8 @@ static void test_upgrade_status_classification(void) {
     expect_status("HTTP/1", SESSION_FAILED);
 }
 
-// A 5xx is a plain failure for the backoff; it also tells the app to wake the
-// session's VM. Nothing else does.
+// A 502, 503 or 504 is a plain failure for the backoff; it also tells the app
+// to wake the session's VM. Nothing else does, not another 5xx either.
 static void test_an_unreachable_vm_is_handed_over_to_wake(void) {
     unreachable_calls = 0;
     expect_status("HTTP/1.1 502 Bad Gateway\r\n\r\n", SESSION_FAILED);
@@ -118,6 +118,7 @@ static void test_an_unreachable_vm_is_handed_over_to_wake(void) {
     const char *others[] = {
         "HTTP/1.1 101 Switching Protocols\r\n\r\n", "HTTP/1.1 401 Unauthorized\r\n\r\n",
         "HTTP/1.1 403 Forbidden\r\n\r\n", "HTTP/1.1 404 Not Found\r\n\r\n", "not http\r\n\r\n", "HTTP/1",
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n", "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n",
     };
     for (const char *response : others) {
         reply = response;

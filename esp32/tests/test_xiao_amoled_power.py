@@ -14,8 +14,8 @@
 
 """The Seeed XIAO AMOLED's power off and wake, on a fake carrier: a key tap
 turns it back on though it's let go before the board reads the keys (an SD
-card doesn't), and letting go of the BACK hold that powered it off doesn't
-wake it."""
+card doesn't), also when the board's read as it went to sleep failed, and
+letting go of the BACK hold that powered it off doesn't wake it."""
 
 from pathlib import Path
 import os
@@ -61,6 +61,9 @@ class XiaoAmoledPowerTest(unittest.TestCase):
 
     def test_a_key_tap_turns_it_back_on(self):
         self.run_case("key")
+
+    def test_a_tap_turns_it_on_after_a_failed_read_at_power_off(self):
+        self.run_case("failed-read")
 
     def test_letting_go_of_the_back_hold_keeps_it_off(self):
         self.run_case("back-hold")

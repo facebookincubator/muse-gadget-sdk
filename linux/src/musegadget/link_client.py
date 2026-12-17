@@ -155,19 +155,33 @@ def encode_message(obj: dict) -> bytes:
 class MessageDecoder:
     """Splits the control stream into length-prefixed JSON messages.
 
-    A message may span body chunks, so bytes are buffered until complete.
+    A message may span body chunks, so bytes are buffered until complete. A
+    framing error (a length over ``MAX_INBOUND_MESSAGE``) never loses the
+    complete messages before it: ``feed()`` returns them, and the error raises
+    from the next ``feed()`` or ``check()`` (at once when there were none).
     """
 
     def __init__(self) -> None:
         self._buf = bytearray()
+        self._error: ValueError | None = None
+
+    def check(self) -> None:
+        """Raise the framing error the messages ``feed()`` last returned came before, if any."""
+        if self._error is not None:
+            raise self._error
 
     def feed(self, data: bytes) -> list[dict]:
+        self.check()
         self._buf += data
         messages = []
         while len(self._buf) >= 4:
             (length,) = struct.unpack_from("<I", self._buf)
             if length > MAX_INBOUND_MESSAGE:
-                raise ValueError(f"inbound message too large: {length}")
+                self._error = ValueError(f"inbound message too large: {length}")
+                self._buf.clear()
+                if not messages:
+                    self.check()
+                break
             if len(self._buf) < 4 + length:
                 break
             raw = bytes(self._buf[4:4 + length])
@@ -369,9 +383,10 @@ class LinkSession:
             status = exc.response.status_code
             if status in (401, 403):
                 raise _UpgradeRejected(status) from None
-            # A 5xx from the edge (a 502, say): it couldn't reach the VM. A
-            # suspended VM has no route until something wakes it.
-            if status >= 500:
+            # A 502, 503 or 504 from the edge: it couldn't reach the VM. A
+            # suspended VM has no route until something wakes it. Any other
+            # 5xx (a 500, say) is the edge's own trouble, which no wake fixes.
+            if status in (502, 503, 504):
                 raise _VmUnreachable(status) from None
             raise
 
@@ -870,6 +885,7 @@ class LinkSession:
                 outcome = self._handle(message)
                 if outcome is not None:
                     return outcome
+            decoder.check()   # a framing error after them still ends the session
             if ended:
                 log.info("control stream ended by VM")
                 return Outcome.CLOSED

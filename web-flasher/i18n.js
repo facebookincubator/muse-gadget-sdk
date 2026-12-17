@@ -112,7 +112,7 @@ export const STRINGS = Object.freeze({
     "version.noBoards": "This gadget runs {version}. This page couldn't load its list of boards, so it can't tell whether that's the version it installs.",
 
     "settings.summary": "Device settings",
-    "settings.intro": "Read a gadget's screen and sound settings over USB and change them. For boards with the Muse screen UI, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.",
+    "settings.intro": "Read a gadget's settings over USB and change them: screen and sound on boards with the Muse screen UI, and the \"Hey Muse\" wake word on boards that have one, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.",
     "settings.connect": "Connect to gadget",
     "settings.credentialSet": "Yes",
     "settings.credentialNotSet": "No",
@@ -126,6 +126,8 @@ export const STRINGS = Object.freeze({
     "setting.speaker": "Speaker",
     "setting.speakerOn": "On",
     "setting.mic_gain": "Microphone gain",
+    "setting.wake_word": "Wake word",
+    "setting.wake_wordOn": "Listen for \"Hey Muse\"",
 
     "settings.save": "Save changes",
     "settings.unsaved": "{count} unsaved",
@@ -187,6 +189,7 @@ export const STRINGS = Object.freeze({
     "footer.boot.after": " while plugging in USB.",
     "footer.built.before": " Built from ",
     "footer.built.after": ".",
+    "footer.built.unknown": "an unknown commit",
 
     "note.muse-waveshare-s3-175c": "Check that your board is the **1.75C (32 MB flash)** before installing. The 1.75 without the C has different wiring, and its USB port looks the same.",
     "note.muse-sensecap-watcher": "Pick the **second** USB Dual_Serial port, the one with the higher number; the first is the camera chip. Flashing is slow on this board, about 4 minutes; keep the tab in front. Muse overwrites the Watcher's factory data, which is unique to each device, so **back it up first** and don't erase the device: `esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
@@ -293,7 +296,7 @@ export const STRINGS = Object.freeze({
     "version.noBoards": "この実機は {version} で動作しています。ボードの一覧を読み込めなかったため、このページがインストールするバージョンかどうか確認できません。",
 
     "settings.summary": "デバイス設定",
-    "settings.intro": "USB経由で実機の画面・音声設定を読み取り、変更します。このページのファームウェアが動作する、Muse画面UI搭載ボード向けです。求められたら対象のポートを選択してください。実機のその他の設定やデータは変更されません。",
+    "settings.intro": "USB経由で実機の設定を読み取り、変更します。このページのファームウェアが動作する、Muse画面UI搭載ボードでは画面・音声設定、ウェイクワード搭載ボードでは「Hey Muse」ウェイクワードを変更できます。求められたら対象のポートを選択してください。実機のその他の設定やデータは変更されません。",
     "settings.connect": "USBで接続",
     "settings.credentialSet": "設定済み",
     "settings.credentialNotSet": "未設定",
@@ -307,6 +310,8 @@ export const STRINGS = Object.freeze({
     "setting.speaker": "スピーカー",
     "setting.speakerOn": "有効",
     "setting.mic_gain": "マイクゲイン",
+    "setting.wake_word": "ウェイクワード",
+    "setting.wake_wordOn": "「Hey Muse」を聞き取る",
 
     "settings.save": "変更を保存",
     "settings.unsaved": "{count}項目の変更が未保存です",
@@ -368,6 +373,7 @@ export const STRINGS = Object.freeze({
     "footer.boot.after": " を押しながらUSBを接続する必要があります。",
     "footer.built.before": " ビルド元：",
     "footer.built.after": "",
+    "footer.built.unknown": "不明なコミット",
 
     "note.muse-waveshare-s3-175c": "インストールする前に、お使いのボードが**1.75C（32 MBフラッシュ）**であることを確認してください。末尾にCが付かない1.75は配線が異なりますが、USBポートの見た目は同じです。",
     "note.muse-sensecap-watcher": "番号が大きい方の**2番目**の USB Dual_Serial ポートを選択してください（1番目はカメラチップ用です）。このボードへの書き込みには約4分かかります。タブを前面に表示したままにしてください。Museは各Watcherに固有の工場出荷時データを上書きするため、**必ず事前にバックアップを取り**、デバイスの消去（イレース）は行わないでください：`esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",

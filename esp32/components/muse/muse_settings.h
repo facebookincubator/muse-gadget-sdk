@@ -224,6 +224,9 @@ void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 void muse_settings_set_wakeword_on(bool on);
+/* The wake word setting as saved, read back from flash: what the next boot
+ * does (an off that couldn't be saved reads as still on). */
+bool muse_settings_wakeword_saved(void);
 #endif
 /* A network name is remembered first among the saved ones and joined now;
  * an empty ssid forgets every saved network. */

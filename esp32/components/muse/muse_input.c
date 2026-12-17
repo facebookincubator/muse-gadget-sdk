@@ -372,11 +372,17 @@ static volatile bool s_nap_now;   /* ">nap": asleep, as if on battery, nap witho
  * muse_wheel.h): its own time, so the hold threshold counts from the press.
  * Input task only; 0: now. */
 static int64_t s_post_at_us;
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+static bool s_post_touch;   /* the talk press being posted came from the screen or a touch pad */
+#endif
 
 static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake, .epoch = muse_input_call_epoch(),
                               .at_us = s_post_at_us ? s_post_at_us : esp_timer_get_time() };
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    ev.touch = type == MUSE_PTT_DOWN && s_post_touch;
+#endif
     if (type == MUSE_PTT_DOWN) {
         /* The reply goes quiet at touch-down (its audio kept), so the press's
          * pre-roll doesn't record it: the barge-in echo rule. */
@@ -1799,7 +1805,13 @@ static void input_task(void *arg)
 #if !CONFIG_MUSE_UI_FREEINK
             s_post_at_us = s_capacitive_press_at_us;   /* a pad's held press: its contact start, as the wheel's */
 #endif
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+            s_post_touch = (touch & MUSE_BTN_TALK_PRESS) != 0;   /* a touch's press (with a key's too: a touch's) */
+#endif
             talk_button(ev);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+            s_post_touch = false;
+#endif
             s_post_at_us = 0;
 #endif
         }
@@ -2743,6 +2755,13 @@ static bool console_command(char *line, bool whole)
     }
 #endif
     if (!strcmp(line, "status")) {
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+        /* The wake word opt-in, for the web flasher's Device settings (wake.on and wake.off change it). */
+        /* The saved setting: an off that couldn't be saved shows as still on, so the flasher says it wasn't. */
+        const char *wake_word = muse_settings_wakeword_saved() ? ",\"wake_word\":true" : ",\"wake_word\":false";
+#else
+        const char *wake_word = "";
+#endif
         size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
         if (json) {
@@ -2757,11 +2776,11 @@ static bool console_command(char *line, bool whole)
 #else
             const char *ble_only = "false";
 #endif
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s}\n",
-                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies);
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s%s}\n",
+                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies, wake_word);
 #else
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s}\n", muse_board->name,
-                   CHAT_OVER_SERIAL, json);
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s%s}\n", muse_board->name,
+                   CHAT_OVER_SERIAL, json, wake_word);
 #endif
             fflush(stdout);
             free(json);

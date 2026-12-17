@@ -107,6 +107,19 @@ def check_turn_dot(binary: Path, tmp: Path) -> None:
         assert lit(shot(f"home_{face}", f"face={face}\n"), *box) == 0, f"home: Muse shows {face}, no dot"
 
 
+def check_options_after_fold(binary: Path, tmp: Path) -> None:
+    """After a tap outside folds a question to Options, the next options= entry opens its own picker, even with the
+    same answers: each entry is a question of its own message, as Muse sends them."""
+    first = "face=idle\nspeaker=false\noptions=Pasta|Salad\nadvance=400\ntap=206,20\nadvance=400\n"
+    folded = tmp / "options-folded.txt"
+    folded.write_text(first + "advance=400\n")   # the same time, with no new question
+    again = tmp / "options-again.txt"
+    again.write_text(first + "options=Pasta|Salad\nadvance=400\n")
+    plain, _ = render(binary, folded, tmp / "options-folded.ppm")
+    asked, _ = render(binary, again, tmp / "options-again.ppm")
+    assert plain != asked, "the next options= entry after a folded question drew no picker"
+
+
 def check_wg1200_board(binary: Path, tmp: Path) -> None:
     """MUSE_SIM_BOARD=wg1200 renders the WeatherXM WG1200's 480 x 480 square
     panel: the home is drawn, and the same twice."""
@@ -225,6 +238,7 @@ def main() -> None:
 
         check_turn_dot(binary, tmp_path)
         check_wg1200_board(binary, tmp_path)
+        check_options_after_fold(binary, tmp_path)
         check_rotation_hold(binary, tmp_path)
         check_held_touch(binary, tmp_path)
         check_left_page_controls(binary, tmp_path)

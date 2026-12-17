@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Compile the entire low-memory chat implementation against a fake Link transport."""
+import json
 import os
 from pathlib import Path
 import re
@@ -352,6 +353,195 @@ static void transcript_and_lines(void) {
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"Hello"));
     assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
 }
+static void numbered(int seq,const char *event,const char *id,const char *parent,const char *text) {
+    char line[512];
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"seq\":%d,\"event\":\"%s\",\"payload\":{\"message_id\":\"%s\",\"reply_to_message_id\":\"%s\",\"text\":\"%s\"}}\n",seq,event,id,parent,text);
+    sub(line);
+}
+/* The user's row is numbered with the rows, far above the live events; Muse's row keeps the number
+ * it took when it started, so a newer user row can come first. */
+static void rows_and_live_events_numbered_apart(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","reply","note","");
+    numbered(6,"delta.text_append","reply","","Noon");
+    numbered(6,"delta.text_append","reply","","Noon");   /* a repeated live event is still dropped */
+    numbered(7,"delta.message_done","reply","","");
+    assert_replied("Noon");
+    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
+    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"What time is it?"));
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(980,"message.assistant","late","note","And later");
+    assert_replied("Noon And later");
+}
+/* Another client's message is saved while this note waits, and Muse streams its answer: streamed pieces
+ * name no request, so they aren't this note's reply. */
+static void another_clients_reply(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* The same before the ACK: the reply waits for it, and the ACK says the row before it wasn't this note's. */
+static void another_clients_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* Two replies of another client's start before the ACK, then our row: the older one is still another's. */
+static void two_foreign_starts_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.message_start","b","","");
+    numbered(982,"message.user","note","","What time is it?");
+    note_ack();
+    numbered(7,"delta.text_append","a","","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* The same, the older one finishing before the ACK too: still another's. */
+static void a_replaced_foreign_stream_finished_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.message_start","b","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(7,"delta.text_append","a","","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* A stream naming another client's row, replaced by ours before the ACK: its later pieces naming none stay its own. */
+static void a_replaced_stream_keeps_the_request_it_named(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","phone","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(6,"delta.message_start","b","note","");
+    note_ack();
+    numbered(7,"delta.text_append","a","a","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    pump();
+    assert(!s_turn.replied);
+}
+/* A reply shown for the note, another client's row, then that reply's row emptied naming no request: taken back. */
+static void a_shown_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+}
+/* The same for a reply taken as ours naming no request. */
+static void a_shown_parentless_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+}
+/* After the ACK: another client's row, ours, a reply naming no request finished (taken for ours), then its row naming
+ * the other client's message: the final queued for the voice task goes, and nothing is shown. */
+static void a_finished_provisional_reply_named_anothers_later(void) {
+    begin(); release(); note_ack();
+    numbered(976,"message.user","phone","","Sent from the app");
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.text_append","a","a","Phone answer");
+    numbered(7,"delta.message_done","a","","");
+    numbered(978,"message.assistant","a","phone","Phone answer");
+    pump();
+    assert(!s_turn.replied);
+}
+/* Before the ACK: another client's reply row with no text yet, then its done naming no request: still another's. */
+static void a_foreign_row_then_its_parentless_done_before_the_ack(void) {
+    begin(); release();
+    numbered(976,"message.user","note","","What time is it?");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    numbered(8,"delta.message_done","m","m","Phone answer");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
+static void own_row_and_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    assert_replied("Noon");
+}
+/* After another client's row, a reply whose start names this note: its pieces naming nothing are its own. */
+static void a_named_reply_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","note","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    assert_replied("Noon");
+}
+/* How Muse answers on the main chat: text pieces name the reply itself (linux/tests/test_send_and_wait.py). */
+static void pieces_naming_their_own_reply(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","r","Noon");
+    numbered(7,"delta.message_done","r","","");
+    numbered(978,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
+/* A reply declined after another client's row is still ours when its finished row names the note. */
+static void a_declined_reply_named_ours_later(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(980,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
+/* A reply declined after another client's row stays declined when our row comes next. */
+static void a_declined_reply_stays_declined_after_our_row(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.message_start","q","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(7,"delta.text_append","r","","Phone answer");
+    numbered(8,"delta.message_done","r","","");
+    numbered(9,"delta.text_append","q","","Another");
+    numbered(10,"delta.message_done","q","","");
+    pump(); assert(!s_turn.replied && !s_pending_count);
+}
+/* Muse's reply row keeps 980, the number it took when it started, so another message at 981 can come
+ * before its final row: emptied on purpose, that row still takes back what streamed, queued or shown. */
+static void a_late_emptied_row_after_a_newer_user_row(void) {
+    for (int shown=0; shown<2; shown++) {
+        if (shown) muse_hatch_turn_cancel();
+        begin(); release(); note_ack();
+        numbered(977,"message.user","note","","What time is it?");
+        numbered(5,"delta.message_start","reply","note","");
+        numbered(6,"delta.text_append","reply","","Draft answer");
+        numbered(7,"delta.message_done","reply","","");
+        if (shown) assert_replied("Draft answer");
+        numbered(981,"message.user","phone","","Sent from the app");
+        sub("{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"reply\",\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+        numbered(8,"delta.text_append","reply",""," more");
+        numbered(9,"delta.message_done","reply","","");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+    }
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -441,6 +631,25 @@ static void emptied_row_after_a_repeated_row(void) {
     final("b","note",""); pump(); assert(!strcmp(s_turn.text,"First Third"));
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* A reply none of which fit the caption, its live done and then its row: it's kept for review once. */
+static void unshown_reply_and_its_row_are_reviewed_once(void) {
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump();
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"b\",\"reply_to_message_id\":\"note\","
+        "\"display_text\":\"Second\"}}\n");
+    pump(); final("b","note","Second"); pump();
+    assert(nkept==2 && !strcmp(kept[0],"a") && !strcmp(kept[1],"b"));
+}
+/* A reply none of which fit the caption is still kept for review: its emptied row takes it back from there too. */
+static void unshown_reply_emptied_leaves_the_review(void) {
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump(); final("b","note","Second"); pump();
+    assert(nkept==2);
+    final("b","note",""); pump();
+    assert(nkept==1 && !strcmp(kept[0],"a"));
+}
 /* Taking back the first of two shown replies takes it, not the other, from the review copy. */
 static void emptied_row_leaves_the_other_reviewed(void) {
     begin(); release(); note_ack();
@@ -521,6 +730,200 @@ static void row_without_text_after_the_shown_row(void) {
     final("a","note","Final answer"); assert_replied("Final answer");
     sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\"}}\n");
     pump(); assert(!strcmp(s_turn.text,"Final answer"));
+}
+/* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, the voice task looking after
+ * each: prints the reply's text. */
+static void reply_text_vector(void) {
+    begin(); release(); note_ack();
+    static char line[16384];
+    while (fgets(line,sizeof(line),stdin)) { sub(line); pump(); }
+    cJSON *text=cJSON_CreateString(s_turn.text);
+    char *json=cJSON_PrintUnformatted(text);
+    printf("REPLY %s\n",json);   /* one line whatever the reply holds */
+    cJSON_free(json); cJSON_Delete(text);
+}
+/* A shown reply's row with other text (rows are upserted by id) shows it in the reply where the first text was. */
+static void corrected_row_keeps_its_place(void) {
+    begin(); release(); note_ack();
+    final("a","note","one"); pump(); final("b","note","two"); assert_replied("one two");
+    final("a","note","ONE"); pump(); assert(!strcmp(s_turn.text,"ONE two"));
+}
+/* The reply holds only text it can take back: past the messages it tracks, the oldest leaves with its text. */
+static void reply_holds_only_text_it_can_take_back(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 1; i <= LINK_IDS + 1; i++) {
+        snprintf(id,sizeof(id),"m%d",i); snprintf(text,sizeof(text),"T%d",i);
+        final(id,"note",text); pump();
+    }
+    assert(!strcmp(s_turn.text,"T2 T3 T4 T5 T6 T7 T8 T9"));
+    final("m2","note",""); pump(); assert(!strcmp(s_turn.text,"T3 T4 T5 T6 T7 T8 T9"));
+    muse_hatch_turn_cancel();
+    /* A message none of which fit a full reply isn't held: what's held after it still comes back right. */
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump(); final("b","note","x"); pump(); assert(!strcmp(s_turn.text,full));
+    final("a","note",""); pump(); final("c","note","two"); pump(); final("b","note","one"); pump();
+    assert(!strcmp(s_turn.text,"two one"));
+    final("c","note",""); pump(); assert(!strcmp(s_turn.text,"one"));
+}
+/* Any of the latest eight replies shown can be taken back, also after an earlier take-back made room for another. */
+static void each_of_eight_shown_replies_can_be_taken_back(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("H","note",""); pump(); final("I","note","TI"); pump();
+    assert(!strcmp(s_turn.text,"TA TB TC TD TE TF TG TI"));
+    final("A","note",""); pump(); assert(!strcmp(s_turn.text,"TB TC TD TE TF TG TI"));
+}
+/* Eight replies shown, a ninth's final and its take-back before the voice task looks: the first can still be taken
+ * back. */
+static void take_back_after_an_unshown_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("I","note","TI"); final("I","note",""); pump();
+    assert(!strcmp(s_turn.text,"TA TB TC TD TE TF TG TH"));
+    final("A","note",""); pump(); assert(!strcmp(s_turn.text,"TB TC TD TE TF TG TH"));
+}
+/* Eight replies shown, then three more finals and take-backs of two of them and of the first, before the voice task
+ * looks: the first is taken back. */
+static void take_back_of_the_first_under_queue_pressure(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("I","note","TI"); final("J","note","TJ"); final("K","note","TK");
+    final("J","note",""); final("K","note",""); final("A","note",""); pump();
+    assert(!strstr(s_turn.text,"TA") && strstr(s_turn.text,"TB"));
+}
+/* What streamed, its done with a transcript string, then its row with no text of its own, before the voice task
+ * looks: the done's text shows. */
+static void textless_row_keeps_the_dones_text(void) {
+    begin(); release(); note_ack();
+    delta("message_start","a","note","");
+    delta("text_append","a","","Draft");
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"a\",\"transcript\":\"Final\"}}\n");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"content\":\"\"}}\n");
+    assert_replied("Final");
+}
+/* Eight replies shown, then all eight taken back and a ninth queued and taken back, before the voice task looks: all
+ * eight go. */
+static void eight_take_backs_and_an_unshown_one(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    for (int i = 0; i < LINK_IDS; i++) { snprintf(id,sizeof(id),"%c",'A'+i); final(id,"note",""); }
+    final("I","note","TI"); final("I","note",""); pump();
+    assert(!s_turn.text[0]);
+}
+/* A piece naming only its own message, its parentless done, then its canonical row answering another request, before
+ * the voice task looks: nothing of it shows. */
+static void self_named_piece_of_another_requests_reply(void) {
+    begin(); release(); note_ack();
+    delta("text_append","r0","r0","Old");
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"r0\"}}\n");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-r0\","
+        "\"reply_to_message_id\":\"elsewhere\",\"display_text\":\"Old\"}}\n");
+    pump(); assert(!s_turn.replied && !s_turn.text[0]);
+}
+/* Nine replies shown (the first's text gone with the ninth), then the other eight and the first taken back before the
+ * voice task looks: all of them go. */
+static void take_backs_after_the_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i <= LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    for (int i = 1; i <= LINK_IDS; i++) { snprintf(id,sizeof(id),"%c",'A'+i); final(id,"note",""); }
+    final("A","note",""); pump();
+    assert(!s_turn.text[0]);
+}
+/* Eight replies shown, then a ninth and a correction of the first before the voice task looks (the ninth evicts the
+ * first, the correction shows it again): the first's take-back still counts. */
+static void take_back_of_a_reply_shown_again_after_the_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("I","note","TI"); final("A","note","ONE"); pump();
+    assert(strstr(s_turn.text,"ONE"));
+    final("A","note",""); pump(); assert(!strstr(s_turn.text,"ONE"));
+}
+/* A late piece of a reply already shown, while the next streams: the next one's text is kept. */
+static void late_piece_of_a_shown_reply_keeps_the_next(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump();
+    delta("message_start","b","note","");
+    delta("text_append","b","","Second");
+    delta("text_append","a","a"," again");
+    delta("message_done","b","","");
+    assert_replied("First Second");
+}
+/* A shown reply corrected after reading passed it is read again, from the correction. */
+static void correction_behind_the_reading_is_read_again(void) {
+    begin(); release(); note_ack();
+    static char second[601]; memset(second,'b',600); second[600]='\0';
+    final("a","note","One"); pump(); final("b","note",second); pump();
+    now+=30000000; pump(); assert(read_at(now)>4);
+    final("a","note","ONE"); pump();
+    assert(!strncmp(s_turn.text,"ONE ",4) && read_at(now)==0);
+}
+/* A reply taken back before what's being read leaves reading on the same text. */
+static void take_back_before_the_reading_keeps_its_place(void) {
+    begin(); release(); note_ack();
+    static char second[601]; memset(second,'b',600); second[600]='\0';
+    final("a","note","One"); pump(); final("b","note",second); pump();
+    now+=30000000; pump();
+    size_t at=read_at(now);
+    final("a","note",""); pump();
+    assert(read_at(now)==at-4);
+}
+/* A reply whose pieces name itself as their parent, then its canonical row answering the note: it shows. */
+static void self_parented_pieces_and_canonical_row(void) {
+    begin(); release(); note_ack();
+    delta("message_start","r1","","");
+    delta("text_append","r1","r1","Fo");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-r1\","
+        "\"reply_to_message_id\":\"note\",\"display_text\":\"Four.\"}}\n");
+    assert_replied("Four.");
+}
+/* A transcript reply longer than the caption keeps whole characters at its end. */
+static void transcript_reply_cut_on_a_whole_character(void) {
+    begin(); release(); note_ack();
+    static char line[4096], first[TEXT_MAX];
+    memset(first,'a',TEXT_MAX-3); first[TEXT_MAX-3]='\0';   /* then a two-byte character fills the caption */
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"r\","
+             "\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"assistant-msg-r\",\"role\":\"assistant\","
+             "\"content\":[{\"type\":\"text\",\"text\":\"%s\\u00e9\"},{\"type\":\"text\",\"text\":\"x\"}]}]}}}\n",first);
+    sub(line); pump();
+    size_t n=strlen(s_turn.text);
+    assert(n==TEXT_MAX-1 && !strncmp(s_turn.text,first,TEXT_MAX-3) && !strcmp(s_turn.text+TEXT_MAX-3,"\xc3\xa9"));
+}
+/* A long id named by its canonical row (the id's prefixed form longer than the reply's id buffer) is the same
+ * message: its row empties the reply. */
+static void long_id_canonical_row_empties_its_reply(void) {
+    begin(); release(); note_ack();
+    char id[71], line[512];
+    memset(id,'m',70); id[70]='\0';
+    final(id,"note","One"); assert_replied("One");
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-%s\","
+             "\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n",id);
+    sub(line); pump(); assert(!s_turn.text[0]);
 }
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
@@ -739,6 +1142,23 @@ static void widget_references(void) {
     assert_replied("Hello");
     now += 20000000; pump();
     assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 16. Transcript-backed reply without display_text strips widget references too (both mixed
+     * text and widget-only transcript settling quietly at ~3 s). */
+    now = 1000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"t1\",\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"t1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"From transcript [[hatch_widget:tr1]]\"}]}]}}}\n");
+    assert_replied("From transcript");
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    now = 1000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"t2\",\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"t2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[[hatch_widget:tr2]]\"}]}]}}}\n");
+    pump();
+    assert(s_turn.phase==T_REPLY && s_turn.replied && s_turn.quiet && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
 }
 typedef struct {
     int phase; bool replied; int64_t t_show, t_reply; char text[128];
@@ -920,16 +1340,51 @@ int main(int argc,char **argv) {
     case 18: emptied_then_corrected_before_a_poll(); break;
     case 19: user_row_with_a_lower_persisted_sequence(); break;
     case 20: caption_lookup_after_a_take_back(); break;
+    case 40: reply_text_vector(); break;
+    case 41: corrected_row_keeps_its_place(); break;
+    case 42: reply_holds_only_text_it_can_take_back(); break;
+    case 43: transcript_reply_cut_on_a_whole_character(); break;
+    case 44: long_id_canonical_row_empties_its_reply(); break;
+    case 45: each_of_eight_shown_replies_can_be_taken_back(); break;
+    case 46: correction_behind_the_reading_is_read_again(); break;
+    case 47: take_back_before_the_reading_keeps_its_place(); break;
+    case 48: self_parented_pieces_and_canonical_row(); break;
+    case 49: take_back_after_an_unshown_ninth(); break;
+    case 50: take_back_of_the_first_under_queue_pressure(); break;
+    case 52: textless_row_keeps_the_dones_text(); break;
+    case 53: eight_take_backs_and_an_unshown_one(); break;
+    case 54: self_named_piece_of_another_requests_reply(); break;
+    case 55: take_backs_after_the_ninth(); break;
+    case 56: take_back_of_a_reply_shown_again_after_the_ninth(); break;
+    case 58: late_piece_of_a_shown_reply_keeps_the_next(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
     case 24: row_without_text_after_the_shown_row(); break;
-    case 25: widget_references(); break;
-    case 26: widget_references_match_stripped_rows(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    case 51: unshown_reply_emptied_leaves_the_review(); break;
+    case 57: unshown_reply_and_its_row_are_reviewed_once(); break;
     case 15: emptied_row_leaves_the_other_reviewed(); break;
-    case 27: widget_retraction_matches_stripped_review(); break;
+    case 64: widget_retraction_matches_stripped_review(); break;
 #endif
+    case 25: rows_and_live_events_numbered_apart(); break;
+    case 26: another_clients_reply(); break;
+    case 27: another_clients_reply_before_the_ack(); break;
+    case 28: own_row_and_reply_before_the_ack(); break;
+    case 29: a_named_reply_after_another_clients_row(); break;
+    case 30: pieces_naming_their_own_reply(); break;
+    case 31: a_declined_reply_named_ours_later(); break;
+    case 34: a_declined_reply_stays_declined_after_our_row(); break;
+    case 35: a_late_emptied_row_after_a_newer_user_row(); break;
+    case 36: two_foreign_starts_before_the_ack(); break;
+    case 37: a_replaced_foreign_stream_finished_before_the_ack(); break;
+    case 38: a_replaced_stream_keeps_the_request_it_named(); break;
+    case 39: a_shown_reply_emptied_after_another_clients_row(); break;
+    case 59: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
+    case 60: a_finished_provisional_reply_named_anothers_later(); break;
+    case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
+    case 62: widget_references(); break;
+    case 63: widget_references_match_stripped_rows(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1022,6 +1477,73 @@ int main(int argc,char **argv) {
     def test_the_caption_lookup_shows_nothing_after_a_take_back(self):
         self.run_case(20)
 
+    def test_the_reply_shows_the_shared_reply_text_vectors(self):
+        # protocols/test-vectors/reply-text-v1.json: the Linux client and the full chat replay the same cases; this
+        # one caption shows their non-empty texts in order.
+        cases = json.loads((ROOT.parent / 'protocols/test-vectors/reply-text-v1.json').read_text())['cases']
+        for case in cases:
+            with self.subTest(case['name']), tempfile.TemporaryFile('w+') as events:
+                events.write(''.join(json.dumps({'type': 'event', **item}) + '\n' for item in case['events']))
+                events.seek(0)
+                result = subprocess.run([str(self.binary), '40'], stdin=events, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                line = [text for text in result.stdout.splitlines() if text.startswith('REPLY ')][-1]
+                self.assertEqual(json.loads(line[len('REPLY '):]), ' '.join(text for text in case['replies'] if text))
+
+    def test_a_corrected_row_shows_its_text_in_place(self):
+        self.run_case(41)
+
+    def test_the_reply_holds_only_text_it_can_take_back(self):
+        self.run_case(42)
+
+    def test_a_transcript_reply_cut_at_the_caption_keeps_whole_characters(self):
+        self.run_case(43)
+
+    def test_a_long_ids_canonical_row_empties_its_reply(self):
+        self.run_case(44)
+
+    def test_each_of_eight_shown_replies_can_be_taken_back(self):
+        self.run_case(45)
+
+    def test_a_correction_behind_the_reading_is_read_again(self):
+        self.run_case(46)
+
+    def test_a_take_back_before_the_reading_keeps_its_place(self):
+        self.run_case(47)
+
+    def test_self_parented_pieces_and_a_canonical_row_show_the_reply(self):
+        self.run_case(48)
+
+    def test_a_take_back_after_an_unshown_ninth_reply(self):
+        self.run_case(49)
+
+    def test_the_first_reply_is_taken_back_under_queue_pressure(self):
+        self.run_case(50)
+
+    def test_a_textless_row_keeps_the_dones_text(self):
+        self.run_case(52)
+
+    def test_eight_take_backs_and_an_unshown_one_all_go(self):
+        self.run_case(53)
+
+    def test_a_self_named_piece_of_another_requests_reply_never_shows(self):
+        self.run_case(54)
+
+    def test_take_backs_after_a_ninth_reply_all_go(self):
+        self.run_case(55)
+
+    def test_a_reply_shown_again_after_the_ninth_can_be_taken_back(self):
+        self.run_case(56)
+
+    def test_a_late_piece_of_a_shown_reply_keeps_the_next_ones_text(self):
+        self.run_case(58)
+
+    def test_an_unshown_reply_and_its_row_are_reviewed_once(self):
+        self.run_case(57, watcher=True)
+
+    def test_an_unshown_reply_emptied_leaves_the_review(self):
+        self.run_case(51, watcher=True)
+
     def test_a_live_done_after_the_shown_row_keeps_the_rows_text(self):
         self.run_case(21)
 
@@ -1034,9 +1556,57 @@ int main(int argc,char **argv) {
     def test_a_row_without_text_after_the_shown_row_keeps_its_text(self):
         self.run_case(24)
 
-    def test_widget_references_are_stripped_from_reply_captions(self):
+    def test_rows_and_live_events_are_numbered_apart(self):
         self.run_case(25)
 
-    def test_widget_references_match_the_same_rows_without_them(self):
+    def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
         self.run_case(26)
-        self.run_case(27, watcher=True)
+
+    def test_another_clients_reply_before_the_ack_is_not_its_reply(self):
+        self.run_case(27)
+
+    def test_own_row_and_reply_before_the_ack_are_its_reply(self):
+        self.run_case(28)
+
+    def test_a_named_reply_after_another_clients_row_keeps_its_pieces(self):
+        self.run_case(29)
+
+    def test_pieces_naming_their_own_reply_are_its_text(self):
+        self.run_case(30)
+
+    def test_a_declined_reply_named_ours_later_is_the_reply(self):
+        self.run_case(31)
+
+    def test_a_declined_reply_stays_declined_after_our_row(self):
+        self.run_case(34)
+
+    def test_a_late_emptied_row_after_a_newer_user_row_takes_back_the_reply(self):
+        self.run_case(35)
+
+    def test_two_foreign_starts_before_the_ack_stay_anothers(self):
+        self.run_case(36)
+
+    def test_a_replaced_foreign_stream_finished_before_the_ack_stays_anothers(self):
+        self.run_case(37)
+
+    def test_a_replaced_stream_keeps_the_request_it_named(self):
+        self.run_case(38)
+
+    def test_a_shown_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(39)
+
+    def test_a_shown_parentless_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(59)
+
+    def test_a_finished_provisional_reply_named_anothers_later_isnt_shown(self):
+        self.run_case(60)
+
+    def test_a_foreign_row_then_its_parentless_done_before_the_ack_isnt_shown(self):
+        self.run_case(61)
+
+    def test_widget_references_are_stripped_from_reply_captions(self):
+        self.run_case(62)
+
+    def test_widget_references_match_the_same_rows_without_them(self):
+        self.run_case(63)
+        self.run_case(64, watcher=True)

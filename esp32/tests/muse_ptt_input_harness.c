@@ -214,6 +214,18 @@ int main(int argc,char **argv) {
          * and opens the keypad; it never talks. */
         asleep=true; lapse_due=true; talk_button(MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE);
         assert(!asleep && locked && !queue.n && keypads==1);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    } else if(scenario==32) {
+        /* A talk press from the screen (its hold region's touch-down, before it can tell a hold from a swipe) is
+         * posted as a touch's: never a hands-free start (muse_voice_call_handsfree()); a key's isn't. */
+        muse_board=&aux_board;
+        muse_input_touch_talk(true); input_poll();
+        assert(queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN && queue.items[0].touch);
+        muse_input_touch_talk(false); input_poll();
+        assert(queue.n==2 && queue.items[1].type==MUSE_PTT_UP && !queue.items[1].touch);
+        talk_button(MUSE_BTN_TALK_PRESS);
+        assert(queue.n==3 && queue.items[2].type==MUSE_PTT_DOWN && !queue.items[2].touch);
+#endif
     } else if(scenario==30 || scenario==31) {
         /* The console's key=aux, a Nordic UART line's (30) or the wired console's (31), queued while no prompt is
          * up; the setup prompt arms before the input task takes the press. On a release image the wireless press

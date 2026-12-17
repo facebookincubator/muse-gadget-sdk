@@ -183,7 +183,7 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
 
 /* Longer than a press takes to be reported (debouncing, a touch read, the input
  * task's poll), so a press reported now began less than this long ago. */
-#define CONFIRM_SETTLE_US (250 * 1000)
+#define CONFIRM_SETTLE_US (MUSE_LINK_PRESS_SETTLE_MS * 1000)
 
 static bool press(int64_t released_us, bool talk_key, uint32_t down_seq)
 {
