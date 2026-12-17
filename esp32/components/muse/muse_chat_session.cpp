@@ -5181,6 +5181,12 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
      * takes one only if a header or the end follows), and the tag is skipped by its size, not searched. */
     size_t tag_at = id3v2_next(mp3_start, 0, len);
     int64_t t0 = now_us(), slice = t0;
+    /* Bytes that produced no samples, searched or in a frame: past either limit the rest isn't searched. */
+    auto no_samples = [&](size_t bytes) {
+        gap += bytes;
+        junk += bytes;
+        return (*truncated = gap > MP3_DECODE_JUNK_MAX || junk > MP3_DECODE_JUNK_TOTAL);
+    };
     while (off < len && !*truncated) {
         /* Without this a long file holds core 0 from the idle task and everything below this priority. */
         if (now_us() - slice >= MP3_DECODE_SLICE_US) {
@@ -5206,10 +5212,7 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
             step = window - MP3_DECODE_BACKUP;
         }
         size_t searched = found ? (size_t)info.frame_offset : step;
-        gap += searched;
-        junk += searched;
-        if (gap > MP3_DECODE_JUNK_MAX || junk > MP3_DECODE_JUNK_TOTAL) {
-            *truncated = true;   /* the rest isn't searched */
+        if (no_samples(searched)) {
             break;
         }
         off += searched;   /* what's before the frame is searched once */
@@ -5218,7 +5221,11 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
         }
         if (info.hz == 8000) {
             skipped++;
-            off += info.frame_bytes - info.frame_offset;
+            size_t bytes = info.frame_bytes - info.frame_offset;
+            off += bytes;
+            if (no_samples(bytes)) {
+                break;
+            }
             continue;
         }
         window = limit - off < MP3_DECODE_WINDOW ? (int)(limit - off) : MP3_DECODE_WINDOW;
@@ -5227,7 +5234,10 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
             break;
         }
         off += info.frame_bytes;
-        if (!samples) {
+        if (!samples) {   /* a frame minimp3 refuses, an MP2 one included */
+            if (no_samples(info.frame_bytes)) {
+                break;
+            }
             continue;
         }
         gap = 0;

@@ -3499,6 +3499,21 @@ int main(int argc, char **argv) {
     assert(pcm && !got && cut && !decoded_8khz && skipped_8khz > 0);
     assert(searched <= MP3_DECODE_JUNK_MAX + MP3_DECODE_WINDOW && calls <= 64);
     free(pcm);
+    /* Contiguous frames that produce no samples count too: 512 KB of 8 kHz frames, and of Layer III
+     * frames minimp3 refuses (11,025 Hz, side info it won't take), each stop at the junk limit. */
+    for (int kind = 0; kind < 2; kind++) {
+        size_t frame_len = kind ? 52 : 72;
+        for (size_t at = 0; at < sizeof(near); at++) {
+            near[at] = kind && at % frame_len == 5 ? 0xFF : kind && at % frame_len == 6 ? 0xFF : 0;
+        }
+        for (size_t at = 0; at + 4 <= sizeof(near); at += frame_len) {
+            memcpy(near + at, kind ? "\xff\xe3\x10\xc0" : "\xff\xe3\x18\x00", 4);
+        }
+        calls = 0;
+        got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+        assert(pcm && !got && cut && calls <= 1500);
+        free(pcm);
+    }
     static uint8_t joined[512 * 1024];
     const size_t room = 10 * MIC_RATE * 6;
     int16_t *ref;
