@@ -41,8 +41,14 @@ void muse_settings_ui_open(const char *name);
 /* About's "Last reset" and Developer's Restart: the chip's reset reason and a
  * planned restart, or, with CONFIG_MUSE_SETTINGS_RESTART_HOOKS, the firmware's
  * own (it defines both, in any of its files; no defaults then). */
+#ifdef __cplusplus
+extern "C" {   /* (a firmware's own, in C++, links by these names) */
+#endif
 const char *muse_settings_ui_last_reset(void);
 void muse_settings_ui_restart(void);
+#ifdef __cplusplus
+}
+#endif
 /* The page on show, for the bench: "home", "wifi", "sleep" and so on. */
 const char *muse_settings_ui_page_name(void);
 /* Bench: where a named control is (muse_touch.h; LVGL task): the Sound

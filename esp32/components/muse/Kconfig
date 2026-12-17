@@ -103,6 +103,7 @@ menu "Muse"
 
     config MUSE_SETTINGS_RESTART_HOOKS
         bool "The firmware reports the last reset and restarts for Settings"
+        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
         default n
         help
             The firmware defines muse_settings_ui_last_reset() (About's

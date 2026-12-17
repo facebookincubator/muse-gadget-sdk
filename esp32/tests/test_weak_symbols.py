@@ -57,8 +57,9 @@ LEFT = {
     'muse_voice_call_load': 'the same',
 }
 
-WEAK = re.compile(r'__attribute__\s*\(\(\s*(weak|weak_import)\s*\)\)')
+WEAK = re.compile(r'__attribute__\s*\(\([^)]*\bweak(_import)?\b|^\s*#\s*pragma\s+weak\b')
 CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
+PRAGMA = re.compile(r'#\s*pragma\s+weak\s+([A-Za-z_]\w*)')
 
 
 def weak_symbols():
@@ -68,7 +69,9 @@ def weak_symbols():
             continue
         for n, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
             if WEAK.search(line):
-                names = [m for m in CALL.findall(line) if m not in ('__attribute__', 'weak', 'weak_import')]
+                pragma = PRAGMA.search(line)
+                names = [pragma.group(1)] if pragma else \
+                    [m for m in CALL.findall(line) if m not in ('__attribute__', 'weak', 'weak_import', 'unused')]
                 found.setdefault(names[0] if names else '?', []).append('%s:%d' % (path.relative_to(ROOT), n))
     return found
 

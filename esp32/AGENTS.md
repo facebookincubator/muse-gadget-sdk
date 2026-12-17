@@ -3717,7 +3717,11 @@ For app authoring and the guide to send Muse, see
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays unmarked: `esp_restart()` where the test allows it, or
-  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
+  `muse_restart_failure_soon()` off a small stack. Settings' Restart and
+  About's "Last reset" are `muse_restart_soon()` and the chip's reset reason,
+  or, with `CONFIG_MUSE_SETTINGS_RESTART_HOOKS`, the firmware's own
+  `muse_settings_ui_restart()` and `muse_settings_ui_last_reset()` (in any of
+  its files: no defaults then). Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the
