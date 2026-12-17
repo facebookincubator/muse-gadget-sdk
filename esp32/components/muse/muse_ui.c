@@ -3856,7 +3856,8 @@ static void update_chrome(float now)
             .paired = paired,
             .token = muse_link_token_stored(),
             .talks = mic,
-            .on_show = !s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face),
+            .on_show = (!s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face)) &&
+                       !muse_passcode_ui_covering(),
             .name = b.name,
         };
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -4197,7 +4198,7 @@ static void update_status(muse_mode_t mode, float now)
     if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
     if (activity != was_activity || (activity && presence_changed)) fresh = true;
     was_activity = activity;
-    if (shown == caption && caption[0] && !muse_options_ui_open()) {
+    if (shown == caption && caption[0] && !muse_options_ui_open() && !muse_passcode_ui_covering()) {
         muse_state_caption_shown();   /* the line is the caption's (on either label): a pending hint's stay runs */
     }
     if (fresh) {
