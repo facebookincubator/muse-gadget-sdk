@@ -68,7 +68,7 @@
 set -euo pipefail
 umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,65p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,67p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac

@@ -86,10 +86,9 @@ tools/board.sh satellite1 flash /dev/cu.usbmodemXXXX
 
 Use the actual port. Linux normally exposes `/dev/ttyACM0`. See the
 [flashing guide](../AGENTS.md#flash) before replacing firmware. Flashing
-writes the app slots (and the `model` partition on a full flash); NVS is
-left alone, so pairing survives a Muse reflash — but not an ESPHome
-round-trip (different partition use): expect to re-pair after going back
-and forth.
+writes the app slots; NVS is left alone, so pairing survives a Muse reflash
+— but not an ESPHome round-trip (different partition use): expect to
+re-pair after going back and forth.
 
 ## Pairing and controls
 
@@ -104,7 +103,7 @@ and finish Wi-Fi setup.
 - The 24-LED ring shows the status colours (orange breathing while
   advertising, blue while pairing, green when connected, voice animations
   while recording). It is driven directly over RMT by the ESP32.
-- Vol+ and Vol- (via the XMOS GPIO servicer) step the speaker volume by
+- Vol+ and Vol- (read from the XMOS status frame) step the speaker volume by
   5 per press, and once more every half second while held; the volume is
   kept across restarts. Presses are debounced (a new press needs ~100 ms
   of release), since the tested unit's Vol+ chatters mid-press.

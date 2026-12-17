@@ -22,8 +22,10 @@ uses it through the commands it lists.
 ## What it can do
 
 - People talk to Muse from it: holding the action button records a voice
-  note, sent on release. Once someone turns it on over USB (the web
-  flasher's Device settings), saying "Hey Muse" starts a turn hands-free. Muse's replies are text: the gadget doesn't speak them.
+  note, sent on release. Muse's replies are text: the gadget doesn't speak
+  them.
+- If it lists `wakeword.disable`, it can listen for "Hey Muse" hands-free:
+  only someone at the device turns that on; Muse can only turn it off.
 - The Vol+ and Vol- buttons set the speaker volume; hold one to keep
   stepping. If it lists voice.configure, the volume it sets is kept
   across restarts.
@@ -42,7 +44,9 @@ The 24-LED ring on top shows the state.
 
 | Colour | Meaning |
 |---|---|
-| Green | Connected |
+| Green, then dark | Connected |
+| Faint blue | Connected and listening for "Hey Muse" |
+| Blue, amber, purple or green, moving | A voice note and its reply |
 | Yellow, blinking | Reconnecting |
 | Red, blinking | Error |
 | Any other colour | It needs setup in the Muse app |
@@ -56,7 +60,7 @@ The 24-LED ring on top shows the state.
 
 - It has no screen, and no shell or files Muse can reach: it does only what
   its commands offer.
-- Commands work only while it's connected (green on the ring).
+- Commands work only while it's connected.
 - While this firmware is on it, it is not a Home Assistant voice satellite:
   its sensors and presence detection are not available. Flashing ESPHome
   back restores them.
