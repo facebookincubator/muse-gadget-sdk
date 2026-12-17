@@ -1506,18 +1506,26 @@ def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
 
 def test_the_reconnect_backoff_does_not_wait_for_the_wake(paired_device, monkeypatch):
     sleeping = threading.Event()
+    asked = threading.Event()
     answered = []
 
     def wake_vm(token, vm_id, api):
+        asked.set()
         answered.append(sleeping.wait(2))   # the API answers only once the backoff has started
         return muse_api.WakeAnswer(200)
 
     monkeypatch.setattr(muse_api, "wake_vm", wake_vm)
-    pending = iter([Outcome.UNREACHABLE])
+    sessions = []
 
     class Lamp(Service):
         async def serve(self, session, vm, stop):
-            return next(pending, Outcome.STOPPED)
+            sessions.append(vm)
+            if len(sessions) == 1:
+                return Outcome.UNREACHABLE
+            # The service stops only once the wake has gone: a stop before its worker thread starts drops it (as
+            # it should), which says nothing about the backoff.
+            assert await asyncio.to_thread(asked.wait, 5)
+            return Outcome.STOPPED
 
         async def _sleep(self, seconds):
             sleeping.set()
