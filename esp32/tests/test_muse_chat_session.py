@@ -3006,6 +3006,8 @@ class ChatSessionStart(unittest.TestCase):
         streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
         start = source.index('extern "C" void muse_chat_start(void)')
         start = source[start:source.index('\n}\n', start) + 3]
+        hooks = source.index('static bool s_keep_json_hooks;')
+        hooks = source[hooks:source.index('\n}\n', source.index('static void json_hooks_install(void)')) + 3]
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -3041,6 +3043,7 @@ static void *psram_alloc(size_t n) {
 }
 static void *json_alloc(size_t n) { return malloc(n); }
 static void heap_caps_free(void *p) { if (p) lines_live--; free(p); }   /* only line buffers are freed */
+''' + hooks + r'''
 static char handles[8];
 static int next_handle;
 static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
