@@ -634,6 +634,7 @@ static void pre_put(void)
 static void idle_capture(bool keep)
 {
     AT("idle mic read");
+    bool clip_tail = s_clip_settle > 0;   /* voice_read() counts it down */
     if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(20));
         return;
@@ -645,6 +646,9 @@ static void idle_capture(bool keep)
     if (s_settle > 0) {
         s_settle--;
         return;   /* Muse's own tail: not pre-roll, and not wake word input either */
+    }
+    if (clip_tail) {
+        return;   /* a clip's, as the reply's above: the detector never hears Muse's sound */
     }
     muse_wakeword_on_audio(s_chunk, MUSE_AUDIO_CHUNK);   /* wake tap: copy and return */
     if (keep) {
@@ -1181,6 +1185,9 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         }
     }
     s_seed_frames = 0;   /* used once, never by a button turn */
+    if (seeded) {
+        settle_clip_tail();   /* the wake task trailed a clip: none of its tail joins the seed */
+    }
 #endif
     size_t pre = n;
     bool released = false;

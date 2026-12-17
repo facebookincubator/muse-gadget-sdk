@@ -274,6 +274,12 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 301, board=1, realtime=1)
         self.run_case('voice', 302, board=1, realtime=0)
 
+    def test_a_clips_settle_reaches_neither_the_wake_detector_nor_its_note(self):
+        # The detector hears nothing of the settle and the room again after it (303); a seeded wake note's
+        # first fresh chunk comes after the settle's reads (304).
+        self.run_case('voice', 303, board=1, realtime=0)
+        self.run_case('voice', 304, board=1, realtime=0)
+
     def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
         # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280),
         # with press-to-toggle notes (281) and for a press in the clip's last chunk (282) too.

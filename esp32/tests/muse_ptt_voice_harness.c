@@ -57,7 +57,8 @@ static void voice_logi(const char *fmt, ...)
 /* The glue's hooks as no-ops: the wake word scenarios post synthetic
  * edges and seeds themselves. */
 esp_err_t muse_wakeword_init(QueueHandle_t q) { (void)q; return ESP_OK; }
-void muse_wakeword_on_audio(const int16_t *pcm, size_t frames) { (void)pcm; (void)frames; }
+static int wake_taps;
+void muse_wakeword_on_audio(const int16_t *pcm, size_t frames) { (void)pcm; (void)frames; ++wake_taps; }
 static int note_ptt_calls;
 void muse_wakeword_note_ptt(bool down) { (void)down; note_ptt_calls++; }
 void muse_wakeword_set_enabled(bool on) { (void)on; }
@@ -1180,7 +1181,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=302)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=304)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1668,7 +1669,40 @@ int main(int argc,char **argv) {
             int at=frame;
             assert(hold_gate(false));
             assert(s_pre_fill==(size_t)(frame-at));   /* every read the press's own */
-        } else if(scenario==259) {
+        } else if(scenario==303 || scenario==304) {
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+            /* A clip ends as the wake task's earlier audio qualifies a turn (304), or with nobody talking (303):
+             * its settle is Muse's own audio, so it reaches neither the detector nor the seeded note. */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && s_clip_settle==SETTLE_CHUNKS);
+            wake_taps=0;
+            if(scenario==303) {
+                for(int i=0;i<SETTLE_CHUNKS;i++) idle_capture(false);
+                assert(!wake_taps && !s_clip_settle);
+                idle_capture(false);
+                assert(wake_taps==1);   /* the next read is the room again */
+            } else {
+                int16_t seed[MUSE_AUDIO_CHUNK];
+                for(int i=0;i<MUSE_AUDIO_CHUNK;i++) seed[i]=777;
+                s_seed=malloc(SEED_FRAMES*sizeof(*s_seed));
+                muse_voice_seed_preroll(seed,MUSE_AUDIO_CHUNK);
+                s_press_synthetic=true;
+                muse_input_event_t u={.type=MUSE_PTT_UP,.synthetic=true,.epoch=muse_input_call_epoch()};
+                xQueueSend(&queue,&u,0);
+                ready=false;
+                assert(can_record() && s_rec);
+                size_t got=0; char why[64]="";
+                (void)record(true,false,&got,why,sizeof(why));
+                /* The mic numbers its frames from 101: the settle's ten go, so the note's first fresh chunk is 111. */
+                assert(s_rec[0]==777 && s_rec[MUSE_AUDIO_CHUNK]==111 && !s_clip_settle);
+                assert(wake_taps==frame-SETTLE_CHUNKS);
+                free(s_rec); s_rec=NULL; free(s_seed); s_seed=NULL;
+            }
+#else
+            assert(0);
+#endif
+         } else if(scenario==259) {
             /* A power-off asked for while a clip waits drops it, even when the power-off fails. */
             assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_shutdown(0);
