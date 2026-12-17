@@ -235,7 +235,13 @@ products are checked too. `muse_apps_tjpgd.c`
 compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
 `cmake/lvgl_component.cmake` doesn't see): a fix the build applies to LVGL's
 TJpgDec must cover this copy too. Decoded images and canvases share a
-pixel limit equal to the screen's pixel count. `ui_image_load`
+pixel limit equal to the screen's pixel count. A PNG is checked against it
+from its header, and its inflate is capped at the rows that header declares,
+before anything is decoded: keep both when changing `decode_png`. An app's
+image is pixels `decode` made, never a file for LVGL: LVGL's own PNG decoder,
+which `CONFIG_LV_USE_LODEPNG` also registers, takes any image whose pixels
+start with a file signature for a file, so `muse_apps_ui_start` takes it out
+(`file_decoders_out`). `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
 
@@ -345,7 +351,8 @@ python3 -m unittest tests.test_wasm_apps tests.test_app_api \
 `muse_apps_lvgl.c` runs against real LVGL in the simulator's
 `muse_apps_lvgl` ctest (`simulator/tests/apps_lvgl_harness.c`), and
 `muse_apps_ui.c` with `muse_apps_text.c` in its `muse_apps_ui_text` ctest
-(`simulator/tests/apps_ui_text_harness.c`).
+(`simulator/tests/apps_ui_text_harness.c`), and its pictures, with LVGL's PNG
+decoder, in `muse_apps_ui_image` (`simulator/tests/apps_ui_image_harness.c`).
 `tests.test_apps_lvgl` needs the pinned LVGL: a configured Muse build's
 `managed_components/lvgl__lvgl`, or `GADGET_LVGL`.
 

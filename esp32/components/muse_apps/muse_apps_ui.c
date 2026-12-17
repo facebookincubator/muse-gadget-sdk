@@ -41,6 +41,7 @@
 #include "muse_link.h"
 #include "src/core/lv_obj_private.h"         /* an object's style list, for STYLES_PER_OBJECT */
 #include "src/core/lv_obj_style_private.h"
+#include "src/image/lv_image_decoder_private.h"   /* a decoder's name, for file_decoders_out */
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
@@ -1599,10 +1600,28 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     if ((uint64_t)w * h > max_pixels) {
         return GADGET_ERR_NO_MEMORY;
     }
+    /* Bounded before it inflates: the rows the header declares (Adam7's
+     * seven passes add at most a pixel and a filter byte to each of their
+     * ~2h rows) and nothing else. No text chunks, a colour profile of 64 KB
+     * at most. A file whose image data inflates past that is refused there,
+     * before the app's budget is asked for any of it. */
+    unsigned hw = w, hh = h;
+    uint64_t rows = (uint64_t)w * h * 4 + (uint64_t)h * 16 + 256;
+    if (rows > SIZE_MAX / 2) {
+        return GADGET_ERR_NO_MEMORY;
+    }
+    lodepng_state_init(&st);
+    st.info_raw.colortype = LCT_RGBA;
+    st.info_raw.bitdepth = 8;
+    st.decoder.zlibsettings.max_output_size = (size_t)rows;
+    st.decoder.read_text_chunks = 0;
+    st.decoder.remember_unknown_chunks = 0;
+    st.decoder.max_icc_size = 64 * 1024;   /* (0 would mean any size) */
     /* LVGL's lodepng hands back a draw buffer (RGBA bytes, rows of its
      * stride), not the bare pixels upstream's does. */
     lv_draw_buf_t *decoded = NULL;
-    err = lodepng_decode32((unsigned char **)&decoded, &w, &h, data, len);
+    err = lodepng_decode((unsigned char **)&decoded, &w, &h, &st, data, len);
+    lodepng_state_cleanup(&st);
     if (err || !decoded) {
         if (decoded) {
             lv_draw_buf_destroy(decoded);
@@ -1610,7 +1629,7 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
         return err == 83 ? GADGET_ERR_NO_MEMORY : GADGET_ERR_ARG;   /* 83: lodepng's out of memory */
     }
     uint32_t stride = decoded->header.stride;
-    if (!w || !h || (uint64_t)w * h > max_pixels || decoded->header.w != w || decoded->header.h != h ||
+    if (w != hw || h != hh || decoded->header.w != w || decoded->header.h != h ||
         stride < 4 * w || (uint64_t)stride * h > decoded->data_size) {
         lv_draw_buf_destroy(decoded);
         return GADGET_ERR_ARG;
@@ -3287,10 +3306,28 @@ static void root_restore(const ui_t *ui, lv_obj_t *root)
     lv_obj_scroll_to(root, 0, 0, LV_ANIM_OFF);
 }
 
+/* An app's pictures are pixels decode() made, never files for LVGL to decode. LVGL's own PNG and JPEG decoders,
+ * which LV_USE_LODEPNG and LV_USE_TJPGD also register, take any image whose data starts with a PNG or JPEG
+ * signature for a file, whatever its colour format, and decode those bytes unchecked: an image or a canvas whose
+ * first pixels spell one would be decoded as a file. Taken out before an app draws anything (the view's lock held;
+ * nothing to do once they are gone). */
+static void file_decoders_out(void)
+{
+    lv_image_decoder_t *d = lv_image_decoder_get_next(NULL);
+    while (d) {
+        lv_image_decoder_t *next = lv_image_decoder_get_next(d);
+        if (d->name && (!strcmp(d->name, "LODEPNG") || !strcmp(d->name, "TJPGD"))) {
+            lv_image_decoder_delete(d);
+        }
+        d = next;
+    }
+}
+
 void muse_apps_ui_start(void)
 {
     ui_t *ui = muse_apps_calloc(1, sizeof(ui_t));
     muse_app_view_lock();
+    file_decoders_out();
     s_session++;
     s_ui = ui;
     lv_obj_t *root = muse_app_view_root();

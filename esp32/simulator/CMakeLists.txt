@@ -557,6 +557,36 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_compile_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
+    # An app's pictures (components/muse_apps/muse_apps_ui.c) with LVGL's PNG decoder, which the apps firmware
+    # builds (CONFIG_LV_USE_LODEPNG) and this LVGL leaves out: compiled here, for this test only.
+    if(lvgl_SOURCE_DIR)
+        add_executable(muse_apps_ui_image_test tests/apps_ui_image_harness.c
+            "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_text.c"
+            "${lvgl_SOURCE_DIR}/src/libs/lodepng/lodepng.c"
+            "${lvgl_SOURCE_DIR}/src/image/lv_lodepng.c")
+        target_include_directories(muse_apps_ui_image_test BEFORE PRIVATE tests/apps_ui_fakes tests/apps_lvgl_fakes)
+        target_include_directories(muse_apps_ui_image_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/compat"
+            "${MUSE_COMPONENT_DIR}"
+            "${MUSE_COMPONENT_DIR}/../muse_apps"
+            "${MUSE_COMPONENT_DIR}/../capabilities_registry/include")
+        target_compile_definitions(muse_apps_ui_image_test PRIVATE LV_USE_LODEPNG=1)
+        target_link_libraries(muse_apps_ui_image_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                              Threads::Threads m)
+        target_compile_options(muse_apps_ui_image_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
+                               -Wno-unused-function)
+        set_source_files_properties("${lvgl_SOURCE_DIR}/src/libs/lodepng/lodepng.c"
+            "${lvgl_SOURCE_DIR}/src/image/lv_lodepng.c" PROPERTIES COMPILE_OPTIONS "-w")
+        add_test(NAME muse_apps_ui_image COMMAND muse_apps_ui_image_test)
+        set_tests_properties(muse_apps_ui_image PROPERTIES TIMEOUT 60)
+        if(APPLE)
+            target_link_libraries(muse_apps_ui_image_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+        endif()
+        if(MUSE_SIM_SANITIZERS)
+            target_compile_options(muse_apps_ui_image_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(muse_apps_ui_image_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+    endif()
     # A draw buffer is never smaller than its header says (LVGL 9.6's
     # lv_draw_buf.c, cmake/lvgl_draw_buf_fix.cmake). Worth the sanitizers:
     # unpatched, drawing a large transform layer writes past its buffer.

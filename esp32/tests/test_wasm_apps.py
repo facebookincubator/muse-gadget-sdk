@@ -387,7 +387,7 @@ class WasmAppsTest(unittest.TestCase):
         png = function(read("components/muse_apps/muse_apps_ui.c"), "static int32_t decode_png(")
         self.assertIn("unsigned depth = st.info_png.color.bitdepth;", png)
         self.assertIn("depth > 8", png)
-        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode32("))
+        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode("))
 
     def test_an_unpairing_wipe_that_left_a_file_is_tried_again(self):
         forget = function(read("components/muse_apps/muse_apps_store.c"), "static bool forget_if_asked(")
