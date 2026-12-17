@@ -124,10 +124,13 @@ static bool fail(outcome_t *o, const char *code, const char *fmt, ...)
 static cJSON *failure_json(const outcome_t *o)
 {
     cJSON *result = cJSON_CreateObject();
-    cJSON_AddBoolToObject(result, "ok", false);
-    cJSON *error = cJSON_AddObjectToObject(result, "error");
-    cJSON_AddStringToObject(error, "code", o->code);
-    cJSON_AddStringToObject(error, "message", o->message);
+    cJSON *error = NULL;
+    if (!cJSON_AddBoolToObject(result, "ok", false) || !(error = cJSON_AddObjectToObject(result, "error")) ||
+        !cJSON_AddStringToObject(error, "code", o->code) ||
+        !cJSON_AddStringToObject(error, "message", o->message)) {
+        cJSON_Delete(result);   /* no answer beats one without its ok or its message */
+        return NULL;
+    }
     return result;
 }
 

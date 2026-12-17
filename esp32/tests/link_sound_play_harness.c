@@ -475,8 +475,10 @@ static muse_voice_clip_fence_t g_clip_fence;
 static uint32_t g_clip_token;
 static bool g_json_fails_after_busy;   // the next cJSON allocation after a busy refusal fails
 static bool g_json_fail_next;
+static int g_json_fail_in;   // fail the nth cJSON allocation from now
 
 static void *json_malloc(size_t n) {
+    if (g_json_fail_in && --g_json_fail_in == 0) return NULL;
     if (g_json_fail_next) {
         g_json_fail_next = false;
         return NULL;
@@ -570,6 +572,7 @@ static void reset(size_t file_len) {
     g_quiet = g_clip_playing = false;
     g_decode_buf_size = 0;
     g_null_result_ok = g_json_fails_after_busy = g_json_fail_next = g_probe_busy = false;
+    g_json_fail_in = 0;
     g_busy_at_answer = -1;
     g_change_session_at_us = 0;
     g_live = SESSION;
@@ -1159,6 +1162,20 @@ static void test_a_sound_is_queued_only_with_its_answer(void) {
     expect_dropped();
 }
 
+static void test_an_error_answer_is_whole_or_none(void) {
+    // Each cJSON allocation failing in turn: a complete error, or none at all.
+    for (int k = 1; k <= 12; k++) {
+        reset(100);
+        g_json_fail_in = k;
+        cJSON *answer = sound_play_command(NULL, "req-42", GEN);
+        if (answer) {
+            expect_error(answer, "bad_params",
+                         "path is required: the MP3's path on this VM, e.g. workspace/chime.mp3");
+        }
+        cJSON_Delete(answer);
+    }
+}
+
 static void test_busy_clears_before_the_answer(void) {
     // Muse may ask again the moment it has an answer: that call starts.
     reset(100);
@@ -1250,6 +1267,7 @@ int main(void) {
     test_one_worker_does_every_download();
     test_busy_clears_before_the_answer();
     test_a_sound_is_queued_only_with_its_answer();
+    test_an_error_answer_is_whole_or_none();
     reset(0);
     puts("sound_play harness: ok");
     return 0;
