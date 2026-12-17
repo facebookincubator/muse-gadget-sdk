@@ -431,7 +431,7 @@ class VoiceCallSession(unittest.TestCase):
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
              'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
-             'suppressed_before_turn', 'ptt_stale_say_again']
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -522,6 +522,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_new_press_outruns_a_queued_say_again_cue(self):
         self.run_case('ptt_stale_say_again')
+
+    def test_unrelated_drops_never_cost_alias_protection(self):
+        self.run_case('suppressed_flood_keeps_alias')
 
     def test_ptt_only_the_latest_holds_item_asks_again(self):
         self.run_case('ptt_input_suppressed_other')

@@ -497,6 +497,9 @@ typedef struct {
     uint8_t n_active;
     muse_vc_turn_t settled[MUSE_VC_MAX_TURNS];  /* a ring: settled turns, ignored if seen again */
     uint8_t n_settled, settled_next;
+    char dropped[MUSE_VC_MAX_TURNS][MUSE_VC_TURN_ID_MAX];   /* items suppressed before any turn:
+                                                             * a late turn for one never opens */
+    uint8_t dropped_next;
 } muse_vc_turns_t;
 
 typedef struct {

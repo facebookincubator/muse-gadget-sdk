@@ -444,7 +444,7 @@ void muse_voice_cancel_shutdown(void) { atomic_store(&s_shutdown, false); }
 /* A push-to-talk turn the bench guard held that never rose (ptt.minrise): nothing went. */
 #define CAPTION_NOTHING_HEARD "Didn't catch that"
 /* A push-to-talk call's hold that Muse dropped unanswered (input_suppressed). */
-#define CAPTION_SAY_AGAIN "Didn't catch that. Say it again."
+#define CAPTION_SAY_AGAIN "Missed that. Say it again."
 
 const char *muse_voice_call_label(void)
 {

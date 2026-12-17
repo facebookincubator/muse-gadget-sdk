@@ -2118,7 +2118,7 @@ int main(int argc,char **argv) {
         run_call(true,0);
         assert(say_again_event && views[14]==MUSE_VOICE_VIEW_THINKING);
         assert(views[16]==MUSE_VOICE_VIEW_READY && views[100]==MUSE_VOICE_VIEW_READY);
-        assert(!strcmp(caption_after_cue,"Didn't catch that. Say it again."));
+        assert(!strcmp(caption_after_cue,"Missed that. Say it again."));
         assert(!strcmp(caption_after_hint,"Hold yellow to talk"));
         assert(!ends && !held && !muse_voice_in_call());
         return 0;
@@ -2128,13 +2128,13 @@ int main(int argc,char **argv) {
          * during that hold and stays after its release. */
         run_call(true,0);
         assert(say_again_event && !ends && !held && !muse_voice_in_call());
-        assert(!strcmp(caption_after_cue,"Didn't catch that. Say it again."));
+        assert(!strcmp(caption_after_cue,"Missed that. Say it again."));
         if(scenario==230) {
             assert(views[32]==MUSE_VOICE_VIEW_LISTENING);
             assert(!strcmp(caption_after_hint,"Hold yellow to talk"));
         } else {
             assert(views[24]==MUSE_VOICE_VIEW_LISTENING && views[40]==MUSE_VOICE_VIEW_READY);
-            assert(!strcmp(caption_after_hint,"Didn't catch that. Say it again."));
+            assert(!strcmp(caption_after_hint,"Missed that. Say it again."));
         }
         return 0;
     }

@@ -4293,6 +4293,35 @@ static void suppressed_before_turn(void)
     assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
 }
 
+/* A flood of no-turn suppressions never costs a settled turn its memory:
+ * the delayed alias of a settled caller turn stays protected. */
+static void suppressed_flood_keeps_alias(void)
+{
+    int64_t id = live_call();
+    line(id, ev_turn("s3", "i3"));
+    line(id, "{\"type\":\"response.created\",\"event_id\":\"e\",\"response\":{\"id\":\"r3\",\"submission_message_id\":\"s3\"}}");
+    line(id, "{\"type\":\"response.done\",\"event_id\":\"e\",\"response\":{\"id\":\"r3\",\"status\":\"completed\"}}");
+    line(id, ev_settled("s3"));
+    line(id, ev_turn("s3b", "i3"));     /* a delayed alias: older work reporting back */
+    poll();
+    assert(muse_voice_call_working());
+    for (int i = 0; i < 16; i++) {      /* unrelated drops, none with a turn */
+        char item[8];
+        snprintf(item, sizeof(item), "x%d", i);
+        line(id, ev_suppressed(item));
+    }
+    line(id, ev_suppressed("i3"));      /* the alias still stays */
+    poll();
+    assert(muse_voice_call_working());
+    line(id, ev_settled("s3b"));
+    poll();
+    assert(!muse_voice_call_working());
+    assert(no_event());
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* A say-again cue still queued for the UI dies with the press that answers
  * it: after a new press it never shows as the new hold's feedback. */
 static void ptt_stale_say_again(void)
@@ -4469,7 +4498,7 @@ int main(int argc, char **argv)
                                     device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed,
                                     ptt_input_suppressed, ptt_input_suppressed_other,
                                     hands_free_input_suppressed, ptt_gate_dropped, suppressed_turns,
-                                    suppressed_before_turn, ptt_stale_say_again };
+                                    suppressed_before_turn, ptt_stale_say_again, suppressed_flood_keeps_alias };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

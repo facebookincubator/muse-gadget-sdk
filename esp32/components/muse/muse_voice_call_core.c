@@ -1521,12 +1521,18 @@ static bool turn_started(muse_vc_turns_t *t, const muse_vc_event_t *ev, char ite
     if (seen) {
         return seen > 0;
     }
-    for (int i = 0; i < t->n_settled; i++) {
-        if (!t->settled[i].submission[0] && !strcmp(t->settled[i].item, item)) {
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (t->dropped[i][0] && !strcmp(t->dropped[i], item)) {
             /* The item was suppressed before its turn arrived: the turn is
-             * acknowledged but never opens (nothing will settle it). The
-             * entry takes the submission, so a repeat matches as settled. */
-            memcpy(t->settled[i].submission, submission, sizeof(submission));
+             * acknowledged but never opens (nothing will settle it). It moves
+             * to the settled ring, so a repeat matches as settled. */
+            t->dropped[i][0] = '\0';
+            memcpy(t->settled[t->settled_next].submission, submission, sizeof(submission));
+            memcpy(t->settled[t->settled_next].item, item, MUSE_VC_TURN_ID_MAX);
+            t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+            if (t->n_settled < MUSE_VC_MAX_TURNS) {
+                t->n_settled++;
+            }
             return true;
         }
     }
@@ -1618,16 +1624,18 @@ static bool retire_suppressed(muse_vc_turns_t *t, const char *item)
             return true;
         }
     }
-    /* No turn yet (the suppression came first): remember the item, so a turn
-     * arriving for it later never opens - Muse won't settle a dropped
-     * input's turn, and an open one would show WORKING and hold off the idle
-     * end of the call for good. */
-    t->settled[t->settled_next].submission[0] = '\0';
-    memcpy(t->settled[t->settled_next].item, item, MUSE_VC_TURN_ID_MAX);
-    t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
-    if (t->n_settled < MUSE_VC_MAX_TURNS) {
-        t->n_settled++;
+    /* No turn yet (the suppression came first): remember the item apart from
+     * the settled ring - a flood of these must never evict a settled turn,
+     * whose entry protects a delayed alias - so a turn arriving for it later
+     * never opens. Muse won't settle a dropped input's turn, and an open one
+     * would show WORKING and hold off the idle end of the call for good. */
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (!strcmp(t->dropped[i], item)) {
+            return false;   /* already remembered */
+        }
     }
+    memcpy(t->dropped[t->dropped_next], item, MUSE_VC_TURN_ID_MAX);
+    t->dropped_next = (uint8_t)((t->dropped_next + 1) % MUSE_VC_MAX_TURNS);
     return false;
 }
 

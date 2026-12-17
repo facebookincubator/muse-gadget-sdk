@@ -293,7 +293,7 @@ static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup 
     ev.type = type;
     ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
-    ev.press = s_press_req.load();
+    ev.press = s_press;   /* the press the session has processed: the hold this event is about */
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
     }
