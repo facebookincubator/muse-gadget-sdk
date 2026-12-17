@@ -1183,6 +1183,30 @@ static void parity_assert_same(const parity_snap_t *a, const parity_snap_t *b) {
 /* Parity & widget-only settlement: rows with visible text plus widget references match
  * already-stripped rows, while widget-only rows count as non-empty replies (emptied decided
  * on raw display_text) that settle quietly after SETTLE_US without retracting shown text. */
+/* After the ACK, a widget-only final naming no request, then (before the voice task looks) its row naming another
+ * request, or its emptied row: that final goes, and the turn waits for its answer. */
+static void a_widget_only_final_named_anothers_or_emptied_goes(void) {
+    for (int emptied = 0; emptied < 2; emptied++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","","[[hatch_widget:w]]");
+        if (emptied) final("a","",""); else final("a","other","[[hatch_widget:w]]");
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_hatch_turn_cancel();
+    }
+}
+/* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
+static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:w]]"); pump();
+    delta("message_start","b","note",""); delta("text_append","b","note","Second");
+    delta("text_append","a","","late");
+    delta("message_done","b","note","");
+    assert_replied("Second");
+}
 static void widget_references_match_stripped_rows(void) {
     parity_snap_t plain, wid;
 
@@ -1385,6 +1409,8 @@ int main(int argc,char **argv) {
     case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
     case 62: widget_references(); break;
     case 63: widget_references_match_stripped_rows(); break;
+    case 65: a_widget_only_final_named_anothers_or_emptied_goes(); break;
+    case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1610,3 +1636,9 @@ int main(int argc,char **argv) {
     def test_widget_references_match_the_same_rows_without_them(self):
         self.run_case(63)
         self.run_case(64, watcher=True)
+
+    def test_a_widget_only_final_named_anothers_or_emptied_before_a_poll_goes(self):
+        self.run_case(65)
+
+    def test_a_late_piece_of_a_widget_only_final_leaves_the_next_reply(self):
+        self.run_case(66)

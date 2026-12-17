@@ -116,6 +116,9 @@ static unsigned s_pending_count;
 #define LINK_IDS 8
 #define LINK_QUEUED (LINK_IDS + 2)   /* the ones shown, and the two finals that can wait to be */
 static char s_queued[LINK_QUEUED][80], s_gone[LINK_IDS][80];
+/* The latest messages whose final went to the voice task, a widget-only one too (s_queued has only those with text):
+ * their late pieces don't count, and one waiting goes if its row then names another request or is emptied. */
+static char s_finals[LINK_QUEUED][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
 static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
@@ -680,12 +683,20 @@ static bool text_append(char *out, size_t cap, const char *text)
     return clipped;
 }
 
+/* Its final went to the voice task (with text or widgets only). */
+static bool finished(const char *msg)
+{
+    return id_in(s_queued, msg) || id_in(s_finals, msg);
+}
+
 /* Called with the receive lock held; never waits on the voice task. */
 /* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
  * whatever it showed of it. */
 static void take_back(const char *msg)
 {
+    bool shown = id_in(s_queued, msg);   /* text of it: a widget-only final showed nothing to take back */
     id_remove(s_queued, msg);   /* taken back: not shown any more */
+    id_remove(s_finals, msg);
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (!strcmp(s_pending[i].msg, msg)) {
             bool fresh = s_pending[i].fresh;
@@ -695,6 +706,7 @@ static void take_back(const char *msg)
             break;
         }
     }
+    if (!shown) return;   /* nor is there for a widget-only final */
     for (unsigned i = 0; i < s_retract_count; i++) {
         if (!strcmp(s_retract[i], msg)) return;
     }
@@ -753,12 +765,12 @@ static void subscription_event(void)
     }
     if (!related(&s_row)) {
         /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
-        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && finished(s_row.msg)) take_back(s_row.msg);
         return;
     }
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
      * streaming). */
-    if ((start || append) && (id_in(s_gone, s_row.msg) || id_in(s_queued, s_row.msg))) return;
+    if ((start || append) && (id_in(s_gone, s_row.msg) || finished(s_row.msg))) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             if (s_delta.msg[0]) {
@@ -816,7 +828,7 @@ static void subscription_event(void)
     if (!s_row.text[0] && !(s_row.widgets && !user)) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
-        if (s_row.emptied && !user && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
+        if (s_row.emptied && !user && finished(s_row.msg)) take_back(s_row.msg);
         return;
     }
     s_row.fresh = !user && s_row.text[0] && !id_in(s_queued, s_row.msg);
@@ -842,6 +854,7 @@ static void subscription_event(void)
                 }
                 s_pending[i] = s_row;
                 if (!user && s_row.text[0]) id_add(s_queued, s_row.msg);
+                if (!user) id_add(s_finals, s_row.msg);
             } else if (!s_pending[i].text[0] && s_row.text[0]) {
                 /* Its row had only widgets: this done's text shows, with the row's parent. */
                 strlcpy(s_pending[i].text, s_row.text, sizeof(s_pending[i].text));
@@ -865,10 +878,12 @@ static void subscription_event(void)
     if (s_pending_count == 2) {
         if (!s_note_id[0]) s_early_evicted = true;
         if (s_pending[0].fresh) id_remove(s_queued, s_pending[0].msg);   /* never shown */
+        if (!id_in(s_queued, s_pending[0].msg)) id_remove(s_finals, s_pending[0].msg);   /* nor reached the voice task */
         s_pending[0] = s_pending[1];
         s_pending_count--;
     }
     if (!user && s_row.text[0]) id_add(s_queued, s_row.msg);   /* only messages with text can be taken back */
+    if (!user) id_add(s_finals, s_row.msg);
     s_pending[s_pending_count++] = s_row;
 }
 
@@ -941,6 +956,7 @@ static void rx_clear(rx_t *rx)
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
+        memset(s_finals, 0, sizeof(s_finals));
         memset(s_gone, 0, sizeof(s_gone));
         s_retract_count = 0;
     }
@@ -1091,8 +1107,9 @@ static void on_ack(void)
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (related(&s_pending[i])) {
             s_pending[kept++] = s_pending[i];
-        } else if (s_pending[i].fresh) {
-            id_remove(s_queued, s_pending[i].msg);   /* never shown */
+        } else {
+            if (s_pending[i].fresh) id_remove(s_queued, s_pending[i].msg);   /* never shown */
+            if (!id_in(s_queued, s_pending[i].msg)) id_remove(s_finals, s_pending[i].msg);
         }
     }
     s_pending_count = kept;
