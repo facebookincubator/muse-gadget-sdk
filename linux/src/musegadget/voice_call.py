@@ -820,6 +820,10 @@ class VoiceCall:
         # audible ones), and while one that declares its room still holds any: a device that
         # starts late hasn't begun what playback wrote at once.
         while True:
+            if not self._owned():
+                # Its pairing is gone (Muse removed the device): nothing more of the reply plays.
+                self._flush()
+                raise ConnectionError("the device's pairing was removed or replaced")
             self._observe_audible()
             holds = self._output_holds()   # every pass: a stopped device fails the drain at once
             now = time.monotonic()
@@ -827,6 +831,12 @@ class VoiceCall:
                     self._playback or now < max(self._playing_until, self._output_until) or holds)):
                 break
             await asyncio.sleep(FRAME_SECONDS)
+
+    def _owned(self) -> bool:
+        # The session's pairing check (LinkSession.owned(), voice-call's owner_guard); a session with none is always
+        # its pairing's.
+        owned = getattr(self.session, "owned", None)
+        return owned is None or owned()
 
     def _output_holds(self) -> bool:
         # queued_bytes raising (a stopped device) ends the call, as a failed write() does.

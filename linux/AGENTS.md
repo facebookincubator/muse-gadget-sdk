@@ -362,8 +362,8 @@ never has a command's parameters, output or error message.
   it and doesn't connect for it again, and tells every other call for it
   (`{"type": "revoked"}`), including one it lends no commands to (for its own
   account a refused channel stays open for this) and one opened after the
-  removal, which stops at once too (its audio, its commands and
-  a video call still starting). All of it holds while the pairing can't be
+  removal, which stops at once too (its audio, its commands, a video call
+  still starting and the rest of a reply still playing after Muse's stop). All of it holds while the pairing can't be
   removed from disk, until the service restarts; a call that can't reach the
   service stops anyway. The service's own session hearing `link.unpaired` does
   the same, before the session's teardown (`LinkSession(on_unpaired=...)`). Without a service connected for the pairing nothing could run the
