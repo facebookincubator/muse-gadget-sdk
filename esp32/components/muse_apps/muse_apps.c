@@ -804,7 +804,7 @@ void muse_apps_reply(const muse_apps_origin_t *o, cJSON *result)
         char *text = cJSON_PrintUnformatted(result);
         printf("@app %s\n", text ? text : "{\"ok\":false}");
         fflush(stdout);
-        free(text);
+        cJSON_free(text);
     }
     cJSON_Delete(result);
 }
@@ -2252,7 +2252,7 @@ static void console_reply(cJSON *result)
 {
     char *text = cJSON_PrintUnformatted(result);
     console_say(text ? text : "{\"ok\":false}");
-    free(text);
+    cJSON_free(text);
     cJSON_Delete(result);
 }
 

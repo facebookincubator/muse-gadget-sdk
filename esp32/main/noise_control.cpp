@@ -2779,7 +2779,7 @@ static void send_device_health(
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
     cJSON_AddStringToObject(result, "payload_json", payload);
-    free(payload);
+    cJSON_free(payload);
     queue_result(session_generation, request_id, result);
 }
 

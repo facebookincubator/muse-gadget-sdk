@@ -3112,7 +3112,7 @@ static bool console_command(char *line, bool whole)
             char *json = cJSON_PrintUnformatted(resp);
             if (json) {
                 printf("@weather %s\n", json);
-                free(json);
+                cJSON_free(json);
             }
             cJSON_Delete(resp);
         }
@@ -3135,7 +3135,7 @@ static bool console_command(char *line, bool whole)
             char *json = cJSON_PrintUnformatted(resp);
             if (json) {
                 printf("@boot.weatherxm %s\n", json);
-                free(json);
+                cJSON_free(json);
             }
             cJSON_Delete(resp);
         }

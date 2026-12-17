@@ -3675,7 +3675,7 @@ static bool send_cached_scan_to_client(void) {
     if (!json) return false;
 
     bool sent = ble_server_send_encrypted_json(json, session_generation);
-    free(json);
+    cJSON_free(json);
     return sent;
 }
 
@@ -4047,7 +4047,7 @@ static void on_get_device_info(void) {
     cJSON_Delete(root);
     if (json) {
         ble_server_send_chunked(json);
-        free(json);
+        cJSON_free(json);
     }
 }
 
