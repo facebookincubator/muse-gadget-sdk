@@ -89,7 +89,7 @@ class WipeBeforeFree(unittest.TestCase):
             (d / 'harness.c').write_text(HARNESS.replace('@CODE@', code))
             # Optimized as the firmware is, and unsanitized: a sanitizer's memset keeps the dead store.
             build = subprocess.run([*cc, '-O2', '-std=gnu11', '-Wall', '-Werror', '-Wno-unused-function',
-                                    '-I', str(ROOT / 'simulator/compat'), str(d / 'harness.c'),
+                                    '-I', str(ROOT / 'simulator/include'), str(d / 'harness.c'),
                                     '-Wl,--wrap=free', '-o', str(d / 'harness')], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(d / 'harness')], capture_output=True, text=True)
