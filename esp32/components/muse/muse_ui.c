@@ -4671,6 +4671,24 @@ static void frame_tick(lv_timer_t *timer)
 #endif
 }
 
+/* Every picture here is pixels this firmware decoded (the face, display.draw_file and draw_url, the camera, an
+ * app's images and canvases), never a file for LVGL. LVGL's own PNG and JPEG decoders (LV_USE_LODEPNG, which the
+ * apps overlay turns on for decode_png in muse_apps_ui.c, and LV_USE_TJPGD) take any image whose data starts with
+ * a PNG or JPEG signature for a file, whatever its colour format says, and decode those bytes unchecked: a picture
+ * whose first pixels spell one would be decoded as a file. Taken out once LVGL is up, before anything is drawn. */
+static void lvgl_file_decoders_out(void)
+{
+    lv_image_decoder_t *d = lv_image_decoder_get_next(NULL);
+    while (d) {
+        lv_image_decoder_t *next = lv_image_decoder_get_next(d);
+        if (d->name && (!strcmp(d->name, "LODEPNG") || !strcmp(d->name, "TJPGD"))) {
+            ESP_LOGI(TAG, "LVGL's %s decoder is off: pictures are pixels, never files", d->name);
+            lv_image_decoder_delete(d);
+        }
+        d = next;
+    }
+}
+
 esp_err_t muse_ui_start(void)
 {
     muse_link_set_prompt_ui();   /* the pairing card draws Link's prompt: each one arms at its first showing */
@@ -4736,6 +4754,7 @@ esp_err_t muse_ui_start(void)
 
     s_image_mutex = xSemaphoreCreateMutex();
     muse_board->display_lock(-1);
+    lvgl_file_decoders_out();
     /* Under the lock: LVGL's task already reads touch. */
     if (muse_board->set_rotation && muse_board->set_rotation(muse_settings_rotation())) {
         s_rotation = muse_settings_rotation();
