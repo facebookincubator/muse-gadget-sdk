@@ -50,6 +50,9 @@ firmware, so never infer a capability from the Dreame name alone.
    name, and device ID (`did`).
 
 2. Find the vacuum the user means (if more than one could match, ask which) and record its exact model string.
+   Add its `"did"` to the config, even when the account holds only one vacuum: without one, the client picks
+   the account's only vacuum — or, when no device is listed as a vacuum, its only device — afresh on
+   every command, so a change to the account between consent and the command could point it at another device.
    If the account holds several vacuums, give each its own config file (the same account fields plus its
    `"did"`) and pass that file with `--config <path>` on every command for that vacuum, so a request for one
    vacuum can't be pointed at another by a change made for a different request; the client refuses to guess.
