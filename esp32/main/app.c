@@ -51,6 +51,9 @@
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE
 #include "sdk_token_console.h"
 #endif
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+#include "pair_confirm_console.h"
+#endif
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
@@ -5433,6 +5436,9 @@ static void on_pairing_client_finished(uint32_t session_generation) {
     ui_set_status("confirm_required");
     led_status_set_state(LED_STATE_PAIRING_CONFIRM_REQUIRED);
     setup_window_lock_give();
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    pair_confirm_console_pending();   // a test rig answers ">pair.confirm"
+#endif
     if (config_setup_complete()) {
         ble_server_resetup_prompt_shown();   // the next hello on this link waits 10 s for another
     }
@@ -5668,6 +5674,21 @@ static void on_button_short_press(void) {
 
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
 }
+
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+// The button's pairing branch above, for a test rig's console: the press is taken as now, so it confirms only a
+// prompt already armed, as a press that began after it would.
+const char *app_console_pair_confirm(void) {
+    if (!link_pairing_confirmation_required()) return "not_waiting";
+    if (!ble_server_has_connection()) return "no_session";
+    if (config_setup_state() == CONFIG_SETUP_UNKNOWN) return "setup_unreadable";
+    uint32_t session_generation = link_pairing_confirm_active_session(esp_timer_get_time());
+    if (!session_generation) return "not_confirmed";
+    notify_pairing_confirmed(session_generation);
+    ESP_LOGI(TAG, "console pair.confirm confirmed active pairing session");
+    return "confirmed";
+}
+#endif
 
 #if !CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_AUDIO
 // A Muse Gadget's setup prompt takes the button's press at its down edge
@@ -7076,6 +7097,9 @@ void app_run(void) {
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE && !CONFIG_MUSE_ENABLED
     // Muse boards' own console takes the command (muse_glue_start).
     sdk_token_console_start();
+#endif
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    pair_confirm_console_start();
 #endif
 
     if (!led_status_init()) {
