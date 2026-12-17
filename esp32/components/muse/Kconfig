@@ -94,7 +94,7 @@ menu "Muse"
 
     config MUSE_LATEST_REPLY
         bool "Latest reply screen"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_HATCH
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_VOICE_SESSION
         default y
         help
             Swipe right from Main to reread the latest received answer.
@@ -513,7 +513,7 @@ menu "Muse"
 
     config MUSE_PHOTO_NOTES
         bool "Photo with voice notes"
-        depends on MUSE_WATCHER_CAMERA && MUSE_HATCH
+        depends on MUSE_WATCHER_CAMERA && MUSE_VOICE_SESSION
         default y
         help
             Adds "Photo with voice notes" to Settings, off until the person
@@ -800,7 +800,7 @@ menu "Muse"
             (MUSE_CJK_FONT) or accented letters (MUSE_LATIN_FONT) shows in
             that font, as on the band, whatever the Text size.
 
-    config MUSE_HATCH
+    config MUSE_VOICE_SESSION
         bool "Muse's own voice session"
         depends on MUSE_ENABLED
         default y if SPIRAM
@@ -815,7 +815,7 @@ menu "Muse"
 
     config MUSE_DICTATION_FIELD
         bool "Dictation into a text field"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             muse_dictate_begin() starts a turn that only transcribes: speech
@@ -825,7 +825,7 @@ menu "Muse"
 
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"
-        depends on MUSE_HATCH && !MUSE_UI_FREEINK
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK
         default n
         help
             When Muse's reply to a voice note arrives, the screen wakes and
@@ -836,7 +836,7 @@ menu "Muse"
 
     config MUSE_RESEND_NOTES
         bool "Keep sending a voice note until Muse has it"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             Changes how voice notes that didn't reach Muse are kept in PSRAM
@@ -873,7 +873,7 @@ menu "Muse"
 
     config MUSE_REALTIME_VOICE
         bool "Live voice calls with Muse (experimental)"
-        depends on (MUSE_HATCH || HOMEHUB_VOICE) && SPIRAM
+        depends on (MUSE_VOICE_SESSION || HOMEHUB_VOICE) && SPIRAM
         select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help
@@ -1022,9 +1022,9 @@ endif
         default "y" if MUSE_VOICE_SOFTWARE_AEC
         default "n"
 
-    config MUSE_HATCH_COMPACT_BUFFERS
+    config MUSE_VOICE_SESSION_COMPACT_BUFFERS
         bool "Smaller voice session buffers, for 2 MB of PSRAM"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             The voice session keeps about 830 KB of audio buffers in PSRAM:

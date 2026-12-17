@@ -37,7 +37,7 @@ void sim_services_set_paired(bool paired);
 bool sim_services_paired(void);
 /* The hold region's press as the voice task would hear it (muse_input_touch_talk). */
 bool sim_services_touch_talk(void);
-void sim_services_set_chat_status(muse_hatch_state_t state, const char *detail);
+void sim_services_set_chat_status(muse_chat_state_t state, const char *detail);
 void sim_services_set_link_state(muse_link_state_t state);
 void sim_services_set_brightness(int pct);
 void sim_services_set_speaker(bool on);

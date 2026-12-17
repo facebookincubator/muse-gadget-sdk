@@ -322,7 +322,7 @@ class AppTest(unittest.TestCase):
         self.assertLess(run.index("wifi_mgr_init();"), run.index("noise_device_key_time_init();"))
 
     def test_muse_gets_the_same_credentials(self) -> None:
-        task = body(self.app, "static void hatch_vm_task(")
+        task = body(self.app, "static void vm_credentials_task(")
         self.assertIn("load_muse_device_auth(binding, req->auth);", task)
         loader = body(self.app, "static void load_muse_device_auth(")
         self.assertIn("MUSE_DEVICE_AUTH_UNUSABLE", loader)

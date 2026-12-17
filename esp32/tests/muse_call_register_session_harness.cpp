@@ -192,7 +192,7 @@ struct turn_t {
 static turn_t s_turn;
 enum mark_t { M_ACK };
 static void mark(mark_t) {}
-static void emit(muse_hatch_ev_t, const char *) {}
+static void emit(muse_chat_ev_t, const char *) {}
 static int s_fails;
 static void turn_fail(const char *) { s_fails++; }
 static bool s_option_sending;
@@ -474,7 +474,7 @@ static void run(int64_t ms, int64_t step = 10)
 static void setup()
 {
     for (auto &s : s_streams) {
-        s.line = static_cast<char *>(malloc(NDJSON_LINE_MAX));   /* as muse_hatch_start() does, once */
+        s.line = static_cast<char *>(malloc(NDJSON_LINE_MAX));   /* as muse_chat_start() does, once */
         s.cap = NDJSON_LINE_MAX;
     }
     muse_call_register_set_platform(&s_platform);

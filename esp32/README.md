@@ -701,6 +701,7 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
+  One table row is ours: [`components/minimp3/README.md`](components/minimp3/README.md) says which.
 - [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
   Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.

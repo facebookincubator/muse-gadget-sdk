@@ -72,7 +72,7 @@ static void set_unlock(void) {
     atomic_flag_clear(&s_set_busy);
 }
 
-static atomic_uint s_arm_gen;   // set by the voice task; Muse's session reads it (muse_hatch_turn_guard)
+static atomic_uint s_arm_gen;   // set by the voice task; Muse's session reads it (muse_chat_turn_guard)
 
 static ww_sensitivity_t sensitivity(void) {
 #if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW

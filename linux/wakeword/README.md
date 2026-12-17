@@ -24,7 +24,7 @@ ESP-NN delegate (esp-nn's portable C kernels), and the detector, on one
 thread, with no Python packages, torch or network at run time. The model is
 embedded in the library.
 
-| | |
+| Property | Details |
 |---|---|
 | Library | about 170 KB (x86-64 and aarch64), model included; links libc, libm and libstdc++ |
 | CPU, listening | about 0.4% of one x86-64 server core through the Python wrapper, the tap's 24 to 16 kHz resampling included (the detector alone: an hour of audio in 6.6 s) |

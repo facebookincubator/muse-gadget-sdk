@@ -40,7 +40,7 @@
  * press (muse_chat_attach_jpeg): after the release it goes up as an image item
  * after the note's audio, in the same request, so Muse gets one message.
  *
- * A typed turn (muse_hatch_text_turn, from the serial console) skips steps 1
+ * A typed turn (muse_chat_text_turn, from the serial console) skips steps 1
  * and 3: the text goes to /chat/stream and the reply streams back to the
  * console as "@chat" lines instead of to the voice task.
  *
@@ -88,6 +88,10 @@ extern "C" {
 #include "muse_chat_priv.h"
 #include "muse_options.h"
 #include "sdkconfig.h"
+#if CONFIG_MUSE_DICTATION_FIELD
+#include "muse_link.h"
+#include "muse_passcode.h"
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 #include "muse_call_register.h"
@@ -126,7 +130,7 @@ static const char *TAG = "muse_chat_session";
 #define NDJSON_LINE_MAX (16 * 1024)               /* one NDJSON line / the chat ack */
 #define SUB_LINE_MAX (256 * 1024)          /* an event line grows its buffer up to this */
 #define CHAT_PART (16 * 1024)              /* one body chunk of a long typed message */
-#if CONFIG_MUSE_HATCH_COMPACT_BUFFERS       /* 2 MB of PSRAM: see its Kconfig help */
+#if CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS       /* 2 MB of PSRAM: see its Kconfig help */
 #define MP3_BUF (128 * 1024)
 #define IN_BYTES (MIC_RATE * 2 * 2)        /* 2 s of mic backlog while connecting */
 #define OUT_BYTES (MIC_RATE * 2 * 1)       /* 1 s of decoded reply */
@@ -206,18 +210,18 @@ struct cmd_t {
 };
 
 struct ev_t {
-    muse_hatch_ev_t type;
+    muse_chat_ev_t type;
     uint32_t gen;
     char text[EV_TEXT];
 #if CONFIG_MUSE_RESEND_NOTES
-    muse_chat_fail_t fail;   /* MUSE_HATCH_EV_ERROR: what it means for the note */
+    muse_chat_fail_t fail;   /* MUSE_CHAT_EV_ERROR: what it means for the note */
 #endif
 };
 
 static QueueHandle_t s_cmds, s_events;
 static StreamBufferHandle_t s_in, s_out;
 static std::atomic<uint32_t> s_gen{0};
-/* The guard of the note muse_hatch_turn_begin() started (muse_hatch_turn_guard), NULL for none. */
+/* The guard of the note muse_chat_turn_begin() started (muse_chat_turn_guard), NULL for none. */
 static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 static std::atomic<bool> s_resting{false};
 
@@ -235,7 +239,7 @@ struct conn_t {
 
 static conn_t s_conn;
 static bool s_connected;
-static muse_hatch_vm_t s_vm;       /* cached per-VM credentials */
+static muse_account_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
 /* How to authenticate on s_vm: a keyed device's VM gets the device-key
  * handshake (the same driver as the control session), never the keyless
@@ -381,7 +385,7 @@ struct turn_t {
  * A request Muse was still working on when its turn ended (turn_detach,
  * pending_arm). Live deltas name no request, so its reply is known by the
  * message row that names it (reply_to_message_id). That row is held until the
- * voice task is idle and asks for it (muse_hatch_incoming), then played as a
+ * voice task is idle and asks for it (muse_chat_incoming), then played as a
  * turn of its own (incoming_play). Forgotten once played, once Muse stops
  * saying it's working (unless a row is held), or PENDING_US after it was armed.
  */
@@ -409,7 +413,7 @@ static size_t whole_chars(const char *s, size_t n);
 
 /* Dictation's transcript (muse_dictation_text): written by the session task, read from any thread, under a lock. It
  * belongs to one dictation (its turn's gen), and only that one's lines change it: muse_dictate_begin() hands it to the
- * new dictation and muse_hatch_chat_forget() to none, at once, so a line already on its way from the last dictation (or
+ * new dictation and muse_chat_forget() to none, at once, so a line already on its way from the last dictation (or
  * account) is dropped. Never logged. */
 #include <mutex>
 static std::mutex s_dict_lock;
@@ -440,7 +444,7 @@ static void dict_settle(uint32_t gen)
     s_dict_n++;
 }
 
-/* The turn number when settings last changed (muse_hatch_chat_forget): a dictation asked for at or before it is
+/* The turn number when settings last changed (muse_chat_forget): a dictation asked for at or before it is
  * the last account's, and never starts. */
 static std::atomic<uint32_t> s_forget_gen{0};
 
@@ -478,9 +482,25 @@ static void dict_forget(void)
     s_dict_final = false;
     s_dict_n++;
 }
+
+/* The gadget locked: what was dictated is gone, not hidden. The transcript goes and its
+ * ownership ends, so a line still on its way publishes nothing; a dictation after the unlock
+ * starts empty as always. The lock calls it where it engages (muse_passcode_platform_locked);
+ * safe from any task. */
+extern "C" void muse_dictation_locked(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (!s_dict_owner && !s_dict_text[0] && !s_dict_final) {
+        return;
+    }
+    s_dict_owner = 0;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+}
 #endif
 
-static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_hatch_incoming() */
+static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_chat_incoming() */
 static std::atomic<bool> s_incoming_used{false};   /* a voice task plays them (the Voice PE's doesn't) */
 
 /* Turn milestones, logged together when the turn ends. */
@@ -540,7 +560,7 @@ static void *json_alloc(size_t n)
 
 /* ---- Events to the voice task ---- */
 
-static void emit(muse_hatch_ev_t type, const char *text)
+static void emit(muse_chat_ev_t type, const char *text)
 {
     if (s_turn.text) {
         return;   /* typed turns report to the console instead */
@@ -548,18 +568,18 @@ static void emit(muse_hatch_ev_t type, const char *text)
     ev_t ev = {};
     ev.type = type;
     ev.gen = s_turn.gen;
-    if (type == MUSE_HATCH_EV_HEARD) {
-        muse_hatch_tail_words(text ? text : "", ev.text, sizeof(ev.text));
+    if (type == MUSE_CHAT_EV_HEARD) {
+        muse_chat_tail_words(text ? text : "", ev.text, sizeof(ev.text));
     } else if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
     }
 #if CONFIG_MUSE_RESEND_NOTES
-    if (type == MUSE_HATCH_EV_ERROR) {
+    if (type == MUSE_CHAT_EV_ERROR) {
         ev.fail = muse_resend_failure(s_turn.note_status, s_turn.note_up);
     }
 #endif
     /* Captions are lossy; the end of a turn, and whether the note got there, must get through. */
-    TickType_t wait = (type == MUSE_HATCH_EV_DONE || type == MUSE_HATCH_EV_ERROR || type == MUSE_HATCH_EV_SENT)
+    TickType_t wait = (type == MUSE_CHAT_EV_DONE || type == MUSE_CHAT_EV_ERROR || type == MUSE_CHAT_EV_SENT)
                           ? pdMS_TO_TICKS(200)
                           : 0;
     xQueueSend(s_events, &ev, wait);
@@ -1177,7 +1197,7 @@ static void disconnect(const char *why)
 static void forget_vm(void)
 {
     free(s_vm.vm_token);
-    s_vm = muse_hatch_vm_t{};
+    s_vm = muse_account_vm_t{};
     s_vm_direct = false;
     memset(&s_vm_auth, 0, sizeof(s_vm_auth));
     s_host[0] = '\0';
@@ -1195,7 +1215,7 @@ static bool resolve_vm(char *err, size_t err_cap)
         /* No token of our own: use the device's Muse account and device key,
          * when it has one, on the server the device was provisioned with. The
          * Muse server setting never receives the device's bearer. */
-        bool found = muse_link_hatch_vm(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name,
+        bool found = muse_link_vm_credentials(want, s_vm.vm_id, sizeof(s_vm.vm_id), s_vm.vm_name,
                                         sizeof(s_vm.vm_name), &s_vm.vm_token, s_host,
                                         sizeof(s_host), &s_vm_auth);
         if (found && !s_host[0]) {
@@ -1211,7 +1231,7 @@ static bool resolve_vm(char *err, size_t err_cap)
         if (unusable) {
             strlcpy(err, device_auth_error(NOISE_DEVICE_KEY_AUTH_KEY_UNUSABLE), err_cap);
         } else {
-            strlcpy(err, muse_link_hatch_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
+            strlcpy(err, muse_link_vm_linked() ? "Can't reach Muse's server" : "Not paired", err_cap);
         }
         return false;
     }
@@ -1225,7 +1245,7 @@ static bool resolve_vm(char *err, size_t err_cap)
     muse_settings_server_host(host);
     strlcpy(s_host, host[0] ? host : "hatch.metaaivm.com", sizeof(s_host));
     muse_settings_device_token(token);
-    int rc = muse_hatch_api_find_vm(token, want, &s_vm);
+    int rc = muse_account_api_find_vm(token, want, &s_vm);
     if (rc == 0) {
         ESP_LOGI(TAG, "VM %s (%s)", s_vm.vm_id, s_vm.vm_name);
         free(token);
@@ -1234,14 +1254,14 @@ static bool resolve_vm(char *err, size_t err_cap)
     if (want[0]) {
         /* Not a device token (or the API is down): try it as the VM's own token. */
         ESP_LOGW(TAG, "account API %s; using the token for VM %s directly",
-                 rc == MUSE_HATCH_API_AUTH ? "rejected the token" : "failed", want);
+                 rc == MUSE_ACCOUNT_API_AUTH ? "rejected the token" : "failed", want);
         strlcpy(s_vm.vm_id, want, sizeof(s_vm.vm_id));
         s_vm.vm_token = token;
         s_vm_direct = true;
         return true;
     }
     free(token);
-    strlcpy(err, rc == MUSE_HATCH_API_AUTH ? "Token rejected" : "Can't reach Muse's server", err_cap);
+    strlcpy(err, rc == MUSE_ACCOUNT_API_AUTH ? "Token rejected" : "Can't reach Muse's server", err_cap);
     return false;
 }
 
@@ -1412,10 +1432,10 @@ static bool ensure_connected(void)
     if (s_connected && connection_answers()) {
         return true;
     }
-    if (kNoNet || !muse_hatch_configured() || !muse_wifi_connected()) {
+    if (kNoNet || !muse_chat_configured() || !muse_wifi_connected()) {
         return false;
     }
-    muse_hatch_report(MUSE_HATCH_TESTING, "Connecting...");
+    muse_chat_report(MUSE_CHAT_TESTING, "Connecting...");
     char err[48] = "";
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!resolve_vm(err, sizeof(err))) {
@@ -1424,8 +1444,8 @@ static bool ensure_connected(void)
         int status;
         if (connect_once(err, sizeof(err), &status)) {
             /* The settings page shows the VM in its VM ID row. */
-            muse_hatch_report_vm(s_vm.vm_id);
-            muse_hatch_report(MUSE_HATCH_REACHABLE, "");
+            muse_chat_report_vm(s_vm.vm_id);
+            muse_chat_report(MUSE_CHAT_REACHABLE, "");
             return true;
         }
         disconnect(err);
@@ -1437,7 +1457,7 @@ static bool ensure_connected(void)
         break;
     }
     ESP_LOGW(TAG, "connect failed: %s", err);
-    muse_hatch_report(MUSE_HATCH_UNREACHABLE, err);
+    muse_chat_report(MUSE_CHAT_UNREACHABLE, err);
     return false;
 }
 
@@ -1516,7 +1536,7 @@ static void turn_fail(const char *why)
     }
     ESP_LOGW(TAG, "turn failed: %s", why);
     if (s_turn.text) {
-        muse_hatch_console("error", why, nullptr);
+        muse_chat_console("error", why, nullptr);
     }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     if (s_turn.ui_text) {
@@ -1525,7 +1545,7 @@ static void turn_fail(const char *why)
         muse_state_set_caption("%s", why);
     }
 #endif
-    emit(MUSE_HATCH_EV_ERROR, why);
+    emit(MUSE_CHAT_EV_ERROR, why);
     turn_finish();
 }
 
@@ -1533,7 +1553,7 @@ static void turn_fail(const char *why)
 static void turn_done(bool complete)
 {
     if (s_turn.text) {
-        muse_hatch_console("done", nullptr, "\"messages\":%d,\"complete\":%s", s_turn.nmsgs,
+        muse_chat_console("done", nullptr, "\"messages\":%d,\"complete\":%s", s_turn.nmsgs,
                            complete ? "true" : "false");
     }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -1543,7 +1563,7 @@ static void turn_done(bool complete)
         muse_state_set_caption("%s", "");
     }
 #endif
-    emit(MUSE_HATCH_EV_DONE, complete ? nullptr : "REPLY INCOMPLETE");
+    emit(MUSE_CHAT_EV_DONE, complete ? nullptr : "REPLY INCOMPLETE");
     turn_finish();
 }
 
@@ -1602,7 +1622,7 @@ static bool turn_start(uint32_t gen, bool text
         muse_state_set_progress(0);
         muse_state_set_mode(MUSE_MODE_THINKING);
         char page[MUSE_CAPTION_MAX];
-        if (s_sent && muse_hatch_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
+        if (s_sent && muse_chat_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
             strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
             muse_state_set_caption("%s", page);
         } else {
@@ -1611,7 +1631,7 @@ static bool turn_start(uint32_t gen, bool text
     }
 #endif
     if (!ensure_connected()) {
-        turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
+        turn_fail(muse_chat_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return false;
     }
     return true;
@@ -1711,10 +1731,10 @@ static bool pump_mic(void)
 static bool send_note_part(bool last)
 {
     char *o = reinterpret_cast<char *>(s_turn.chunk);
-    o += muse_hatch_base64(s_turn.note, s_turn.note_len, o);
+    o += muse_chat_base64(s_turn.note, s_turn.note_len, o);
     if (last) {
-        memcpy(o, MUSE_HATCH_NOTE_TAIL, sizeof(MUSE_HATCH_NOTE_TAIL) - 1);
-        o += sizeof(MUSE_HATCH_NOTE_TAIL) - 1;
+        memcpy(o, MUSE_CHAT_NOTE_TAIL, sizeof(MUSE_CHAT_NOTE_TAIL) - 1);
+        o += sizeof(MUSE_CHAT_NOTE_TAIL) - 1;
     }
     size_t n = o - reinterpret_cast<char *>(s_turn.chunk);
     s_turn.body_sent += n;
@@ -1743,8 +1763,8 @@ static bool open_note(void)
     if (!send_body(s_turn.chat_id, reinterpret_cast<const uint8_t *>(head), head_len, false)) {
         return false;
     }
-    muse_hatch_wav_header(s_turn.note, MIC_RATE);
-    s_turn.note_len = MUSE_HATCH_WAV_HEADER;
+    muse_chat_wav_header(s_turn.note, MIC_RATE);
+    s_turn.note_len = MUSE_CHAT_WAV_HEADER;
     return true;
 }
 
@@ -1797,7 +1817,7 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 #endif
 
 /* Whether the note may send its next part: false once it's cancelled (the generation moves: a press, a mute, the next
- * turn) or its guard says no (muse_hatch_turn_guard: a hands-free note's listening turned off). It stops there, and
+ * turn) or its guard says no (muse_chat_turn_guard: a hands-free note's listening turned off). It stops there, and
  * its request is reset (by that cancel's command, or here for the guard), so Muse never gets the note, even with
  * parts still queued behind a slow upload. */
 static bool note_goes_on(void)
@@ -1828,11 +1848,10 @@ static bool record_note(void)
         if (!got) {
             break;
         }
-#if CONFIG_MUSE_DICTATION_FIELD
-        if (s_turn.gen != s_gen.load()) {
-            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        if (!note_goes_on()) {
+            return true;   /* asked for meanwhile, or listening turned off: what it just read may be the next
+                            * turn's (or nobody's), and goes nowhere */
         }
-#endif
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
         if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
@@ -1951,7 +1970,7 @@ static void post_chat(const char *text)
         return;
     }
     ESP_LOGI(TAG, "heard: \"%s\"", text);
-    emit(MUSE_HATCH_EV_HEARD, text);
+    emit(MUSE_CHAT_EV_HEARD, text);
     send_chat(text, "text", true);
 }
 
@@ -1966,11 +1985,11 @@ static void text_begin(const char *text, bool ui_text = false)
     send_chat(text, "text", false);
     if (s_turn.phase == P_WAIT_REPLY) {
         mark(M_SENT);
-        muse_hatch_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
         if (s_turn.ui_text) {
             muse_state_set_mode(MUSE_MODE_THINKING);
             char page[MUSE_CAPTION_MAX];
-            if (s_sent && muse_hatch_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
+            if (s_sent && muse_chat_caption_at(s_sent, 0, page, sizeof(page)) && page[0]) {
                 strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
                 muse_state_set_caption("%s", page);
             } else {
@@ -1989,7 +2008,7 @@ static void text_begin(const char *text)
     send_chat(text, "text", false);
     if (s_turn.phase == P_WAIT_REPLY) {
         mark(M_SENT);
-        muse_hatch_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
     }
 }
 #endif
@@ -2010,7 +2029,7 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
             heard[whole_chars(heard, strlen(heard))] = '\0';
         }
         dict_publish(s_turn.gen, heard, false);
-        emit(MUSE_HATCH_EV_HEARD, heard);
+        emit(MUSE_CHAT_EV_HEARD, heard);
     } else if (!strcmp(type, "final")) {
         if (s_turn.dict_full) {
             return;
@@ -2023,7 +2042,7 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
         /* kept: a segment's final can come after the half-close, and more may follow until the stream ends */
         strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
         dict_publish(s_turn.gen, heard, false);
-        emit(MUSE_HATCH_EV_HEARD, heard);
+        emit(MUSE_CHAT_EV_HEARD, heard);
     } else if (!strcmp(type, "error")) {
         const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(line, "code"));
         ESP_LOGW(TAG, "dictation: error %s", code ? code : "(no code)");   /* the code only: its message may quote speech */
@@ -2049,7 +2068,7 @@ static void on_dictation_line(cJSON *line)
     if (!strcmp(type, "partial") && text) {
         strlcpy(s_turn.partial, text, sizeof(s_turn.partial));
         snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] ? " " : "", text);
-        emit(MUSE_HATCH_EV_HEARD, heard);
+        emit(MUSE_CHAT_EV_HEARD, heard);
     } else if (!strcmp(type, "final")) {
         snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] && text ? " " : "",
                  text ? text : "");
@@ -2059,7 +2078,7 @@ static void on_dictation_line(cJSON *line)
         } else {
             /* A mid-utterance segment; the rest follows. */
             strlcpy(s_turn.committed, heard, sizeof(s_turn.committed));
-            emit(MUSE_HATCH_EV_HEARD, heard);
+            emit(MUSE_CHAT_EV_HEARD, heard);
         }
     } else if (!strcmp(type, "error")) {
         char *s = cJSON_PrintUnformatted(line);
@@ -2095,7 +2114,7 @@ static void on_dictation_end(bool ok)
         s_turn.chat_posted = true;
         dict_settle(s_turn.gen);
         ESP_LOGI(TAG, "dictation: done");
-        emit(MUSE_HATCH_EV_DONE, nullptr);
+        emit(MUSE_CHAT_EV_DONE, nullptr);
         turn_finish();
         return;
     }
@@ -2458,15 +2477,15 @@ static void show_reply_start(const msg_t &m)
     if (!m.len) return;
     char line[EV_TEXT];
     if (s_turn.texts) {
-        if (!muse_hatch_caption_at(s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX, 0, line, sizeof(line))) {
+        if (!muse_chat_caption_at(s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX, 0, line, sizeof(line))) {
             return;
         }
     } else {
-        muse_hatch_tail_words(m.tail, line, sizeof(line));
+        muse_chat_tail_words(m.tail, line, sizeof(line));
     }
     if (strcmp(line, s_reply_shown) != 0) {
         strlcpy(s_reply_shown, line, sizeof(s_reply_shown));
-        emit(MUSE_HATCH_EV_REPLY, line);
+        emit(MUSE_CHAT_EV_REPLY, line);
     }
 }
 
@@ -2478,7 +2497,7 @@ static void show_ui_reply_page(void)
         return;
     }
     char page[MUSE_CAPTION_MAX];
-    if (muse_hatch_turn_caption(s_turn.pcm_out, page, sizeof(page)) && page[0]) {
+    if (muse_chat_turn_caption(s_turn.pcm_out, page, sizeof(page)) && page[0]) {
         if (muse_state_mode(nullptr) != MUSE_MODE_SPEAKING) {
             muse_state_set_mode(MUSE_MODE_SPEAKING);
         }
@@ -2520,7 +2539,7 @@ static void forget_reply_text(int i)
         }
     }
     s_turn.taken_back = true;   /* the voice task's caption lookup says so too, should this event not get through */
-    emit(MUSE_HATCH_EV_REPLY, "");
+    emit(MUSE_CHAT_EV_REPLY, "");
 }
 
 /* Its final emptied message i after its first one didn't (a later row: rows are updated by id): its text goes from
@@ -2543,8 +2562,8 @@ static void empty_done_message(int i)
         m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
     }
     if (s_turn.text) {
-        muse_hatch_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
-        muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":0", i);
+        muse_chat_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
+        muse_chat_console("message_done", nullptr, "\"msg\":%d,\"bytes\":0", i);
     }
 }
 
@@ -2625,15 +2644,15 @@ static void message_done(int i, const char *final_text, bool row = false)
         if (s_turn.ui_text && !m.len && final_text && final_text[0]) {
             append_text(m, final_text);
             n = strlen(final_text);
-            muse_hatch_console("final", final_text, "\"msg\":%d", i);
+            muse_chat_console("final", final_text, "\"msg\":%d", i);
         } else
 #endif
         if (final_text && final_text[0] && strlen(final_text) != n) {
             n = strlen(final_text);
-            muse_hatch_console("final", final_text, "\"msg\":%d", i);
+            muse_chat_console("final", final_text, "\"msg\":%d", i);
         } else if (emptied && n) {
             n = 0;
-            muse_hatch_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
+            muse_chat_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
         }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text && m.len && m.tts == TTS_NONE) {
@@ -2641,7 +2660,7 @@ static void message_done(int i, const char *final_text, bool row = false)
             show_ui_reply_page();
         }
 #endif
-        muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
+        muse_chat_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
         return;
     }
@@ -2787,63 +2806,56 @@ static cJSON *reply_row(cJSON *rows, const char *id)
     return own_row ? own_row : ids ? nullptr : last;
 }
 
-/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
- * bounded buffer (release it with free()), "" for an entry with none; nullptr when it has no entry for the message. */
-static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *clipped)
+/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text, whole (a
+ * message keeps what it holds of it; release it with free()), "" for an entry with none; nullptr when it has no entry
+ * for the message, or no memory for its text (*entry says which). */
+static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *entry)
 {
-    *clipped = false;
+    *entry = false;
     if (cJSON_IsString(transcript)) return transcript->valuestring;
     cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
-    if (!row || !cJSON_IsArray(cJSON_GetObjectItem(row, "content"))) return nullptr;   /* no entry it can read */
-    const char *text;
+    cJSON *content = row ? cJSON_GetObjectItem(row, "content") : nullptr;
+    if (!cJSON_IsArray(content)) return nullptr;   /* no entry it can read */
+    *entry = true;
+    size_t need = 0;
     cJSON *block;
+    cJSON_ArrayForEach(block, content) {
+        if (reply_block(block)) need += strlen(cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"))) + 1;
+    }
+    if (!need) return "";
+    *owned = static_cast<char *>(psram_alloc(need));
+    if (!*owned) return nullptr;
     size_t used = 0;
-    cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
+    cJSON_ArrayForEach(block, content) {
         if (!reply_block(block)) continue;
-        text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
-        if (!*owned) {
-            *owned = static_cast<char *>(psram_alloc(TEXT_MAX));
-            if (!*owned) return nullptr;
-            (*owned)[0] = '\0';
-        }
-        size_t room = TEXT_MAX - 1 - used;
-        if (used && room) {
-            (*owned)[used++] = '\n';
-            room--;
-        }
-        size_t n = whole_chars(text, strnlen(text, room));
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(block, "text"));
+        if (used) (*owned)[used++] = '\n';
+        size_t n = strlen(text);
         memcpy(*owned + used, text, n);
         used += n;
-        (*owned)[used] = '\0';
-        if (n < strlen(text)) {
-            *clipped = true;   /* more than TEXT_MAX holds */
-            return *owned;
-        }
     }
-    return *owned ? *owned : "";
+    (*owned)[used] = '\0';
+    return *owned;
 }
 
 /* A finished message's text, or nullptr when the row doesn't say. An empty
  * display_text or transcript is its public view emptied on purpose (Muse reads
  * unmarked commentary back with an empty display_text; a retraction, a reduced
  * answer): "", never other text in its place. Without display_text, the
- * transcript (canonical rows can carry their text only there), then content.
+ * transcript (canonical rows can carry their text only there), whole however
+ * long, never content in its place (content can carry what the row keeps
+ * out); content only when the transcript has no row for it.
  * Release *owned with free(). */
 static const char *reply_text(cJSON *payload, const char *id, char **owned)
 {
     *owned = nullptr;
     cJSON *display = cJSON_GetObjectItem(payload, "display_text");
     if (cJSON_IsString(display)) return display->valuestring;
-    bool clipped;
-    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &clipped);
+    bool entry;
+    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &entry);
+    if (text || entry) return text;   /* its entry's text, whole; with no memory for it, the row doesn't say */
     const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (clipped && content && strlen(content) > strlen(text)) {
-        free(*owned);   /* the transcript's copy is cut short: the whole text in its place */
-        *owned = nullptr;
-        return content;
-    }
-    if (text) return text;
     return content && content[0] ? content : nullptr;
 }
 
@@ -3101,7 +3113,7 @@ static void on_event(cJSON *line)
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {
-                muse_hatch_console("options", widgets, nullptr);
+                muse_chat_console("options", widgets, nullptr);
                 cJSON_free(widgets);
             }
         }
@@ -3120,7 +3132,7 @@ static void on_event(cJSON *line)
     bool was = s_turn.agent_busy;
     if (agent_status(event, payload, &s_turn.agent_busy)) {
         if (s_turn.text && s_turn.agent_busy != was) {
-            muse_hatch_console("busy", nullptr, "\"on\":%s", s_turn.agent_busy ? "true" : "false");
+            muse_chat_console("busy", nullptr, "\"on\":%s", s_turn.agent_busy ? "true" : "false");
         }
         if (!s_turn.detached) {   /* told and done: a stream of status mustn't keep it open */
             s_turn.last_event_us = now_us();
@@ -3197,7 +3209,7 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
             /* Retain typed text too: a later widget may need its question. */
             append_text(m, text);
             m.console_bytes += strlen(text);
-            muse_hatch_console("text", text, "\"msg\":%d", i);
+            muse_chat_console("text", text, "\"msg\":%d", i);
 #if CONFIG_MUSE_BOARD_WXM_WG1200
             if (s_turn.ui_text) {
                 show_ui_reply_page();
@@ -3251,7 +3263,7 @@ static void on_chat_ack(stream_t *s)
         if (!sent) muse_options_result(s_option_save->generation, MUSE_OPTIONS_SELECTED, false,
                                        "Answer sent. Selection could not be saved.");
     }
-    emit(MUSE_HATCH_EV_SENT, nullptr);
+    emit(MUSE_CHAT_EV_SENT, nullptr);
 }
 
 /* ---- Turn: speech ---- */
@@ -4286,10 +4298,10 @@ static void drop_connection(const char *why)
         if (device == NOISE_DEVICE_KEY_AUTH_REJECTED) {
             forget_vm();
         }
-        muse_hatch_report(MUSE_HATCH_UNREACHABLE, device_auth_error(device));
+        muse_chat_report(MUSE_CHAT_UNREACHABLE, device_auth_error(device));
         return;
     }
-    muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+    muse_chat_report(MUSE_CHAT_UNTESTED, "");
 }
 
 /*
@@ -4375,7 +4387,7 @@ static void dictate_cmd(uint32_t gen)
     } else if (gen == s_gen.load() && s_turn.phase == P_IDLE) {
         s_turn.gen = gen;
         s_turn.text = false;   /* (a typed turn's flag would send the error to the console) */
-        emit(MUSE_HATCH_EV_ERROR, "SETTINGS CHANGED");
+        emit(MUSE_CHAT_EV_ERROR, "SETTINGS CHANGED");
     }
 }
 #endif
@@ -4431,7 +4443,7 @@ static void handle(const cmd_t &cmd)
     case CMD_UI_TEXT:
 #endif
         if (s_turn.phase != P_IDLE && !s_turn.text) {
-            muse_hatch_console("error", "BUSY WITH A VOICE TURN", nullptr);
+            muse_chat_console("error", "BUSY WITH A VOICE TURN", nullptr);
         } else {
 #if CONFIG_MUSE_BOARD_WXM_WG1200
             text_begin(cmd.text, cmd.type == CMD_UI_TEXT);
@@ -4446,7 +4458,7 @@ static void handle(const cmd_t &cmd)
             turn_fail("CANCELLED");
         }
         break;
-    case CMD_WAKE:   /* only ends hatch_task's resting wait */
+    case CMD_WAKE:   /* only ends chat_task's resting wait */
         break;
 #if CONFIG_MUSE_PHOTO_NOTES
     case CMD_PHOTO:
@@ -4460,7 +4472,7 @@ static void handle(const cmd_t &cmd)
         if (s_turn.phase != P_IDLE) {
             /* A typed turn has the session: end the voice task's wait, and offer them after it. */
             ev_t ev = {};
-            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.type = MUSE_CHAT_EV_ERROR;
             ev.gen = cmd.gen;
             xQueueSend(s_events, &ev, pdMS_TO_TICKS(200));
             break;
@@ -4473,13 +4485,13 @@ static void handle(const cmd_t &cmd)
         if (!s_option_send || !s_option_save) {
             muse_options_t q;
             if (muse_options_snapshot(&q)) muse_options_result(q.generation, MUSE_OPTIONS_READY, false, "Out of memory. Try again.");
-            ev_t ev = {}; ev.type = MUSE_HATCH_EV_ERROR; ev.gen = cmd.gen;
+            ev_t ev = {}; ev.type = MUSE_CHAT_EV_ERROR; ev.gen = cmd.gen;
             xQueueSend(s_events, &ev, 0);
             break;
         }
         if (!muse_options_take(s_option_send)) {
             ev_t ev = {};
-            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.type = MUSE_CHAT_EV_ERROR;
             ev.gen = cmd.gen;
             xQueueSend(s_events, &ev, 0);
             break;
@@ -4489,7 +4501,7 @@ static void handle(const cmd_t &cmd)
         if (cmd.gen != s_gen.load() || s_turn.phase != P_IDLE || call_busy() || saving) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse is busy. Try again.");
             ev_t ev = {};
-            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.type = MUSE_CHAT_EV_ERROR;
             ev.gen = cmd.gen;
             xQueueSend(s_events, &ev, 0);
             break;
@@ -4497,7 +4509,7 @@ static void handle(const cmd_t &cmd)
         if (!s_connected) {
             muse_options_result(s_option_send->generation, MUSE_OPTIONS_STALE, false, "Reconnect and continue in the Muse app.");
             ev_t ev = {};
-            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.type = MUSE_CHAT_EV_ERROR;
             ev.gen = cmd.gen;
             xQueueSend(s_events, &ev, 0);
             break;
@@ -4519,7 +4531,7 @@ static void handle(const cmd_t &cmd)
                 muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse is busy. Try again.");
             }
             ev_t ev = {};
-            ev.type = MUSE_HATCH_EV_ERROR;
+            ev.type = MUSE_CHAT_EV_ERROR;
             ev.gen = cmd.gen;
             if (changed && now.status == MUSE_OPTIONS_UNCERTAIN) {
                 strlcpy(ev.text, "LOST CONNECTION TO MUSE", sizeof(ev.text));
@@ -4545,7 +4557,7 @@ static void handle(const cmd_t &cmd)
     }
 }
 
-static void hatch_task(void *arg)
+static void chat_task(void *arg)
 {
     (void)arg;
     for (;;) {
@@ -4582,7 +4594,7 @@ static void hatch_task(void *arg)
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
                 s_auto_backoff_us = AUTO_RETRY_MIN_US;
-            } else if (muse_hatch_configured() && now_us() >= s_auto_next_us) {
+            } else if (muse_chat_configured() && now_us() >= s_auto_next_us) {
                 if (ensure_connected()) {
                     s_auto_next_us = INT64_MAX;   /* until it drops */
                     s_auto_backoff_us = AUTO_RETRY_MIN_US;
@@ -4646,7 +4658,7 @@ static void hatch_task(void *arg)
             drop_connection("server went quiet");
         } else if (s_turn.phase == P_IDLE && !call_busy() && !s_pending.active && !muse_options_waiting() && t - s_conn.last_use_us > IDLE_CLOSE_US) {
             disconnect("idle");
-            muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+            muse_chat_report(MUSE_CHAT_UNTESTED, "");
             s_auto_next_us = INT64_MAX;   /* the next turn connects */
         } else if (t - s_conn.last_ping_us > PING_US) {
             s_conn.last_ping_us = t;
@@ -4674,7 +4686,7 @@ static void drain_out(void)
     }
 }
 
-extern "C" void muse_hatch_start(void)
+extern "C" void muse_chat_start(void)
 {
     if (s_cmds) {
         return;
@@ -4682,7 +4694,7 @@ extern "C" void muse_hatch_start(void)
     cJSON_Hooks hooks = { json_alloc, heap_caps_free };
     cJSON_InitHooks(&hooks);
     /* Keep the command/event queues out of internal DRAM, which Wi-Fi, BLE and
-     * mbedTLS can exhaust: when the allocation failed here hatch_task never
+     * mbedTLS can exhaust: when the allocation failed here chat_task never
      * started and every turn was silently dropped. Fall back to internal RAM
      * on parts without usable PSRAM. */
     s_cmds = xQueueCreateWithCaps(16, sizeof(cmd_t), MALLOC_CAP_SPIRAM);
@@ -4698,7 +4710,7 @@ extern "C" void muse_hatch_start(void)
      * halfway through a sample. */
     s_in = xStreamBufferCreateWithCaps(IN_BYTES + 1, 1, MALLOC_CAP_SPIRAM);
     s_out = xStreamBufferCreateWithCaps(OUT_BYTES, 1, MALLOC_CAP_SPIRAM);
-    s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
+    s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL)));
     s_turn.mp3 = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
     s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_PART_BYTES)) : nullptr;
 #if CONFIG_MUSE_LATEST_REPLY
@@ -4725,7 +4737,7 @@ extern "C" void muse_hatch_start(void)
     /* Stack in PSRAM: TLS, Noise and the MP3 decoder (~16 KB of scratch) all run here. */
     if (!s_cmds || !s_events || !s_in || !s_out || !s_turn.chunk || !s_turn.mp3 || (VOICE_NOTE && !s_turn.note) || !s_pcm || !s_pcm16 ||
         !lines ||
-        xTaskCreatePinnedToCoreWithCaps(hatch_task, "muse_chat", 48 * 1024, nullptr, 5, nullptr, 0,
+        xTaskCreatePinnedToCoreWithCaps(chat_task, "muse_chat", 48 * 1024, nullptr, 5, nullptr, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "start failed");
         for (auto &s : s_streams) {   /* only the task uses these */
@@ -4735,12 +4747,12 @@ extern "C" void muse_hatch_start(void)
     }
 }
 
-extern "C" void muse_hatch_chat_connect(void)
+extern "C" void muse_chat_connect(void)
 {
     post(CMD_CONNECT, 0);
 }
 
-extern "C" void muse_hatch_chat_forget(void)
+extern "C" void muse_chat_forget(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
     dict_forget();
@@ -4748,9 +4760,9 @@ extern "C" void muse_hatch_chat_forget(void)
     post(CMD_FORGET, 0);
 }
 
-extern "C" bool muse_hatch_ready(void)
+extern "C" bool muse_chat_ready(void)
 {
-    return s_cmds && muse_hatch_configured() && muse_wifi_connected();
+    return s_cmds && muse_chat_configured() && muse_wifi_connected();
 }
 
 #if CONFIG_MUSE_RESEND_NOTES
@@ -4762,7 +4774,7 @@ extern "C" muse_chat_fail_t muse_chat_turn_failure(void)
 }
 #endif
 
-extern "C" void muse_hatch_turn_begin(void)
+extern "C" void muse_chat_turn_begin(void)
 {
 #if CONFIG_MUSE_RESEND_NOTES
     s_last_fail = MUSE_CHAT_FAIL_NONE;
@@ -4777,6 +4789,16 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" bool muse_dictate_begin(void)
 {
+    /* The gates every way of talking to Muse has (a talk press: muse_input.c; hands-free and
+     * calls: muse_voice.c): never on a locked gadget — asked as a press asks it, the dark
+     * screen's five-minute deadline applied first — and never while the pairing confirmation
+     * waits for a press, which must not double as a dictation's start. The mic itself is the
+     * caller's (muse_chat_turn_audio): a board with a mute switch keeps a muted mic's audio
+     * out (AGENTS.md, "Dictation into a text field"). */
+    if (muse_passcode_locked_at_press() || muse_link_state() == MUSE_LINK_CONFIRM) {
+        return false;
+    }
+    s_turn_guard = nullptr;   /* each note's own (muse_chat_turn_guard): never a dictation's to obey */
     uint32_t gen = dict_begin();   /* from here on, never the last dictation's transcript */
     xStreamBufferReset(s_in);
     drain_out();
@@ -4787,6 +4809,14 @@ extern "C" bool muse_dictate_begin(void)
 extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
 {
     std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (muse_passcode_locked() && (s_dict_owner || s_dict_text[0] || s_dict_final)) {
+        /* Locked, what was dictated is gone, not hidden: unlocking brings none of it back, and a
+         * line still on its way can't either (the lock is read where it's asked, as a press's is). */
+        s_dict_owner = 0;
+        s_dict_text[0] = '\0';
+        s_dict_final = false;
+        s_dict_n++;
+    }
     if (cap) {
         size_t n = strnlen(s_dict_text, sizeof(s_dict_text) - 1);
         size_t k = n < cap - 1 ? n : cap - 1;
@@ -4803,7 +4833,7 @@ extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
 }
 #endif
 
-extern "C" void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+extern "C" void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 {
     size_t bytes = frames * sizeof(int16_t);
     if (xStreamBufferSend(s_in, pcm, bytes, 0) != bytes) {
@@ -4813,22 +4843,22 @@ extern "C" void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 
 /* Both ends move whole frames, and the buffer holds a whole number of them (see
  * its creation), so a send that fills it never splits one. */
-extern "C" size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
+extern "C" size_t muse_chat_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
 {
     return xStreamBufferSend(s_in, pcm, frames * sizeof(int16_t), pdMS_TO_TICKS(wait_ms)) / sizeof(int16_t);
 }
 
-extern "C" void muse_hatch_turn_end(void)
+extern "C" void muse_chat_turn_end(void)
 {
     post(CMD_END, s_gen.load());
 }
 
-extern "C" void muse_hatch_turn_guard(bool (*wanted)(void))
+extern "C" void muse_chat_turn_guard(bool (*wanted)(void))
 {
     s_turn_guard = wanted;
 }
 
-extern "C" void muse_hatch_turn_cancel(void)
+extern "C" void muse_chat_turn_cancel(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
     dict_release();   /* a cancelled dictation's lines on their way can't finish its transcript */
@@ -4839,7 +4869,7 @@ extern "C" void muse_hatch_turn_cancel(void)
     drain_out();
 }
 
-extern "C" void muse_hatch_set_resting(bool resting)
+extern "C" void muse_chat_set_resting(bool resting)
 {
     if (s_resting.exchange(resting) && !resting) {
         post(CMD_WAKE, 0);
@@ -4959,14 +4989,14 @@ extern "C" bool muse_session_call_register(uint32_t gen)
 #endif
 #endif
 
-extern "C" void muse_hatch_text_turn(char *text)
+extern "C" void muse_chat_text_turn(char *text)
 {
     cmd_t cmd{ CMD_TEXT, 0, text };
-    if (!s_cmds || !muse_hatch_configured()) {
-        muse_hatch_console("error", "MUSE NOT SET UP", nullptr);
+    if (!s_cmds || !muse_chat_configured()) {
+        muse_chat_console("error", "MUSE NOT SET UP", nullptr);
         free(text);
     } else if (xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000)) != pdTRUE) {
-        muse_hatch_console("error", "BUSY", nullptr);
+        muse_chat_console("error", "BUSY", nullptr);
         free(text);
     }
 }
@@ -4975,20 +5005,20 @@ extern "C" void muse_hatch_text_turn(char *text)
 extern "C" void muse_chat_ui_text_turn(char *text)
 {
     cmd_t cmd{ CMD_UI_TEXT, 0, text };
-    if (!s_cmds || !muse_hatch_configured()) {
-        muse_hatch_console("error", "MUSE NOT SET UP", nullptr);
+    if (!s_cmds || !muse_chat_configured()) {
+        muse_chat_console("error", "MUSE NOT SET UP", nullptr);
         muse_state_set_asleep(false);
         muse_state_set_mode(MUSE_MODE_ERROR);
         muse_state_set_caption("MUSE NOT SET UP");
         free(text);
     } else if (xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000)) != pdTRUE) {
-        muse_hatch_console("error", "BUSY", nullptr);
+        muse_chat_console("error", "BUSY", nullptr);
         free(text);
     }
 }
 #endif
 
-extern "C" void muse_hatch_text_cancel(void)
+extern "C" void muse_chat_text_cancel(void)
 {
     post(CMD_TEXT_CANCEL, 0);
 }
@@ -4996,7 +5026,7 @@ extern "C" void muse_hatch_text_cancel(void)
 #if CONFIG_MUSE_PHOTO_NOTES
 extern "C" uint32_t muse_chat_note_id(void)
 {
-    return s_gen.load();   /* muse_hatch_turn_begin() moved it for the note */
+    return s_gen.load();   /* muse_chat_turn_begin() moved it for the note */
 }
 
 extern "C" bool muse_chat_attach_jpeg(char *jpeg_base64, size_t len, uint32_t note)
@@ -5014,7 +5044,7 @@ extern "C" bool muse_chat_attach_jpeg(char *jpeg_base64, size_t len, uint32_t no
 }
 #endif
 
-extern "C" bool muse_hatch_incoming(void)
+extern "C" bool muse_chat_incoming(void)
 {
     s_incoming_used = true;
     if (muse_options_pending()) {
@@ -5033,21 +5063,21 @@ extern "C" bool muse_hatch_incoming(void)
     return true;
 }
 
-extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+extern "C" muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
     ev_t ev;
     while (xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
             strlcpy(text, ev.text, cap);
 #if CONFIG_MUSE_RESEND_NOTES
-            if (ev.type == MUSE_HATCH_EV_ERROR) {
+            if (ev.type == MUSE_CHAT_EV_ERROR) {
                 s_last_fail = ev.fail;
             }
 #endif
             return ev.type;
         }
     }
-    return MUSE_HATCH_EV_NONE;
+    return MUSE_CHAT_EV_NONE;
 }
 
 /* Both caption paging and the rim follow the message at the playback cursor. */
@@ -5086,7 +5116,7 @@ extern "C" float muse_turn_progress(size_t played, int *message)
     return fraction < 0.99f ? fraction : 0.99f;
 }
 
-extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+extern "C" bool muse_chat_turn_caption(size_t played, char *out, size_t cap)
 {
     if (!s_turn.texts) return false;
     int i = reply_message_at(played);
@@ -5096,7 +5126,7 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         /* Nothing said yet: the reply's opening page, to read while the speech is on its way. */
         for (int i = 0; i < s_turn.nmsgs && s_turn.texts; i++) {
             if (s_turn.msgs[i].len) {
-                return muse_hatch_caption_at(s_turn.texts + i * TEXT_MAX, 0, out, cap);
+                return muse_chat_caption_at(s_turn.texts + i * TEXT_MAX, 0, out, cap);
             }
         }
         if (s_turn.taken_back && cap) {
@@ -5112,10 +5142,10 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         at = len ? len - 1 : 0;
     }
 
-    return muse_hatch_caption_at(text, at, out, cap);
+    return muse_chat_caption_at(text, at, out, cap);
 }
 
-extern "C" size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
+extern "C" size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms)
 {
     return xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), pdMS_TO_TICKS(wait_ms)) / sizeof(int16_t);
 }
@@ -5181,7 +5211,7 @@ struct selftest_t {
 };
 
 /* minimp3 wants ~16 KB of stack, more than the voice task has. */
-extern "C" size_t muse_hatch_mp3_selftest(int16_t **pcm_out)
+extern "C" size_t muse_chat_mp3_selftest(int16_t **pcm_out)
 {
     selftest_t st = { xTaskGetCurrentTaskHandle(), nullptr, 0 };
     auto body = [](void *arg) {

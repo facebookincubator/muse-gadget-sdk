@@ -612,7 +612,7 @@ def test_reconnected_sessions_share_command_slots(monkeypatch):
 
 # Drive the production run loop with synthetic API responses and a recorded
 # stop-aware delay. asyncio's watchdog keeps using its real monotonic clock.
-def run_auth_cycles(tmp_path, monkeypatch, statuses, outcomes=(), refresh_status=200):
+def run_auth_cycles(tmp_path, monkeypatch, statuses, outcomes=(), refresh_status=200, stop_at_sleep=False):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     config.save_json(config.PAIRING_FILE, fresh_pairing())
     trace = []
@@ -627,7 +627,7 @@ def run_auth_cycles(tmp_path, monkeypatch, statuses, outcomes=(), refresh_status
         def fetch(token, api):
             status = next(pending_statuses)
             trace.append(("fetch", token, status))
-            if len([x for x in trace if x[0] == "fetch"]) == len(statuses) and status == 401:
+            if len([x for x in trace if x[0] == "fetch"]) == len(statuses) and status == 401 and not stop_at_sleep:
                 loop.call_soon_threadsafe(service.stop)
             return ([{"is_default": True}] if status == 200 else []), status
 
@@ -638,6 +638,8 @@ def run_auth_cycles(tmp_path, monkeypatch, statuses, outcomes=(), refresh_status
 
         async def sleep(seconds):
             trace.append(("sleep", seconds))
+            if stop_at_sleep:
+                service.stop()
             await asyncio.sleep(0)
 
         async def session(vm, pairing):
@@ -684,7 +686,8 @@ def test_healthy_session_resets_rejection_backoff(tmp_path, monkeypatch):
 def test_forced_refresh_failure_keeps_revocation_distinct_from_transient_failure(
     tmp_path, monkeypatch, refresh_status, retained,
 ):
-    trace = run_auth_cycles(tmp_path, monkeypatch, [401], refresh_status=refresh_status)
+    # Stopped at its first wait: a stop during the refresh would end the loop before it waits at all.
+    trace = run_auth_cycles(tmp_path, monkeypatch, [401], refresh_status=refresh_status, stop_at_sleep=True)
     sleeps = [x[1] for x in trace if x[0] == "sleep"]
     # A transient failure waits to retry the same pairing; a revoked one is gone, and nothing waits for it.
     if retained:
@@ -747,6 +750,7 @@ def test_age_based_refresh_keeps_pairing_and_observes_retry_cooldown(tmp_path, m
         return None, 503
 
     monkeypatch.setattr(muse_api, "refresh_device_token", refresh)
+    config.save_json(config.PAIRING_FILE, fresh)   # only the saved pairing rotates
     assert refresh_with({}, fresh, calls=2) is fresh
     assert calls == [1]
 
@@ -1506,18 +1510,26 @@ def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
 
 def test_the_reconnect_backoff_does_not_wait_for_the_wake(paired_device, monkeypatch):
     sleeping = threading.Event()
+    asked = threading.Event()
     answered = []
 
     def wake_vm(token, vm_id, api):
+        asked.set()
         answered.append(sleeping.wait(2))   # the API answers only once the backoff has started
         return muse_api.WakeAnswer(200)
 
     monkeypatch.setattr(muse_api, "wake_vm", wake_vm)
-    pending = iter([Outcome.UNREACHABLE])
+    sessions = []
 
     class Lamp(Service):
         async def serve(self, session, vm, stop):
-            return next(pending, Outcome.STOPPED)
+            sessions.append(vm)
+            if len(sessions) == 1:
+                return Outcome.UNREACHABLE
+            # The service stops only once the wake has gone: a stop before its worker thread starts drops it (as
+            # it should), which says nothing about the backoff.
+            assert await asyncio.to_thread(asked.wait, 5)
+            return Outcome.STOPPED
 
         async def _sleep(self, seconds):
             sleeping.set()

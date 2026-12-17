@@ -1725,7 +1725,7 @@ static void on_muse_token(lv_event_t *e)
 static void on_muse_test(lv_event_t *e)
 {
     (void)e;
-    muse_hatch_test();
+    muse_chat_test();
 }
 
 /* Two taps within a few seconds: this wipes Wi-Fi and the Muse app pairing. */
@@ -1760,22 +1760,22 @@ static void build_muse_page(lv_obj_t *tile)
 static void tick_muse(void)
 {
     char link[96];
-    const char *paired = !muse_link_hatch_linked()    ? "not paired"
+    const char *paired = !muse_link_vm_linked()    ? "not paired"
                          : muse_link_sdk_token_changed() ? "paired with another SDK token, pair again to use this one"
                                                          : "paired";
     snprintf(link, sizeof(link), T("Muse app: %s\n%s"), T(paired), T(muse_link_state_name(muse_link_state())));
     set_text(s_link_status, link);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     char buf[96];
     if (h.detail[0]) {
-        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_hatch_state_name(h.state)), h.detail);
+        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_chat_state_name(h.state)), h.detail);
     } else {
-        strlcpy(buf, muse_hatch_state_name(h.state), sizeof(buf));
+        strlcpy(buf, muse_chat_state_name(h.state), sizeof(buf));
     }
     set_text(s_muse_status, buf);
-    muse_theme_set_style_text_color(s_muse_status, lv_color_hex(h.state == MUSE_HATCH_REACHABLE ? COLOR_OK :
-                                                             h.state == MUSE_HATCH_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
+    muse_theme_set_style_text_color(s_muse_status, lv_color_hex(h.state == MUSE_CHAT_REACHABLE ? COLOR_OK :
+                                                             h.state == MUSE_CHAT_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
 
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
     muse_settings_server_host(host);
@@ -1789,13 +1789,13 @@ static void tick_muse(void)
     /* One set here, else the one it connected to. */
     set_text(s_muse_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. Pairing stores one
-     * (muse_link_hatch_linked); one typed in here overrides it. */
+     * (muse_link_vm_linked); one typed in here overrides it. */
     if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
         set_text(s_muse_token, "Not saved");   /* the store refused it */
     } else {
         s_token_bad_us = 0;
         set_text(s_muse_token, muse_settings_device_token_len() ? "Set here" :
-                                muse_link_hatch_linked() ? "Set" : "Not set");
+                                muse_link_vm_linked() ? "Set" : "Not set");
     }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256 on a second
@@ -3767,9 +3767,9 @@ static void tick_home(void)
         set_text(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
     }
 
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    set_text(s_home_muse, muse_hatch_state_name(h.state));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    set_text(s_home_muse, muse_chat_state_name(h.state));
 
     muse_ble_status_t b;
     muse_ble_status(&b);
