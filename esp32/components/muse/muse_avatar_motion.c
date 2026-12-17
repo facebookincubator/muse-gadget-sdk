@@ -153,6 +153,7 @@ bool muse_avatar_motion_yield(bool yield) {
     for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
     return !atomic_load(&s_running);
 }
+bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
 bool muse_avatar_motion_drop_frame(void) {
     /* Only while a yield holds the worker off: running, it would publish its
      * next picture at once. */

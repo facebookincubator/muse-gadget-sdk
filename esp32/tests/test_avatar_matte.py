@@ -225,19 +225,32 @@ static bool noise_tx_has_dma_headroom(void *p) {(void)p;return dma;}
 static bool noise_tx_has_contiguous_dma_headroom(void) {return true;}
 static size_t heap_caps_get_free_size(unsigned caps) {assert(caps==3);return ram;}
 static int64_t esp_timer_get_time(void) {return 1000;}
+static bool playing=true;   /* the clip worker running: its stack, task and decoder blocks, given back by a yield */
+static __attribute__((unused)) bool muse_avatar_motion_playing(void) {return playing;}
 static void motion_yield_begin(void) {assert(!held);held=true;pauses++;ram+=released;}
 static void motion_yield_end(void) {assert(held);held=false;ram-=released;}
 """ + body + r"""
 int main(void) {
     int64_t next=0;
+    /* A playing clip holds internal RAM under the reserve: parked, the reserve holds. */
     ram=47*1024;released=7*1024;
-    assert(busy() && begin_refresh(&next) && held && !busy());
+    assert(busy() && begin_refresh(&next) && held && !busy() && pauses==1);
     motion_yield_end();
-    call=true;assert(!begin_refresh(&next));call=false;
-    dma=false;assert(!begin_refresh(&next));dma=true;
-    ram=40*1024-1;assert(!begin_refresh(&next) && pauses==1);
-    ram=40*1024;
-    assert(!begin_refresh(&next) && !held && next==30001000 && pauses==2);
+    /* Its decoder's small blocks as well as its stack: far under, parking still gives enough back. */
+    ram=39*1024;released=10*1024;
+    assert(begin_refresh(&next) && held && !busy() && pauses==2);
+    motion_yield_end();
+    /* A call or no DMA headroom: the clip isn't even asked to stop. */
+    call=true;assert(!begin_refresh(&next) && pauses==2);call=false;
+    dma=false;assert(!begin_refresh(&next) && pauses==2);dma=true;
+    /* No clip playing: nothing to give back, so no pause and no 30 s wait; retried as usual. */
+    playing=false;released=0;ram=45*1024;next=0;
+    assert(!begin_refresh(&next) && !held && pauses==2 && next==0);
+    ram=60*1024;assert(begin_refresh(&next) && held && pauses==3);
+    motion_yield_end();
+    /* Parked and still short: playback resumes and the next try waits 30 s. */
+    playing=true;ram=40*1024;released=7*1024;
+    assert(!begin_refresh(&next) && !held && next==30001000 && pauses==4);
     released=8*1024;assert(begin_refresh(&next) && held && !busy());
     motion_yield_end();
     asleep=true;assert(!begin_refresh(&next) && !held);

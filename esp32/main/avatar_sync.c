@@ -478,9 +478,12 @@ static void motion_yield_end(void) {
  * indefinitely. On success the caller owns one yield until sync finishes. */
 static bool begin_refresh(int64_t *next) {
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
-    /* Allow for the worker's 6 KiB stack and up to 2 KiB of overhead only
-     * while asking it to stop. Keep the voice, UI and DMA checks throughout. */
-    if (busy_with_reserve(40 * 1024)) return false;
+    /* The voice, UI and DMA checks first; then internal RAM, which a playing
+     * clip's worker can hold under the reserve (its stack, task and the
+     * decoder's small blocks), so park it rather than wait. With no clip
+     * playing there is nothing to give back: retry as usual. */
+    if (busy_with_reserve(0)) return false;
+    if (busy() && !muse_avatar_motion_playing()) return false;
     motion_yield_begin();
     if (busy() || muse_state_asleep()) {
         motion_yield_end();
