@@ -1678,6 +1678,7 @@ int main(int argc,char **argv) {
 
     def test_three_foreign_rows_then_the_first_ones_done_before_the_ack_isnt_shown(self):
         self.run_case(63)
+
     def test_widget_references_are_stripped_from_reply_captions(self):
         self.run_case(68)
 
