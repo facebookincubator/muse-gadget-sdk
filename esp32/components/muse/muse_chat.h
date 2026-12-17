@@ -207,8 +207,10 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms);
 size_t muse_hatch_mp3_selftest(int16_t **pcm);
 /* An MP3 in memory to 16 kHz mono, at most max_frames samples, skipping 8 kHz frames; *truncated (may be
  * NULL): samples were left out, past max_frames or after 32 KB without a frame (64 KB in all). Returns frames.
- * *pcm NULL: out of memory; else the caller frees it, and 0 frames means it isn't MP3. Blocks. */
-size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated);
+ * *pcm NULL: out of memory; else the caller frees it, and 0 frames means it isn't MP3. deadline_us
+ * (0: none) stops it between frames, cut. Blocks. */
+size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated,
+                            int64_t deadline_us);
 
 /*
  * As muse_hatch_turn_audio, for a note recorded before the turn began: takes

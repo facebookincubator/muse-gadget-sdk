@@ -5151,7 +5151,8 @@ static size_t id3v2_next(const uint8_t *p, size_t from, size_t len)
  * a reply is; 8 kHz frames are skipped. *truncated: samples were left out, past
  * cap or past MP3_DECODE_JUNK_MAX (or _TOTAL) without a frame. *pcm_out NULL:
  * out of memory. Otherwise the caller frees it, and 0 samples means it isn't MP3. */
-static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, int16_t **pcm_out, bool *truncated)
+static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, int16_t **pcm_out, bool *truncated,
+                             int64_t deadline_us = 0)
 {
     *pcm_out = nullptr;
     *truncated = false;
@@ -5188,8 +5189,13 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
         return (*truncated = gap > MP3_DECODE_JUNK_MAX || junk > MP3_DECODE_JUNK_TOTAL);
     };
     while (off < len && !*truncated) {
+        int64_t now = now_us();
+        if (deadline_us && now >= deadline_us) {
+            *truncated = true;
+            break;
+        }
         /* Without this a long file holds core 0 from the idle task and everything below this priority. */
-        if (now_us() - slice >= MP3_DECODE_SLICE_US) {
+        if (now - slice >= MP3_DECODE_SLICE_US) {
             vTaskDelay(1);
             slice = now_us();
         }
@@ -5282,21 +5288,22 @@ struct decode_t {
     int16_t *pcm;
     size_t n;
     bool truncated;
+    int64_t deadline_us;
 };
 
 /* minimp3 wants ~16 KB of stack, more than its callers have: a task of its
  * own, its stack in PSRAM, below the network's priority. */
 extern "C" size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm_out,
-                                       bool *truncated)
+                                       bool *truncated, int64_t deadline_us)
 {
-    decode_t d = { xTaskGetCurrentTaskHandle(), mp3, len, max_frames, nullptr, 0, false };
+    decode_t d = { xTaskGetCurrentTaskHandle(), mp3, len, max_frames, nullptr, 0, false, deadline_us };
     *pcm_out = nullptr;
     if (truncated) {
         *truncated = false;
     }
     auto body = [](void *arg) {
         auto *d = (decode_t *)arg;
-        d->n = mp3_decode_buf(d->mp3, d->len, d->cap, &d->pcm, &d->truncated);
+        d->n = mp3_decode_buf(d->mp3, d->len, d->cap, &d->pcm, &d->truncated, d->deadline_us);
         xTaskNotifyGive(d->caller);
         vTaskSuspend(NULL);   /* the caller deletes it, which frees the PSRAM stack */
     };
@@ -5319,5 +5326,5 @@ extern "C" size_t muse_hatch_mp3_selftest(int16_t **pcm_out)
 {
     extern const uint8_t mp3_start[] asm("_binary_test_reply_mp3_start");
     extern const uint8_t mp3_end[] asm("_binary_test_reply_mp3_end");
-    return muse_chat_mp3_decode(mp3_start, (size_t)(mp3_end - mp3_start), MIC_RATE * 10, pcm_out, nullptr);
+    return muse_chat_mp3_decode(mp3_start, (size_t)(mp3_end - mp3_start), MIC_RATE * 10, pcm_out, nullptr, 0);
 }

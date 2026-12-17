@@ -3597,6 +3597,10 @@ int main(int argc, char **argv) {
     got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
     assert(pcm && got == n && widest <= MP3_DECODE_WINDOW);
     free(pcm);
+    /* A deadline stops it between frames, cut (the fake clock moves 1 ms a look). */
+    got = mp3_decode_buf(mp3, len, big, &pcm, &cut, clock_us + 3000);
+    assert(pcm && got < n && cut);
+    free(pcm);
     /* Out of memory, any of its four allocations: no buffer at all. */
     for (fail_alloc = 1; fail_alloc <= 4; fail_alloc++) {
         allocs = 0;

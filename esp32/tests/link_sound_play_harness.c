@@ -445,9 +445,11 @@ static bool g_not_mp3, g_decode_oom;
 static void (*g_during_decode)(void);
 static int g_decodes;
 static size_t g_decoded_len, g_decode_buf_size;
+static int64_t g_decode_deadline;
 
 // One sample per byte of the file, at most max_frames: cut when there was more.
-size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated) {
+size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated, int64_t deadline_us) {
+    g_decode_deadline = deadline_us;
     CHECK(max_frames == MAX_FRAMES, "decoded to %zu samples, not 30 s", max_frames);
     CHECK(truncated, "the cut must reach the result");
     for (size_t i = 0; i < len; i++) CHECK(mp3[i] == (uint8_t)i, "byte %zu decoded as %u", i, mp3[i]);
@@ -456,7 +458,7 @@ size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, i
     g_decode_buf_size = alloc_size(mp3);
     if (g_during_decode) g_during_decode();
     size_t frames = len < max_frames ? len : max_frames;
-    *truncated = len > max_frames;
+    *truncated = len > max_frames || (deadline_us && g_now_us >= deadline_us);
     if (g_decode_oom) {   // its buffers or its task: nothing allocated
         *pcm = NULL;
         return 0;
@@ -586,6 +588,7 @@ static void reset(size_t file_len) {
     g_during_decode = NULL;
     g_decodes = 0;
     g_decoded_len = 0;
+    g_decode_deadline = 0;
     g_supported = g_speaker_on = true;
     g_volume = 50;
     g_owner = 5;
@@ -1107,6 +1110,19 @@ static void test_a_sound_ready_too_late_is_never_queued(void) {
     g_during_decode = take_56_s;
     expect_error(play("a.mp3"), "timed_out", "the sound took too long to get ready: nothing was played");
     CHECK(!g_clip_requests, "never offered to the voice task");
+    CHECK(g_decode_deadline == 1000000 + 55 * 1000000LL, "decode deadline %lld", (long long)g_decode_deadline);
+    expect_dropped();
+    // The download's 45 s runs from when Muse asked, so a late worker doesn't get a fresh one.
+    reset(40000);
+    g_hold_task = true;
+    g_stall_after = 0;
+    cJSON *answer = command(params_with_path("a.mp3"));
+    cJSON_Delete(answer);
+    g_now_us += 30 * 1000000LL;
+    g_hold_task = false;
+    run_worker();
+    expect_error(g_result, "download_failed", "the download timed out");
+    CHECK(g_now_us < 1000000 + 46 * 1000000LL, "answered at %lld ms", (long long)((g_now_us - 1000000) / 1000));
     expect_dropped();
 }
 

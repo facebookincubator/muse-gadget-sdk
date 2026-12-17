@@ -276,7 +276,7 @@ static void get_range(const job_t *job, const char *url, size_t off, uint8_t *bu
  * when it had one; without Content-Range, a full buffer reads one byte past it. */
 static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *len_out, outcome_t *o)
 {
-    int64_t deadline = esp_timer_get_time() + SOUND_TIMEOUT_US;
+    int64_t deadline = job->asked_us + SOUND_TIMEOUT_US;
     size_t chunk = noise_ctrl_req_max_body(), len = 0;
     bool sized = false;
     uint32_t total = 0;
@@ -424,8 +424,11 @@ static void run(job_t *job)
         }
     }
     if (ok) {
-        frames = muse_chat_mp3_decode(mp3, len, (size_t)SOUND_RATE * SOUND_MAX_S, &pcm, &truncated);
-        if (!pcm) {
+        frames = muse_chat_mp3_decode(mp3, len, (size_t)SOUND_RATE * SOUND_MAX_S, &pcm, &truncated,
+                                      job->asked_us + SOUND_ANSWER_US);
+        if (pcm && truncated && esp_timer_get_time() >= job->asked_us + SOUND_ANSWER_US) {
+            ok = fail(&o, "timed_out", "the sound took too long to get ready: nothing was played");
+        } else if (!pcm) {
             ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the sound");
         } else if (!frames) {
             ok = fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
