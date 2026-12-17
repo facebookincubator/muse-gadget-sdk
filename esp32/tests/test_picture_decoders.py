@@ -224,20 +224,21 @@ class PngInflate(unittest.TestCase):
     def test_the_inflate_stops_at_the_header_s_own_scanlines(self) -> None:
         """A tall, narrow grey PNG was allowed 4 bytes a pixel and 16 a row (20 times its scanlines) before it was
         refused. Whatever the colour type and however its data is coded (deflate's stored blocks too), a refused
-        PNG takes no more than its own image data, half again its scanlines and one 64 KB block (lodepng stops
-        after the block that passes the cap, its buffer grown by half), plus LVGL's own few KB."""
+        PNG takes no more than its own image data and 1.5 x (its scanlines + one 64 KB block) (lodepng stops after
+        the block that passes the cap, its buffer grown by half each time it fills), plus LVGL's own few KB."""
         tall = 0xFFFF
         for name, (w, h, colour, inflated, level) in {
             "tall grey, 8 times its scanlines": (1, tall, 0, scanlines(1, tall, 0) * 8, 9),
             "tall grey and alpha, 4 times": (1, tall // 2, 4, scanlines(1, tall // 2, 4) * 4, 9),
             "wide RGBA, stored blocks just past": (466, 300, 6, scanlines(466, 300, 6) + 2 * 65535, 0),
+            "tall grey, stored, 4 times": (1, tall, 0, scanlines(1, tall, 0) * 4, 0),
         }.items():
             with self.subTest(name):
                 data = png(w, h, colour, b"\0" * inflated, level=level)
                 got = Harness.decode(data)
                 self.assertNotEqual(got["rc"], 0)
                 self.assertEqual(got["pixels"], [])
-                bound = len(data) + scanlines(w, h, colour) * 3 // 2 + 65535 + 64 * 1024
+                bound = len(data) + (scanlines(w, h, colour) + 65535) * 3 // 2 + 64 * 1024
                 self.assertLess(got["peak"], bound, "LVGL's heap held %d bytes" % got["peak"])
 
     def test_pngs_within_their_rows_decode_as_before(self) -> None:
