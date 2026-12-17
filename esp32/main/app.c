@@ -135,6 +135,9 @@
 #include "boards/mosaico_camera.h"
 #define camera_capture_base64 mosaico_camera_capture
 #endif
+#if CONFIG_MUSE_STACKCHAN_COMMANDS
+#include "boards/stackchan_commands.h"
+#endif
 #include "setup_boot.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
@@ -4276,7 +4279,7 @@ static cJSON *command_error(const char *code, const char *message) {
     cJSON *error = cJSON_CreateObject();
     cJSON_AddStringToObject(error, "code", code);
     cJSON_AddStringToObject(error, "message", message);
-    cJSON_AddItemToObject(result, "error", error);
+    if (!cJSON_AddItemToObject(result, "error", error)) cJSON_Delete(error);
     return result;
 }
 
@@ -4885,6 +4888,152 @@ static cJSON *wakeword_disable_command(void) {
 }
 #endif
 
+#if CONFIG_MUSE_STACKCHAN_COMMANDS
+// stackchan.*'s integers: an absent one (or null) takes dflt; a whole number
+// in lo..hi is taken; anything else is refused.
+static bool stackchan_int(cJSON *params, const char *key, int lo, int hi, int dflt, int *out) {
+    cJSON *item = params ? cJSON_GetObjectItem(params, key) : NULL;
+    if (!item || cJSON_IsNull(item)) {
+        *out = dflt;
+        return true;
+    }
+    if (!cJSON_IsNumber(item) || !(item->valuedouble >= lo && item->valuedouble <= hi)
+        || item->valuedouble != (double)(int)item->valuedouble) {
+        return false;
+    }
+    *out = (int)item->valuedouble;
+    return true;
+}
+
+static cJSON *stackchan_refused(esp_err_t err, const char *why) {
+    return command_error(err == ESP_ERR_NO_MEM ? "busy" : err == ESP_ERR_INVALID_STATE ? "unavailable" : "failed",
+                         why ? why : "Stack-Chan couldn't do it");
+}
+
+// A result with its payload, built whole before the board is asked, so a
+// command it takes never answers out_of_memory. NULL: no memory.
+static cJSON *stackchan_result(cJSON **payload) {
+    cJSON *result = cJSON_CreateObject();
+    *payload = cJSON_CreateObject();
+    if (!result || !*payload || !cJSON_AddBoolToObject(result, "ok", true)
+        || !cJSON_AddItemToObject(result, "payload", *payload)) {
+        cJSON_Delete(result);   // the payload isn't in it
+        cJSON_Delete(*payload);
+        *payload = NULL;
+        return NULL;
+    }
+    return result;
+}
+
+// stackchan.look, stackchan.gesture and stackchan.lights
+// (boards/stackchan_commands.h): queued for the motion task, so none waits
+// for the head. NULL: not one of them.
+static cJSON *stackchan_command(const char *command, cJSON *params) {
+    const char *why = NULL;
+    stackchan_move_result_t r = {0};
+    cJSON *payload = NULL, *result = NULL;
+    if (strcmp(command, "stackchan.look") == 0) {
+        int yaw, pitch, hold_s, move_ms;
+        if (!params) {
+            /* {} takes every default; no params (or params that aren't an object, which arrive the same) don't
+             * move the head */
+            return command_error("invalid_params", "params is an object ({} for every default): yaw and pitch, in "
+                                                   "whole degrees");
+        }
+        if (!stackchan_int(params, "yaw", -180, 180, 0, &yaw) || !stackchan_int(params, "pitch", -90, 90, 0, &pitch)) {
+            return command_error("invalid_params",
+                                 "yaw and pitch are whole degrees (yaw -180 to 180, pitch -90 to 90 are taken); the "
+                                 "head turns yaw -80 (its left) to 80 and pitch -15 to 55, and clamps a goal past that");
+        }
+        if (!stackchan_int(params, "hold_s", 0, 60, 5, &hold_s)) {
+            return command_error("invalid_params", "hold_s is 0 to 60 whole seconds");
+        }
+        if (!stackchan_int(params, "move_ms", 200, 3000, 700, &move_ms)) {
+            return command_error("invalid_params", "move_ms is 200 to 3000, whole");
+        }
+        if (!(result = stackchan_result(&payload)) || !cJSON_AddNumberToObject(payload, "yaw", 0)
+            || !cJSON_AddNumberToObject(payload, "pitch", 0) || !cJSON_AddFalseToObject(payload, "clamped")
+            || !cJSON_AddNumberToObject(payload, "hold_s", hold_s)
+            || !cJSON_AddNumberToObject(payload, "starts_in_ms", 0)
+            || !cJSON_AddNumberToObject(payload, "duration_ms", 0)) {
+            cJSON_Delete(result);
+            return command_error("out_of_memory", "failed to build the result");
+        }
+        esp_err_t err = stackchan_move(STACKCHAN_LOOK, yaw, pitch, move_ms, hold_s * 1000, 1, &r, &why);
+        if (err != ESP_OK) {
+            cJSON_Delete(result);
+            return stackchan_refused(err, why);
+        }
+        cJSON_SetNumberValue(cJSON_GetObjectItem(payload, "yaw"), r.yaw_deg);
+        cJSON_SetNumberValue(cJSON_GetObjectItem(payload, "pitch"), r.pitch_deg);
+        cJSON_GetObjectItem(payload, "clamped")->type = r.clamped ? cJSON_True : cJSON_False;
+    } else if (strcmp(command, "stackchan.gesture") == 0) {
+        static const struct { const char *name; stackchan_move_kind_t kind; int count; } gestures[] = {
+            { "nod", STACKCHAN_NOD, 2 }, { "shake", STACKCHAN_SHAKE, 2 }, { "look_around", STACKCHAN_LOOK_AROUND, 1 },
+        };
+        cJSON *name = params ? cJSON_GetObjectItem(params, "name") : NULL;
+        if (!name) {
+            return command_error("missing_param", "name is required: nod, shake or look_around");
+        }
+        int g = -1;
+        for (int i = 0; cJSON_IsString(name) && name->valuestring && i < (int)(sizeof(gestures) / sizeof(gestures[0])); i++) {
+            if (strcmp(name->valuestring, gestures[i].name) == 0) g = i;
+        }
+        if (g < 0) {
+            return command_error("invalid_params", "name is nod, shake or look_around");
+        }
+        int count;
+        if (!stackchan_int(params, "count", 1, 5, gestures[g].count, &count)) {
+            return command_error("invalid_params", "count is 1 to 5, whole");
+        }
+        if (!(result = stackchan_result(&payload)) || !cJSON_AddStringToObject(payload, "gesture", gestures[g].name)
+            || !cJSON_AddNumberToObject(payload, "count", count)
+            || !cJSON_AddNumberToObject(payload, "starts_in_ms", 0)
+            || !cJSON_AddNumberToObject(payload, "duration_ms", 0)) {
+            cJSON_Delete(result);
+            return command_error("out_of_memory", "failed to build the result");
+        }
+        esp_err_t err = stackchan_move(gestures[g].kind, 0, 0, 0, 0, count, &r, &why);
+        if (err != ESP_OK) {
+            cJSON_Delete(result);
+            return stackchan_refused(err, why);
+        }
+    } else if (strcmp(command, "stackchan.lights") == 0) {
+        int rgb[3], hold_s;
+        static const char *const keys[] = { "r", "g", "b" };
+        for (int i = 0; i < 3; i++) {
+            cJSON *v = params ? cJSON_GetObjectItem(params, keys[i]) : NULL;
+            if (!v) {
+                return command_error("missing_param", "r, g and b are required, each 0 to 255");
+            }
+            if (!cJSON_IsNumber(v) || !stackchan_int(params, keys[i], 0, 255, 0, &rgb[i])) {
+                return command_error("invalid_params", "r, g and b are each 0 to 255, whole");
+            }
+        }
+        if (!stackchan_int(params, "hold_s", 0, 600, 10, &hold_s)) {
+            return command_error("invalid_params", "hold_s is 0 to 600 whole seconds");
+        }
+        if (!(result = stackchan_result(&payload)) || !cJSON_AddNumberToObject(payload, "r", rgb[0])
+            || !cJSON_AddNumberToObject(payload, "g", rgb[1]) || !cJSON_AddNumberToObject(payload, "b", rgb[2])
+            || !cJSON_AddNumberToObject(payload, "hold_s", hold_s)) {
+            cJSON_Delete(result);
+            return command_error("out_of_memory", "failed to build the result");
+        }
+        esp_err_t err = stackchan_lights(rgb[0], rgb[1], rgb[2], hold_s * 1000, &why);
+        if (err != ESP_OK) {
+            cJSON_Delete(result);
+            return stackchan_refused(err, why);
+        }
+        return result;
+    } else {
+        return NULL;
+    }
+    cJSON_SetNumberValue(cJSON_GetObjectItem(payload, "starts_in_ms"), r.starts_in_ms);
+    cJSON_SetNumberValue(cJSON_GetObjectItem(payload, "duration_ms"), r.duration_ms);
+    return result;
+}
+#endif
+
 // Runs on the session task (Wi-Fi's Noise session, or a BLE-only gadget's
 // device session, mg_vm), whose stack is in PSRAM with
 // CONFIG_MUSE_STACKS_IN_PSRAM: never map flash here (esp_ota_get_*_partition,
@@ -5094,6 +5243,12 @@ static cJSON *on_ws_command(
         cJSON *async = cJSON_CreateObject();
         cJSON_AddBoolToObject(async, "_async", true);
         return async;
+    }
+#endif
+#if CONFIG_MUSE_STACKCHAN_COMMANDS
+    if (strncmp(command, "stackchan.", 10) == 0) {
+        cJSON *result = stackchan_command(command, params);
+        if (result) return result;
     }
 #endif
 

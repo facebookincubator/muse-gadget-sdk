@@ -317,6 +317,38 @@ int main(void) {{
                 # cJSON_PrintPreallocated asks for 5 bytes beyond the output.
                 self.assertLessEqual(size + 5, REGISTER_LIMIT)
 
+    def test_register_fits_on_the_stack_chan_with_its_commands(self) -> None:
+        # The Stack-Chan's profile with stackchan.look, stackchan.gesture and stackchan.lights, at the largest
+        # values the build accepts. Kconfig keeps them apart from the apps, which with them wouldn't fit.
+        kconfig = (ROOT / "components/muse/Kconfig").read_text()
+        option = kconfig[kconfig.index("config MUSE_STACKCHAN_COMMANDS"):]
+        self.assertIn("depends on MUSE_BOARD_M5STACK_STACKCHAN && !MUSE_WASM_APPS", option.split("help")[0])
+        model_id, model_name = "z" * 64, "~" * 128
+        common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
+                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_STACKCHAN_COMMANDS=1",
+                  f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
+        lines = self.registrations(common, "n" * 31, "d" * 31, ssid='\\"' * 32)
+        for line in lines:
+            commands = json.loads(line)["params"]["commands_v2"]
+            look, gesture, lights = (commands[name] for name in
+                                     ("stackchan.look", "stackchan.gesture", "stackchan.lights"))
+
+            def types(command):
+                return {name: param["type"]
+                        for name, param in (*command["required"].items(), *command["optional"].items())}
+            self.assertEqual(types(look), dict.fromkeys(("yaw", "pitch", "hold_s", "move_ms"), "integer"))
+            self.assertEqual(set(look["required"]), set())
+            self.assertEqual(types(gesture), {"name": "string", "count": "integer"})
+            self.assertEqual(set(gesture["required"]), {"name"})
+            self.assertEqual(types(lights), dict.fromkeys(("r", "g", "b", "hold_s"), "integer"))
+            self.assertEqual(set(lights["required"]), {"r", "g", "b"})
+        size = max(len(line) for line in lines)
+        print(f"link.register, Stack-Chan: {size} of {REGISTER_LIMIT} bytes")
+        self.assertLessEqual(size + 5, REGISTER_LIMIT)
+        # Without the option, none of them.
+        for line in self.registrations([d for d in common if "STACKCHAN" not in d]):
+            self.assertFalse(any(name.startswith("stackchan.") for name in json.loads(line)["params"]["commands_v2"]))
+
     def test_register_fits_with_webassembly_apps(self) -> None:
         # Apps add their app.* commands; Kconfig keeps them apart from the
         # BLE commands, which together wouldn't fit.

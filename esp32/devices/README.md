@@ -126,12 +126,19 @@ builds, keep `MuseGadget-XXXXXX`.
 ### Low battery
 
 Every board with a battery reading warns at 15 % (the battery icon) and 10 %
-(a "Battery low" toast once per discharge), and the catalog boards power off
-cleanly at a set voltage before they brown out, on battery only, never with
-USB power (`components/muse/muse_battery.h`). The
-voltage must hold for five readings in a row (10 s awake, 50 s resting), so a
-speaker or radio burst doesn't trip it. The next boot logs
-`muse_battery: boot: after a low-battery shutdown at N mV`.
+(a "Battery low" toast once per discharge), and the boards in the table below
+power off cleanly at a set voltage before they brown out (the Stack-Chan:
+below a gauge percentage), on battery only, never while the latest good
+reading shows USB power (`components/muse/muse_battery.h`; a reading, not an
+interlock: USB plugged in after it isn't seen). The
+cutoff must hold for five readings in a row (10 s awake, 50 s resting; 10 s
+on the Stack-Chan, which reads every 2 s lit or dark), so a
+speaker or radio burst doesn't trip it. When the shutdown's marker was
+stored, the next boot logs `muse_battery: boot: after a low-battery shutdown
+at N mV` (`after a low-battery shutdown, voltage unavailable` when the
+voltage wasn't measured: the Stack-Chan's gauge cutoff needs none); a store
+or erase that reported an error may have left this shutdown's marker, an
+earlier one, or none.
 
 | Board | Battery reading | Shutdown at | Where the number comes from |
 |---|---|---|---|
@@ -141,6 +148,7 @@ speaker or radio burst doesn't trip it. The next boot logs
 | Waveshare C6 1.8 | AXP2101: mV, %, charging | 3300 mV | above the AXP2101's own 2.6 V VSYS cut-off. Not yet measured |
 | Waveshare S3 1.75C (and 1.75, experimental: the 1.75C's board file, not run on a 1.75) | AXP2101: mV, %, charging | 3300 mV | as the C6 1.8 (the same chip), above its 2.6 V VSYS cut-off. Not yet measured |
 | OpenGND S1 | ADC divider (4:1): mV, % from a linear 3.3–4.2 V scale; charger status pin | 3250 mV | the vendor firmware's cut-off (`opengnd_board_power`). Not measured here |
+| M5Stack Stack-Chan | AXP2101: mV, % (its gauge, only while it reads back on), charging | below 5 % | a chosen cutoff on the gauge's percentage (`battery_shutdown_below_pct`), with no vendor figure behind it: good readings only, and the power-off reads the battery again on the way, VBUS sampled last (not an interlock), calling itself off on USB, a percentage of 6 % or more (the cutoff plus 1 %, so a gauge back at 5 % doesn't), a gauge off, a failed read or a motion task that hasn't acknowledged its stop within 0.5 s (`power_off_low_battery`). Not yet run down on the bench. The gauge's value right after a battery-only cold start (its register resets to 0 %) has not been checked on hardware, and with USB connected the low-battery cutoff never runs |
 
 Other boards leave `battery_shutdown_mv` 0: no automatic shutdown until their
 reading is checked against a meter.
@@ -633,9 +641,9 @@ The M5Stack Stack-Chan (K151) pairs the CoreS3 with a motorized pan/tilt robot
 body housing dual Feetech serial bus servos (UART1 on GPIO 6/7 at 1 Mbps), 12
 WS2812C RGB LEDs driven by a PY32L020 I2C base expander, and an integrated
 550 mAh battery. The firmware features expressive pan/tilt micro-movements
-synced with Muse's conversational states (listening, thinking, speaking) with
+synced with Muse's thinking and speaking (while it listens, the head keeps the goals it was last sent: no tilt, no nod) with
 pitch stall protection, and an on-screen mic for touch-to-talk. To preserve battery life and prevent overheating, servo holding torque
-is automatically released after ~1.4 s in idle, and the LEDs power down.
+is automatically released after ~1.4 s in idle, and the LEDs go dark.
 The base battery powers the system via the M-Bus connector; ensure the base is firmly
 seated and its physical power switch is ON. See [Stack-Chan setup](m5stack-stackchan.md) for detailed hardware setup, kinematics, and serial configuration. Build with `tools/muse/board.sh build stackchan`, then flash with `tools/muse/board.sh flash stackchan`.
 

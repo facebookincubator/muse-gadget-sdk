@@ -524,6 +524,22 @@ menu "Muse"
             the photo isn't kept once it has gone up. Another camera board
             adds its capture to muse_photo_note.c and to this dependency.
 
+    config MUSE_STACKCHAN_COMMANDS
+        bool "Muse moves Stack-Chan's head and lights its LEDs"
+        depends on MUSE_BOARD_M5STACK_STACKCHAN && !MUSE_WASM_APPS
+        default y
+        help
+            Registers stackchan.look, stackchan.gesture and stackchan.lights
+            with Muse: turn the head to a pose and hold it, nod, shake or look
+            around, and set its LEDs (two strips of 6 on the head) to one
+            colour for a while. The motion task plays them
+            (boards/stackchan_moves.c) inside the servos' window and guards,
+            and then goes back to its own patterns. A dark screen wakes for
+            them. While it listens (a talk press held) the head stays still:
+            moves stop and wait for no one. A low battery, a power-off or a
+            missing base refuses them. Not beside WebAssembly apps (app.*):
+            together they pass link.register's 8 KB.
+
     config MUSE_P4_CSI_CAMERA
         bool "ESP32-P4 MIPI-CSI camera capture"
         depends on MUSE_BOARD_WAVESHARE_P4_LCD35 && SPIRAM

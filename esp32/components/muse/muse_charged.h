@@ -20,7 +20,8 @@
  * Sleep when charged). On USB the screen times out as on battery. With the
  * setting at Never, a lit screen stays lit while USB powers the gadget and
  * the battery counts as charged; it never lights a dark one, and a USB
- * plug-in is a wake.
+ * plug-in is a wake. (A board with muse_board_t.screen_on_external_power
+ * hides the setting: USB keeps its screen on, muse_input.c.)
  *
  * "Charged" is the charger's own report (only when the charger
  * itself reports full): its charge-done or termination status

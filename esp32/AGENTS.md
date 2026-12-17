@@ -3756,7 +3756,15 @@ For app authoring and the guide to send Muse, see
   switching to Never on a gadget already charged holds at once, even while
   the charger tops up; the setting only decides whether it holds. A USB plug-in is a wake. The passcode's "screen stays on"
   (5 min idle lock) follows that hold or the timeout Never.
-  Input scenario 20 in `tests/test_muse_ptt_ui.py` covers it.
+  Input scenario 20 in `tests/test_muse_ptt_ui.py` covers it. A board with
+  `muse_board_t.screen_on_external_power` (the Stack-Chan) keeps the screen
+  on whenever the latest reading (a regular one, or a low-battery
+  power-off's recheck) shows USB, charged or not (a failed read holds
+  nothing; nor does a bench nap's as-if battery): a dark one lights,
+  Sleep when charged is hidden, and so is Sleep now while it holds (its
+  click goes to sleep only through `muse_state_sleep_unless_usb()`, checked
+  and set under the lock the USB readings take: `muse_state_usb_hold()`). Its timeout counts on battery, from the reading that
+  first shows the unplug (input scenario 41).
 - The panel during a turn (`muse_input.c` `check_sleep`): a turn the
   gadget started (its talk press; `muse_state_own_turn()`) keeps the panel
   lit through thinking and responding until done, and the sleep timer starts
@@ -3983,6 +3991,74 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   line). Boards with no battery reading or no USB sense (StickC Plus2, AI
   Passport, S3-Touch-LCD-1.28, and those without `read_power`) hide the
   setting and time out normally.
+- **Stack-Chan's body 5 V** (`board_m5stack_stackchan.c` `body_power_on()`): the
+  body's 12 LEDs run on the CoreS3's 5 V bus (the SY7088 boost on AW9523 P1_7,
+  switched onto the M-Bus 5 V by P0_1). The BSP's AW9523 driver resets the
+  expander on first use with every output low and raises only the pins of
+  the features it is asked for, so the board switches the bus on itself at
+  boot, before the PY32: the boost, a 50 ms settle, eight short pulses of
+  the switch to precharge the body, then the switch closed, with the
+  AXP2101's DCDC under-voltage power-off (REG 23H bits 4:0) held off for
+  the switch-on and put back on after (to its power-on value, not the value
+  read; bits an interrupted switch-on or another firmware left clear go
+  back first, before anything else). The hold-off, the restore, the boost
+  and the switch's close and open are read back (REG 23H, and the AW9523's
+  own output latch for each pin), since a write that reports a failure may
+  still have landed; the pulses go straight to P0 on the board's own handle
+  with a short timeout and by their writes' status (a failed edge opens at
+  once), so the driver's copy holds the switch closed only from the close.
+  Pins are otherwise written through the driver's own register writer from
+  its copy of the outputs, never the other level, and every write but the
+  switch's closing one opens the switch. A failed roll-back or restore is
+  asked again for about a second (plus the writes' own timeouts), the
+  protection first. On ON or OFF the boot goes on as before (the LEDs dark
+  on OFF, and on a battery that is low or not yet read; no body answering
+  switches the bus off again, asked again the same way); on UNKNOWN (the
+  bus not confirmed off, the AXP2101 unreadable, or the protection not
+  confirmed on) nothing that boot drives the body, but the servos are told
+  to let go (the PY32 keeps an earlier boot's servo power across a CoreS3
+  restart). The protection is read and put back before the BSP's expander
+  reset (whose error check can stop the firmware). SAFE mode tells the
+  servos to let go first (UART only), then, before its backlight, switches
+  the bus off (the boost only once the switch reads open) and puts the
+  protection back, logging what it can't reach. The motion task darkens the
+  LEDs at idle's settle whether or not torque was on.
+  `tests/test_stackchan_body_power.py` runs it
+  against fake chips and a fake of the driver, with write and read faults
+  injected and lost writes taking their timeouts.
+- **Stack-Chan's Muse moves and light** (`CONFIG_MUSE_STACKCHAN_COMMANDS`,
+  not beside the apps; `boards/stackchan_commands.h`,
+  `boards/stackchan_moves.c`): `stackchan.look`, `stackchan.gesture` and
+  `stackchan.lights` queue plans under a spinlock and answer at once (a move
+  with `starts_in_ms` and `duration_ms`, estimates); the reply is built
+  before the plan is queued. The motion task stays the servos' and LEDs'
+  only writer and follows the plans: a goal every loop, inside the fixed
+  window and the runtime pitch limits, each pitch goal through the stall
+  check (its read first, then the goals, unless the screen went dark,
+  listening began or a power-off was asked during it); torque taken for a
+  plan (with torque off, from the pose both servos report), and afterwards
+  the mode's own (idle's settle lets it go). The battery's verdict is
+  published, and a low one cancels the plans, under the same lock the calls
+  queue under. A dark screen wakes for a command (it wakes it before it
+  queues, ending what was planned before it went dark, and going dark
+  cancels only while the screen is still dark under the lock); going dark, a
+  power-off (cancelled in its park, before the acknowledgement) and a low
+  battery end the plans, and listening ends and refuses head moves from the
+  talk press on (`muse_mic_ring_on()`, before the mode turns to listening;
+  decided under the plans' lock with the state as it is then, as the
+  commands are, so a talk that ended meanwhile leaves the next turn's move;
+  the head and the patterns hold their last goals meanwhile; the light still
+  works). A command that wakes the screen ends the plans from before it went
+  dark before it wakes it; every cancel moves a generation, and a frame
+  computed before one (a stall read out, say) is dropped, its pose tries
+  started again. Idle's LED dark keeps its own count, which Muse's moves
+  don't hold up. Muse's
+  colour, at most 168 of 255, holds the patterns' LED writes off until it
+  ends; LEDs still showing it, or a black that didn't go, go dark however it
+  ends, written again until the write goes. The lights answer that the LEDs
+  have no power when the body's 5 V isn't on (`body_power_on()` above), and
+  both commands give the power fault when the body's power couldn't be
+  confirmed at boot.
 
 ## Tests
 
