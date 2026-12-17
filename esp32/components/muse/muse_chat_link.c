@@ -792,8 +792,9 @@ static void subscription_event(void)
         return;
     }
     if (!done && !s_row.ready) return;
-    /* Once its final went to the voice task, only the message's row changes it: a live done after is a stale copy. */
-    if (done && id_in(s_queued, s_row.msg)) return;
+    /* Once its final went to the voice task, only the message's row changes it: a live done after is a stale copy
+     * (after a widget-only final too, unless it brings text). */
+    if (done && (id_in(s_queued, s_row.msg) || (id_in(s_finals, s_row.msg) && !s_row.text[0]))) return;
     if (s_row.emptied && !user) {
         id_add(s_gone, s_row.msg);
     } else if (full && s_row.text[0]) {

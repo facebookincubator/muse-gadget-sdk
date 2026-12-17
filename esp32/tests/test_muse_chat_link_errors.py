@@ -1207,6 +1207,17 @@ static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
     delta("message_done","b","note","");
     assert_replied("Second");
 }
+/* After the ACK, a widget-only row, then before a poll a stale live done of it with an empty display_text: the reply
+ * still counts, and the turn ends quietly. */
+static void a_stale_emptied_done_after_a_widget_only_row_leaves_it(void) {
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:w]]");
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"a\",\"parent_message_id\":\"note\",\"display_text\":\"\"}}\n");
+    pump(); assert(s_turn.phase==T_REPLY && s_turn.replied && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+}
 static void widget_references_match_stripped_rows(void) {
     parity_snap_t plain, wid;
 
@@ -1411,6 +1422,7 @@ int main(int argc,char **argv) {
     case 63: widget_references_match_stripped_rows(); break;
     case 65: a_widget_only_final_named_anothers_or_emptied_goes(); break;
     case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
+    case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -1642,3 +1654,6 @@ int main(int argc,char **argv) {
 
     def test_a_late_piece_of_a_widget_only_final_leaves_the_next_reply(self):
         self.run_case(66)
+
+    def test_a_stale_emptied_done_after_a_widget_only_row_leaves_it(self):
+        self.run_case(67)
