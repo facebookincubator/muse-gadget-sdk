@@ -105,7 +105,7 @@ class LinkCheckWiring(unittest.TestCase):
     def test_an_image_linking_another_tjpgd_fails_its_build(self) -> None:
         r = self.build("4215b974 T jd_prepare\n")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("defines its own TJpgDec", r.stdout + r.stderr)
+        self.assertIn("defines its own TJpgDec", " ".join((r.stdout + r.stderr).split()))   # (CMake wraps it)
 
     def test_an_image_on_the_rom_decoder_builds(self) -> None:
         r = self.build("40000858 A jd_prepare\n")
