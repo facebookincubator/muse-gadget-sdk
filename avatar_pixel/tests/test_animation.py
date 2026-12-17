@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
+import random
 import struct
 import unittest
 import zlib
@@ -40,11 +41,20 @@ def fix_pack_crcs(pack):
     offset = 64
     action_count = struct.unpack_from("<H", result, 16)[0]
     for _ in range(action_count):
-        _action, _flags, frame_count, _reserved = ACTION_HEADER.unpack_from(result, offset)
+        _action, _flags, frame_count, _reserved = ACTION_HEADER.unpack_from(
+            result, offset
+        )
         offset += ACTION_HEADER.size
         for _ in range(frame_count):
-            _duration, _colors, frame_bytes, _crc = FRAME_HEADER.unpack_from(result, offset)
-            struct.pack_into("<I", result, offset + 8, zlib.crc32(result[offset + 12 : offset + 12 + frame_bytes]))
+            _duration, _colors, frame_bytes, _crc = FRAME_HEADER.unpack_from(
+                result, offset
+            )
+            struct.pack_into(
+                "<I",
+                result,
+                offset + 8,
+                zlib.crc32(result[offset + 12 : offset + 12 + frame_bytes]),
+            )
             offset += FRAME_HEADER.size + frame_bytes
     struct.pack_into("<I", result, 56, zlib.crc32(result[64:]))
     struct.pack_into("<I", result, 60, zlib.crc32(result[:60]))
@@ -88,10 +98,56 @@ class AnimationCompilerTests(unittest.TestCase):
         self.assertEqual(actions["boot"]["durations_ms"], [55, 125])
         self.assertFalse(actions["boot"]["loop"])
 
+    def test_apng_default_image_is_not_a_frame(self):
+        # A separate (here transparent) poster image is not an animation frame.
+        frames = [
+            Image.new("RGBA", (16, 12), (0, 0, 0, 0)),
+            Image.new("RGBA", (16, 12), (255, 0, 0, 255)),
+            Image.new("RGBA", (16, 12), (0, 0, 255, 255)),
+        ]
+        output = io.BytesIO()
+        frames[0].save(
+            output,
+            format="PNG",
+            save_all=True,
+            append_images=frames[1:],
+            default_image=True,
+            duration=[100, 40, 80],
+            loop=0,
+        )
+        for frame in frames:
+            frame.close()
+        expected = []
+        with Image.open(io.BytesIO(output.getvalue())) as apng:
+            self.assertTrue(apng.default_image)
+            for index in (1, 2):
+                apng.seek(index)
+                expected.append(apng.info["duration"])
+        result = compile_actions(
+            {"idle": [output.getvalue()]}, source_key="34" * 32, profile=32
+        )
+        idle = validate_pack(result.pack)["actions"][0]
+        self.assertEqual(idle["frame_count"], 2)
+        self.assertEqual(idle["durations_ms"], expected)
+
+    def test_compressed_source_within_limits_is_not_rechecked_as_png(self):
+        # A textured lossy WebP under the 2 MiB source limit decodes to far more than
+        # 2 MiB of RGBA: its frame is compiled from the decoded image, not re-encoded.
+        noise = random.Random(0).randbytes(1024 * 1024 * 4)
+        with Image.frombytes("RGBA", (1024, 1024), noise) as image:
+            output = io.BytesIO()
+            image.save(output, format="WEBP", quality=20)
+        source = output.getvalue()
+        self.assertLess(len(source), 2 * 1024 * 1024)
+        result = compile_actions({"idle": [source]}, source_key="56" * 32, profile=32)
+        self.assertEqual(validate_pack(result.pack)["actions"][0]["frame_count"], 1)
+
     def test_animation_timing_is_clamped_to_documented_bounds(self):
         gif = animated_image("GIF", [(255, 0, 0, 255), (0, 0, 255, 255)], [10, 6000])
         result = compile_actions({"idle": [gif]}, profile=32)
-        self.assertEqual(validate_pack(result.pack)["actions"][0]["durations_ms"], [20, 5000])
+        self.assertEqual(
+            validate_pack(result.pack)["actions"][0]["durations_ms"], [20, 5000]
+        )
 
     def test_pack_validator_rejects_bad_index_duration_and_loop(self):
         base = compile_actions(
@@ -102,7 +158,9 @@ class AnimationCompilerTests(unittest.TestCase):
 
         bad_index = bytearray(base)
         frame_at = 64 + ACTION_HEADER.size
-        _duration, colors, frame_bytes, _crc = FRAME_HEADER.unpack_from(bad_index, frame_at)
+        _duration, colors, frame_bytes, _crc = FRAME_HEADER.unpack_from(
+            bad_index, frame_at
+        )
         pixels_at = frame_at + FRAME_HEADER.size + 2 * colors
         bad_index[pixels_at] = colors
         self.assert_error("invalid_pack_index", fix_pack_crcs(bad_index))
@@ -123,7 +181,9 @@ class AnimationCompilerTests(unittest.TestCase):
         with self.assertRaisesRegex(AvatarError, "idle_action_required"):
             compile_actions({"speaking": [solid_png((0, 0, 0, 255))]}, profile=32)
         with self.assertRaisesRegex(AvatarError, "invalid_frame_duration"):
-            compile_actions({"idle": [solid_png((0, 0, 0, 255))]}, profile=32, frame_ms=0)
+            compile_actions(
+                {"idle": [solid_png((0, 0, 0, 255))]}, profile=32, frame_ms=0
+            )
         with self.assertRaisesRegex(AvatarError, "invalid_action_loop"):
             compile_actions(
                 {"idle": [solid_png((0, 0, 0, 255))]},

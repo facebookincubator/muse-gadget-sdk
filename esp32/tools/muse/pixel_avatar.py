@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from avatar_pixel import compile_actions, compile_image, validate_pack  # noqa: E402
 from avatar_pixel.compiler import ANIMATION_PROFILES, AvatarError  # noqa: E402
-from avatar_pixel.__main__ import _read_private  # noqa: E402
+from avatar_pixel.__main__ import _read_action_inputs  # noqa: E402
 import chat  # noqa: E402
 
 
@@ -147,12 +147,7 @@ def compile_current(port, output, preview, profile, colors, dither, remove_white
 
 def compile_action_sources(port, output, preview, action_specs, profile, colors, dither,
                            frame_ms, once, loop, remove_white_background=False):
-    action_inputs = {}
-    for spec in action_specs:
-        name, separator, path = spec.partition('=')
-        if not separator or not name or not path:
-            raise AvatarError('invalid_action_input')
-        action_inputs.setdefault(name, []).append(_read_private(path))
+    action_inputs = _read_action_inputs(action_specs)
     with chat.Board(port) as board:
         status = board.status(timeout=5)
         if not status or not status.get('device', {}).get('link', {}).get('paired'):

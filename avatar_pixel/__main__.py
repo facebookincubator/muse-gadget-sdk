@@ -12,6 +12,7 @@ import sys
 from .compiler import (
     ANIMATION_PROFILES,
     AvatarError,
+    MAX_ANIMATION_INPUT_BYTES,
     MAX_IMAGE_BYTES,
     PROFILES,
     compile_actions,
@@ -35,6 +36,22 @@ def _read_private(path):
         if info.st_size > MAX_IMAGE_BYTES:
             raise AvatarError("image_bytes_exceeded")
         return source.read(MAX_IMAGE_BYTES + 1)
+
+
+def _read_action_inputs(specs):
+    # NAME=PATH, in order. Each file is bounded on its own, and reading stops as soon
+    # as the files read so far pass the clips' combined limit.
+    inputs, total = {}, 0
+    for spec in specs:
+        name, separator, path = spec.partition("=")
+        if not separator or not name or not path:
+            raise AvatarError("invalid_action_input")
+        data = _read_private(path)
+        total += len(data)
+        if total > MAX_ANIMATION_INPUT_BYTES:
+            raise AvatarError("animation_input_bytes_exceeded")
+        inputs.setdefault(name, []).append(data)
+    return inputs
 
 
 def _write_private(outputs):
@@ -98,24 +115,38 @@ def main(argv=None):
         "--manifest", help="optional new private bounded JSON path"
     )
     actions_parser = commands.add_parser(
-        "compile-actions", help="write a bounded animated pack from GIF, APNG, WebP, or ordered images"
+        "compile-actions",
+        help="write a bounded animated pack from GIF, APNG, WebP, or ordered images",
     )
     actions_parser.add_argument(
-        "--action", action="append", required=True, metavar="NAME=PATH",
+        "--action",
+        action="append",
+        required=True,
+        metavar="NAME=PATH",
         help="action source; repeat a name for ordered still frames",
     )
     actions_parser.add_argument("--output", required=True)
-    actions_parser.add_argument("--profile", type=int, choices=ANIMATION_PROFILES, default=48)
+    actions_parser.add_argument(
+        "--profile", type=int, choices=ANIMATION_PROFILES, default=48
+    )
     actions_parser.add_argument("--colors", type=int, default=24)
     actions_parser.add_argument("--dither", action="store_true")
-    actions_parser.add_argument("--frame-ms", type=int, default=100,
-                                help="duration for a still image or ordered PNG frame")
+    actions_parser.add_argument(
+        "--frame-ms",
+        type=int,
+        default=100,
+        help="duration for a still image or ordered PNG frame",
+    )
     actions_parser.add_argument("--source-key", help="opaque 64-hex generation digest")
     actions_parser.add_argument("--once", action="append", default=[], metavar="NAME")
     actions_parser.add_argument("--loop", action="append", default=[], metavar="NAME")
     actions_parser.add_argument("--remove-white-background", action="store_true")
-    actions_parser.add_argument("--preview", help="optional new private PNG for the idle frame")
-    actions_parser.add_argument("--manifest", help="optional new private bounded JSON path")
+    actions_parser.add_argument(
+        "--preview", help="optional new private PNG for the idle frame"
+    )
+    actions_parser.add_argument(
+        "--manifest", help="optional new private bounded JSON path"
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "compile":
@@ -128,12 +159,7 @@ def main(argv=None):
                 remove_white_background=args.remove_white_background,
             )
         else:
-            action_inputs = {}
-            for spec in args.action:
-                name, separator, path = spec.partition("=")
-                if not separator or not name or not path:
-                    raise AvatarError("invalid_action_input")
-                action_inputs.setdefault(name, []).append(_read_private(path))
+            action_inputs = _read_action_inputs(args.action)
             result = compile_actions(
                 action_inputs,
                 profile=args.profile,

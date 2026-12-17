@@ -72,7 +72,11 @@ class Compilation:
 
 
 def validate_options(
-    profile=64, colors=24, dither=False, source_key=None, remove_white_background=False,
+    profile=64,
+    colors=24,
+    dither=False,
+    source_key=None,
+    remove_white_background=False,
     profiles=PROFILES,
 ):
     if type(profile) is not int or profile not in profiles:
@@ -251,7 +255,9 @@ def validate_pack(pack: bytes) -> dict:
     """
     if type(pack) is not bytes or not 64 <= len(pack) <= MAX_PACK_BYTES:
         raise AvatarError("invalid_pack_size")
-    magic, total, width, height, count, flags, caps, key, payload_crc, header_crc = HEADER.unpack_from(pack)
+    magic, total, width, height, count, flags, caps, key, payload_crc, header_crc = (
+        HEADER.unpack_from(pack)
+    )
     if magic not in (MAGIC, ANIMATION_MAGIC) or total != len(pack):
         raise AvatarError("invalid_pack_header")
     max_count = 64 if magic == MAGIC else MAX_ACTIONS
@@ -292,7 +298,9 @@ def validate_pack(pack: bytes) -> dict:
     for _ in range(count):
         if len(pack) - offset < ACTION_HEADER.size:
             raise AvatarError("invalid_pack_size")
-        action_id, action_flags, frame_count, reserved = ACTION_HEADER.unpack_from(pack, offset)
+        action_id, action_flags, frame_count, reserved = ACTION_HEADER.unpack_from(
+            pack, offset
+        )
         offset += ACTION_HEADER.size
         if (
             action_id not in ACTION_NAMES
@@ -309,7 +317,9 @@ def validate_pack(pack: bytes) -> dict:
         for _frame in range(frame_count):
             if len(pack) - offset < FRAME_HEADER.size:
                 raise AvatarError("invalid_pack_size")
-            duration, colors, frame_bytes, frame_crc = FRAME_HEADER.unpack_from(pack, offset)
+            duration, colors, frame_bytes, frame_crc = FRAME_HEADER.unpack_from(
+                pack, offset
+            )
             offset += FRAME_HEADER.size
             expected = 2 * colors + 2 * cells
             if (
@@ -370,6 +380,7 @@ def compile_image(
     source_key=None,
     remove_white_background=False,
     _allow_extended_profile=False,
+    _decoded=None,
 ) -> Compilation:
     """Compile bytes only. Contain-fit/no crop; source background and A8 kept.
 
@@ -387,7 +398,11 @@ def compile_image(
         remove_white_background,
         profiles=ANIMATION_PROFILES if _allow_extended_profile else PROFILES,
     )
-    image = _decode(encoded)
+    # An animation frame arrives decoded (its source's limits already checked) with
+    # the pack's source key: it is never re-encoded and checked as a new file.
+    if _decoded is not None and source_key is None:
+        raise AvatarError("invalid_source_key")
+    image = _decode(encoded) if _decoded is None else _decoded.convert("RGBA")
     fitted = None
     canvas = None
     preview = None
@@ -483,7 +498,9 @@ def _animation_frames(encoded: bytes, frame_ms: int, allow_animation: bool):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(encoded), formats=["GIF", "PNG", "WEBP"]) as image:
+            with Image.open(
+                io.BytesIO(encoded), formats=["GIF", "PNG", "WEBP"]
+            ) as image:
                 if image.format not in ("GIF", "PNG", "WEBP"):
                     raise AvatarError("unsupported_image")
                 width, height = image.size
@@ -496,11 +513,21 @@ def _animation_frames(encoded: bytes, frame_ms: int, allow_animation: bool):
                 ):
                     raise AvatarError("image_dimensions_exceeded")
                 frame_count = getattr(image, "n_frames", 1)
-                if type(frame_count) is not int or not 1 <= frame_count <= MAX_ACTION_FRAMES:
+                if type(frame_count) is not int or frame_count < 1:
                     raise AvatarError("animation_frame_count_exceeded")
-                if frame_count > 1 and not allow_animation:
+                # An APNG's separate default image is a still for viewers without
+                # animation support, not one of its frames.
+                first = (
+                    1
+                    if frame_count > 1 and getattr(image, "default_image", False)
+                    else 0
+                )
+                animated = frame_count - first
+                if not 1 <= animated <= MAX_ACTION_FRAMES:
+                    raise AvatarError("animation_frame_count_exceeded")
+                if animated > 1 and not allow_animation:
                     raise AvatarError("animated_input_with_ordered_frames")
-                for index in range(frame_count):
+                for index in range(first, frame_count):
                     image.seek(index)
                     frame = image.convert("RGBA")
                     try:
@@ -513,24 +540,35 @@ def _animation_frames(encoded: bytes, frame_ms: int, allow_animation: bool):
                             or frame_width * frame_height > MAX_SOURCE_PIXELS
                         ):
                             raise AvatarError("image_dimensions_exceeded")
-                        raw_duration = image.info.get("duration", frame_ms) if frame_count > 1 else frame_ms
+                        raw_duration = (
+                            image.info.get("duration", frame_ms)
+                            if animated > 1
+                            else frame_ms
+                        )
                         if (
                             isinstance(raw_duration, bool)
                             or not isinstance(raw_duration, (int, float))
                             or not math.isfinite(raw_duration)
                         ):
                             raise AvatarError("invalid_frame_duration")
-                        duration = max(MIN_FRAME_MS, min(MAX_FRAME_MS, int(round(raw_duration))))
-                        output = io.BytesIO()
-                        frame.save(output, format="PNG", compress_level=6, optimize=False)
-                        yield output.getvalue(), duration
+                        duration = max(
+                            MIN_FRAME_MS, min(MAX_FRAME_MS, int(round(raw_duration)))
+                        )
+                        yield frame, duration
                     finally:
                         frame.close()
     except AvatarError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise AvatarError("image_dimensions_exceeded") from None
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError, OverflowError):
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        OverflowError,
+    ):
         raise AvatarError("invalid_image") from None
 
 
@@ -614,20 +652,25 @@ def compile_actions(
         duration_total = 0
         for encoded in inputs:
             # One animated file is one clip. Repeated still files are an ordered clip.
-            for frame_png, duration in _animation_frames(
+            for frame, duration in _animation_frames(
                 encoded, frame_ms, allow_animation=len(inputs) == 1
             ):
-                # The frame-count check runs before decode and before any pack output is written.
-                if len(action_frames) >= MAX_ACTION_FRAMES or total_frames >= MAX_TOTAL_FRAMES:
+                # The frame-count check runs before decode and before any pack output
+                # is written.
+                if (
+                    len(action_frames) >= MAX_ACTION_FRAMES
+                    or total_frames >= MAX_TOTAL_FRAMES
+                ):
                     raise AvatarError("animation_frame_count_exceeded")
                 compiled = compile_image(
-                    frame_png,
+                    None,
                     profile=profile,
                     colors=colors,
                     dither=dither,
                     source_key=key.hex(),
                     remove_white_background=remove_white_background,
                     _allow_extended_profile=True,
+                    _decoded=frame,
                 )
                 frame_colors = HEADER.unpack_from(compiled.pack)[4]
                 frame_payload = compiled.pack[64:]
@@ -636,7 +679,10 @@ def compile_actions(
                     raise AvatarError("invalid_frame_payload")
                 if name == "idle" and not action_frames:
                     preview_png = compiled.preview_png
-                if len(payload) + action_size + FRAME_HEADER.size + len(frame_payload) > MAX_PACK_BYTES:
+                if (
+                    len(payload) + action_size + FRAME_HEADER.size + len(frame_payload)
+                    > MAX_PACK_BYTES
+                ):
                     raise AvatarError("pack_bytes_exceeded")
                 action_frames.append((duration, frame_colors, frame_payload))
                 action_size += FRAME_HEADER.size + len(frame_payload)
@@ -651,9 +697,20 @@ def compile_actions(
             should_loop = False
         if name in loop:
             should_loop = True
-        payload.extend(ACTION_HEADER.pack(ACTION_IDS[name], int(should_loop), len(action_frames), 0))
+        payload.extend(
+            ACTION_HEADER.pack(
+                ACTION_IDS[name], int(should_loop), len(action_frames), 0
+            )
+        )
         for duration, frame_colors, frame_payload in action_frames:
-            payload.extend(FRAME_HEADER.pack(duration, frame_colors, len(frame_payload), zlib.crc32(frame_payload)))
+            payload.extend(
+                FRAME_HEADER.pack(
+                    duration,
+                    frame_colors,
+                    len(frame_payload),
+                    zlib.crc32(frame_payload),
+                )
+            )
             payload.extend(frame_payload)
         summaries.append(
             {
@@ -685,5 +742,7 @@ def compile_actions(
     header = header[:60] + struct.pack("<I", zlib.crc32(header[:60]))
     pack = header + payload
     manifest = validate_pack(pack)
-    manifest.update({"requested_colors": colors, "dither": dither, "actions": summaries})
+    manifest.update(
+        {"requested_colors": colors, "dither": dither, "actions": summaries}
+    )
     return Compilation(pack, preview_png, manifest)
