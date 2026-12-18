@@ -34,8 +34,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_board.h"
 #include "muse_audio.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #if CONFIG_MUSE_P4_CSI_CAMERA
@@ -140,15 +142,20 @@ static lv_display_t *display_start(lv_indev_t **touch)
         panel, io, BSP_LCD_H_RES, BSP_LCD_V_RES, ESP_LV_ADAPTER_ROTATE_0);
     s_panel = panel;
     lv_display_t *disp = esp_lv_adapter_register_display(&dc);
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK) {
+        return NULL;
+    }
     const bsp_touch_config_t tc = { 0 };
     esp_lcd_touch_handle_t tp;
-    if (!disp || bsp_touch_new(&tc, &tp) != ESP_OK) {
+    if (bsp_touch_new(&tc, &tp) != ESP_OK) {
         return NULL;
     }
     /* Poll it: the FT6336 holds INT low for a whole touch, so interrupt-driven
      * reads got one point per touch and a drag couldn't follow the finger. */
     tp->config.int_gpio_num = GPIO_NUM_NC;
-    const esp_lv_adapter_touch_config_t ic = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    esp_lv_adapter_touch_config_t ic = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    ic.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&ic);
     return *touch && esp_lv_adapter_start() == ESP_OK ? disp : NULL;
 }
@@ -195,11 +202,11 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
-    unsigned edges = muse_gpio_button_poll(&s_talk);
-    if (s_pmu && tick++ % PMU_KEY_EVERY == 0) {
+    unsigned edges = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
+    if (s_pmu && muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
-        edges |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
-                 (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);
+        edges |= muse_input_press_seen_for((key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
+                                           (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0));
     }
     return edges;
 }

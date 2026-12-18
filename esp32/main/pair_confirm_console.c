@@ -43,8 +43,9 @@ bool pair_confirm_console_command(const char *line) {
     if (!strcmp(line, "pair.confirm")) {
         const char *result = app_console_pair_confirm();
         bool confirmed = !strcmp(result, "confirmed");
+        bool consumed = !strcmp(result, "not_confirmed");
         if (!confirmed) ESP_LOGI(TAG, "pair.confirm confirmed nothing (%s)", result);
-        printf("@pair.confirm %s\n", confirmed ? "confirmed" : "none");
+        printf("@pair.confirm %s\n", confirmed ? "confirmed" : consumed ? "consumed" : "none");
         fflush(stdout);
         return true;
     }

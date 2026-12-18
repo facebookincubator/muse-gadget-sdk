@@ -46,7 +46,7 @@ Before you flash or pair a gadget, get an
 token to pair.
 
 To install supported prebuilt ESP32 firmware without setting up ESP-IDF, use
-the [Muse Gadget Web Flasher](https://facebookincubator.github.io/muse-gadget-sdk/)
+the [Muse Gadget Web Flasher](https://meta.github.io/muse-gadget-sdk/)
 in Chrome or Edge on a desktop computer.
 
 ESP32, Beken and Linux gadgets pair with the Muse app on iOS and Android, via

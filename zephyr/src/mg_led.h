@@ -62,8 +62,18 @@ const char *mg_led_link_name(enum mg_led_link link);
 /* The push-to-talk activation "buzz": the LED lights for duration_ms. */
 void mg_led_buzz(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume);
 void mg_led_init(void);
-/* Dark for good (power off). */
+/* Dark for good (power off): the LED tick writes the dark frame, after
+ * any frame it is writing (mg_led_dark_shown() once it has); asked again
+ * while dark, it changes nothing. Any thread. */
 void mg_led_shutdown(void);
+/* Since mg_led_shutdown(), the dark frame went out: every output that may
+ * have been lit took it. */
+bool mg_led_dark_shown(void);
+/* The outputs the dark frame hasn't reached yet (a write that failed, the
+ * board's output not ready): MG_LED_OUT_* bits, 0 once it went out. */
+#define MG_LED_OUT_LED0 0x1u
+#define MG_LED_OUT_CUE  0x2u
+unsigned int mg_led_dark_left(void);
 /* Undoes mg_led_shutdown() (a power off that couldn't go ahead). */
 void mg_led_resume(void);
 

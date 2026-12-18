@@ -360,6 +360,7 @@ static char *dup(const char *s) {
 static char s_vm_url[] = "wss://vm.example/";
 static char s_vm_name[] = "vm";
 static const char *s_setup_stage = "idle";
+static atomic_bool s_stage_confirm;   // app.c's: the stage is "confirm" (setup_stage_set writes it; unread here)
 static atomic_bool s_setup_credentials_on_trial;
 static const char *s_stage_on_fetch;   // what the UI's stage becomes during a fetch (the phone disconnecting, say)
 // An access token past its lifetime (none: NULL): every request with it is refused, as a 401.

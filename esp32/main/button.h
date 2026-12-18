@@ -27,13 +27,21 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
 // A Muse Gadget's setup prompt (app.c): at a press's down edge, confirm() says
 // whether the prompt took the press (it confirms, however long the press is
 // held). A taken press is no tap, double tap or long press (the 5 s setup
-// reset). Set before button_init().
-typedef bool (*button_claim_cb)(void);
+// reset). up_seq: link_pairing_confirm_seq() read before the button's last up
+// poll before this press. Set before button_init().
+typedef bool (*button_claim_cb)(uint32_t up_seq);
 void button_set_confirm(button_claim_cb confirm);
 
-// From the short-press callback: a time (esp_timer's clock) the button was
-// last seen up before that press began.
-int64_t button_pressed_after_us(void);
+// From the short-press callback: link_pairing_confirm_seq() read before the
+// button's last up poll before that press began.
+uint32_t button_press_up_seq(void);
+
+// A prompt armed (Link's setup prompt, or the update's once its light shows):
+// the button is read at once, not at its next poll, so one up as it armed
+// counts as seen up after it and its first press confirms. Any task. False if
+// it couldn't be read now (a read under way, a failed read): the button task
+// reads it at once instead.
+bool button_read_now(void);
 
 // For a setup button that isn't a GPIO (one read over I2C, say): set before
 // button_init(), which then reads it with `read` instead of

@@ -38,12 +38,12 @@ dependencies:
       - if: "target == esp32s3"
   idf:
     version: ">=5.1"
-  # The Waveshare P4 3.5's Wi-Fi and BLE are on its ESP32-C6, over SDIO.
+  # The Waveshare P4 3.5's and 4.3's Wi-Fi and BLE are on their ESP32-C6, over SDIO.
   espressif/esp_hosted:
     version: "~2.12.13"
     rules:
-      - if: '$CONFIG{MUSE_BOARD_ID} == "waveshare_p4_lcd35"'
+      - if: '$CONFIG{MUSE_BOARD_ID} in ["waveshare_p4_lcd35", "waveshare_p4_lcd43"]'
   espressif/esp_wifi_remote:
     version: "~1.4.2"
     rules:
-      - if: '$CONFIG{MUSE_BOARD_ID} == "waveshare_p4_lcd35"'
+      - if: '$CONFIG{MUSE_BOARD_ID} in ["waveshare_p4_lcd35", "waveshare_p4_lcd43"]'

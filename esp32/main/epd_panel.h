@@ -45,6 +45,9 @@ typedef struct {
     esp_err_t (*update_gray4_planes)(const uint8_t *old_plane, const uint8_t *new_plane);
     // One luma byte per pixel, in screen order.
     esp_err_t (*update_gray16)(const uint8_t *luma);
+    // A refresh takes tens of seconds, so two in a row would use up a setup prompt's press window: the status screen
+    // draws nothing for a setup connection.
+    bool slow;
 } epd_panel_t;
 
 const epd_panel_t *epd_panel_get(void);

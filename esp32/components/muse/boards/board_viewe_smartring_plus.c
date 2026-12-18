@@ -52,8 +52,10 @@
 #include "esp_lcd_touch_cst816s.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "viewe_smartring_display_init.h"
@@ -308,10 +310,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
     disp_cfg.profile.use_psram = false;
     disp_cfg.profile.require_double_buffer = true;
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK) {
         return NULL;
     }
-    const esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    touch_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&touch_cfg);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;

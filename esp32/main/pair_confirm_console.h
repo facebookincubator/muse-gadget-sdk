@@ -22,7 +22,8 @@
 // wired console takes the setup button's press, as boards with the Muse UI do (tools/mg_confirm.py).
 //
 // ">pair.confirm" does what the button's short press does while a Link setup waits for it, and answers
-// "@pair.confirm confirmed", or "@pair.confirm none" when nothing was confirmed. ">crash" is a deliberate panic.
+// "@pair.confirm confirmed", "@pair.confirm consumed" when a setup waits but its prompt isn't on show yet, or
+// "@pair.confirm none" when nothing waits. ">crash" is a deliberate panic.
 
 // Handles one console line, without its leading '>'. False if it isn't one of these words. The SDK-token console's
 // reader calls it (sdk_token_console.c); without that console, pair_confirm_console_start() reads the lines itself.

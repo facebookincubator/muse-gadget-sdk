@@ -44,8 +44,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 #include "xiao_147_touch.h"
 
@@ -122,19 +124,45 @@ static esp_err_t init(void)
     return i2c_master_bus_add_device(bus, &touch_cfg, &s_touch);
 }
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
+    static bool pressed, gone;   /* a press ended as lost, its finger not yet read up */
+    static int failed;
     uint8_t reg = 0x01, report[14];
-    uint16_t x, y;
+    uint16_t x = 0, y = 0;
     /* Match the vendor's STOP between selecting the register and reading it.
      * Poll even when INT is high, so a missed edge cannot leave touch stuck. */
-    bool pressed = i2c_master_transmit(s_touch, &reg, 1, 20) == ESP_OK &&
-                   i2c_master_receive(s_touch, report, sizeof(report), 20) == ESP_OK &&
-                   xiao_147_touch_decode(report, sizeof(report), &x, &y);
-    if (pressed) {
+    bool read = i2c_master_transmit(s_touch, &reg, 1, 20) == ESP_OK &&
+                i2c_master_receive(s_touch, report, sizeof(report), 20) == ESP_OK &&
+                report[1] <= 2;   /* more than the AXS5106L's two points: a corrupt frame, a read that failed */
+    /* A point off the panel is no reading of it either: a read that failed, so it ends a held press as lost in
+     * TOUCH_LOST_READS (a finger the panel can't place never holds a press, a talk hold, open). */
+    if (read && report[1] != 0 && !gone && !xiao_147_touch_decode(report, sizeof(report), &x, &y)) {
+        read = false;
+    }
+    if (!read) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order; the press stays */
+        if (pressed && ++failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            pressed = false;
+            gone = true;
+        }
+        data->point = s_touch_point;
+        data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    failed = 0;
+    if (gone && report[1] != 0) {
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else if (report[1] != 0) {
+        pressed = true;   /* decoded above */
         s_touch_point.x = x;
         s_touch_point.y = y;
+    } else {
+        pressed = gone = false;
     }
     data->point = s_touch_point;
     data->state = pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -248,7 +276,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&display);
-    if (!disp || esp_lv_adapter_start() != ESP_OK || esp_lv_adapter_lock(-1) != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK || esp_lv_adapter_lock(-1) != ESP_OK) {
         return NULL;
     }
     *touch = lv_indev_create();
@@ -337,7 +367,8 @@ static esp_err_t mic_read(int16_t *mono, size_t frames)
 /* USR1 talks; USR2 is the aux button, which sleeps and wakes the screen. */
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) | (muse_gpio_button_poll(&s_aux) << 2);
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
+    return talk | muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);
 }
 
 /* No charger status reaches the chip, so the battery reads as absent; USB is
