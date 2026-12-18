@@ -405,7 +405,7 @@ void mgtun_batch_walk(const uint8_t *data, size_t len, uint32_t vm, bool (*owner
 bool mgtun_station_short(const uint8_t *pkt, size_t first_len, uint32_t station)
 {
 	if (first_len < 20 || (pkt[0] >> 4) != 4) {
-		return false;   /* ip4_input drops it */
+		return false;   /* not this check's: the input hook (a header that isn't whole) or ip4_input drops it */
 	}
 	uint32_t dest;
 	memcpy(&dest, pkt + 16, sizeof(dest));

@@ -16,9 +16,13 @@
 
 /*
  * lwIP's input hook (include/mg_lwip_hook.h, forced into lwIP's sources in every build): ip4_input calls it first,
- * before NAPT and before it checks a packet's transport header.
+ * before NAPT and before it checks a packet's lengths or its transport header.
  *
- * In every build, every packet that came in on the station that lwIP may quote must carry at least 8 bytes after its
+ * In every build, a packet's IPv4 header must be whole in its first buffer, with the lengths it claims within what
+ * came (header_whole): ip4_input has only looked at the version by then, and the SDK's lwIP walks a header's options
+ * (LWIP_RIPPLE20) before it checks that the header, or even its first 20 bytes, are in the buffer.
+ *
+ * And every packet that came in on the station that lwIP may quote must carry at least 8 bytes after its
  * IP header (a TCP one its 20): one to the station's own address, and every whole packet or first fragment whatever its
  * address, broadcast and multicast included. lwIP answers a packet it can't deliver (a protocol it doesn't take, a
  * reassembly that timed out or was evicted) with an ICMP error quoting the header and 8 bytes, and a received frame's
@@ -33,6 +37,7 @@
  * source it claims. NAPT's rewrite of replies to the VM comes after this, so those pass.
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -42,12 +47,33 @@
 #include "mg_lwip_hook.h"
 #include "mg_tunnel_core.h"
 
+/* Whether all that ip4_input reads of a packet before its own length check is in the packet's first buffer: the
+ * header's first 20 bytes, and of a header with options the options and the byte after them (ip4_parse_opt reads a
+ * Record Route option's pointer whatever is left of the header). ip4_input trims the buffer to the header's total
+ * length before it walks the options, so a total under the header's own length is short too, and one over what came
+ * is no packet. */
+static bool header_whole(const struct pbuf *p)
+{
+	const uint8_t *pkt = (const uint8_t *)p->payload;
+	if (p->len < 20) {
+		return false;
+	}
+	size_t ihl = (size_t)(pkt[0] & 0x0f) * 4;
+	size_t total = (size_t)pkt[2] << 8 | pkt[3];
+	size_t held = p->len < total ? p->len : total;   /* the first buffer, once trimmed to the total */
+	return ihl >= 20 && total <= p->tot_len && (ihl > 20 ? ihl + 1 : ihl) <= held;
+}
+
 /* 1: dropped (freed). */
 int mg_lwip_ip4_input(struct pbuf *p, struct netif *inp)
 {
 	const uint8_t *pkt = (const uint8_t *)p->payload;
-	if (!inp || p->len < 20 || (pkt[0] >> 4) != 4) {
-		return 0;   /* ip4_input drops what isn't a whole IPv4 header */
+	if (!header_whole(p)) {
+		pbuf_free(p);
+		return 1;
+	}
+	if (!inp || (pkt[0] >> 4) != 4) {
+		return 0;   /* ip4_input drops another version before it calls this */
 	}
 #if IP_NAPT
 	if (inp->napt) {

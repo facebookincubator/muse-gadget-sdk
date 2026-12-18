@@ -16,7 +16,9 @@
 
 /*
  * test_hook: mg_wifi_lwip_hook.c, lwIP's input hook, built as the board builds it with the home-network tunnel
- * (IP_NAPT 1) and without it (IP_NAPT 0). In both, a packet lwIP may quote in an ICMP error with fewer than 8 bytes
+ * (IP_NAPT 1) and without it (IP_NAPT 0). In both, a packet whose IPv4 header isn't whole in its first buffer, or
+ * claims a length it doesn't have, is dropped whatever its address (lwIP walks a header's options before its own
+ * length check), and a packet lwIP may quote in an ICMP error with fewer than 8 bytes
  * after its IP header (a TCP one with fewer than 20) is dropped: one to the station's own address, and a whole packet
  * or first fragment to a broadcast or multicast address (reassembly quotes a first fragment that times out, broadcast
  * or not). One with its 8 bytes goes on, and so does a later fragment, which lwIP never quotes. With the tunnel, a LAN
@@ -79,6 +81,17 @@ static struct pbuf pkt(uint8_t proto, size_t after, uint32_t dest)
 
 #define MF 0x2000   /* more fragments */
 
+/* The last packet built, with a header of ihl bytes that says total, as first bytes of its tot that came. */
+static struct pbuf claims(struct pbuf p, size_t ihl, size_t total, size_t first, size_t tot)
+{
+	buf[0] = (uint8_t)(0x40 | ihl / 4);
+	buf[2] = (uint8_t)(total >> 8);
+	buf[3] = (uint8_t)total;
+	p.len = (uint16_t)first;
+	p.tot_len = (uint16_t)tot;
+	return p;
+}
+
 static int input(struct pbuf p, struct netif *inp)
 {
 	int before = freed;
@@ -116,6 +129,24 @@ int main(void)
 	CHECK(input(pkt(47, 0, subnet), &sta) == 1, "a whole 20-byte packet to the broadcast: dropped");
 	CHECK(input(pktf(17, 4, all, MF | 2), &sta) == 0, "a later fragment to the broadcast (never quoted): on to lwIP");
 	CHECK(input(pktf(6, 4, own, 2), &sta) == 1, "a later fragment to the station's own address: NAPT reads it, dropped");
+	/* the header whole in the first buffer and its lengths within what came, for any address: later fragments to
+	 * another address here, which no other check of the hook takes */
+	struct pbuf later = pktf(17, 8, other, 2);
+	CHECK(input(claims(later, 20, 28, 19, 19), &sta) == 1 && input(claims(later, 20, 28, 1, 1), &sta) == 1,
+	      "19 bytes, or 1, of a header: dropped");
+	CHECK(input(claims(later, 60, 28, 28, 28), &sta) == 1, "a 60-byte header in a 28-byte packet: dropped");
+	CHECK(input(claims(later, 24, 28, 23, 28), &sta) == 1, "a header's options past the first buffer: dropped");
+	CHECK(input(claims(later, 20, 100, 28, 28), &sta) == 1, "a total length over what came: dropped");
+	CHECK(input(claims(later, 24, 20, 28, 28), &sta) == 1, "a total length under the header's own: dropped");
+	CHECK(input(claims(later, 16, 28, 28, 28), &sta) == 1, "a header length under 20: dropped");
+	CHECK(input(claims(later, 24, 24, 24, 24), &sta) == 1 && input(claims(later, 24, 28, 24, 28), &sta) == 1,
+	      "options with nothing after them in the first buffer (lwIP reads an option's third byte there): dropped");
+	CHECK(input(claims(later, 24, 25, 25, 25), &sta) == 0 && input(claims(later, 60, 61, 61, 61), &sta) == 0,
+	      "options and a byte after them: on to lwIP");
+	CHECK(input(claims(later, 20, 20, 20, 20), &sta) == 0 && input(claims(later, 20, 20, 28, 28), &sta) == 0,
+	      "a whole 20-byte header, padded or not: on to lwIP");
+	CHECK(input(claims(pkt(17, 12, own), 24, 32, 32, 32), &sta) == 0,
+	      "to the station, options and its 8 bytes: on to lwIP");
 #if IP_NAPT
 	struct netif tun;
 	memset(&tun, 0, sizeof(tun));

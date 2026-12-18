@@ -348,7 +348,10 @@ Wi-Fi is gone.
    for any), and every whole packet or first fragment whatever its address,
    broadcast and multicast included (reassembly quotes a first fragment that
    times out, with no broadcast check); with the tunnel it also drops
-   anything addressed to its subnet. The SDK's lwIP is patched too
+   anything addressed to its subnet. The hook also drops, whatever its
+   address, a packet whose IPv4 header isn't whole in its first buffer or
+   claims a length the packet doesn't have: this lwIP walks a header's
+   options before it checks either. The SDK's lwIP is patched too
    (`tools/sdk_lwip_icmp_quote.patch`): its ICMP errors quote no more than the
    packet holds, so a short packet that got past the floor would have only its
    own bytes sent back. The tunnel is bound to the owner its
