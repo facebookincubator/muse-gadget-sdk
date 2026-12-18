@@ -62,6 +62,7 @@ FUNCTIONS = (
     "static bool setup_unpair_keeping_network(",
     "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
+    "static void setup_committed(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -73,6 +74,7 @@ FUNCTIONS = (
     "static bool setups_own_credentials(",
     "static void handle_device_token_revoked_unlocked(",
     "static void note_device_token_refused_unlocked(",
+    "static void note_device_token_refresh_unanswered_unlocked(",
     "static void defer_unpair_after_revocation(",
     "static bool mint_and_store_device_tokens_unlocked(",
     "static bool accept_pairing_credentials(",
@@ -93,6 +95,12 @@ FUNCTIONS = (
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
+    "static int vm_wake_refused_with_gate_held(",
+    "static unsigned vm_wake_hash(",
+    "static vm_wake_hold_t *vm_wake_hold(",
+    "static int64_t vm_wake_limited_wait_us(",
+    "static void vm_wake_task(",
+    "static void on_vm_unreachable(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static void queue_failed_reset(",
@@ -110,6 +118,7 @@ FUNCTIONS = (
     "static void on_unpair(",
     "static bool reset_setup_checked(",
     "static bool reset_setup_from_control(",
+    "static void note_reset_running(",
     "static void run_deferred_resets(",
     "static void on_button_long_press(",
     "static void reset_setup_task(",
@@ -137,8 +146,8 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|WIFI_CONNECT_TIMEOUT_MS|"
-            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|VM_WAKE_\w+|WIFI_CONNECT_TIMEOUT_MS|"
+            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|SETUP_STOPS_BLE|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} setup_reset_scope_t;$", app, re.MULTILINE

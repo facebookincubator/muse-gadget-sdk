@@ -290,6 +290,21 @@ static int value_step(const int *steps, int n, int cur, int direction)
     return steps[0];
 }
 
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* The next brightness step: the device's own floor is the lowest. */
+static int bright_step(int cur, int direction)
+{
+    int steps[COUNT(BRIGHT_STEPS) + 1], n = 0, lo = muse_settings_brightness_min();
+    steps[n++] = lo;
+    for (int i = 0; i < COUNT(BRIGHT_STEPS); i++) {
+        if (BRIGHT_STEPS[i] > lo) {
+            steps[n++] = BRIGHT_STEPS[i];
+        }
+    }
+    return value_step(steps, n, cur, direction);
+}
+#endif
+
 static const char *sleep_name(int secs)
 {
     for (int i = 0; i < COUNT(SLEEP_STEPS); i++) {
@@ -379,8 +394,8 @@ static void status_text(char *buf, size_t n)
 {
     muse_wifi_status_t w;
     muse_wifi_status(&w);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     muse_ble_status_t b;
     muse_ble_status(&b);
     muse_power_t p = muse_state_power();
@@ -394,7 +409,7 @@ static void status_text(char *buf, size_t n)
     snprintf(buf, n, muse_lang_menu("Wi-Fi %s\nIP    %s\nLink  %s\nMuse  %s\nPhone %s\nPower %s\nVer   %s"),
              w.state == MUSE_WIFI_CONNECTED ? w.ssid : muse_lang_menu(w.state == MUSE_WIFI_OFF ? "off" : "offline"),
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "-", muse_lang_menu(muse_link_state_name(muse_link_state())),
-             muse_lang_menu(muse_hatch_state_name(h.state)), phone, batt,
+             muse_lang_menu(muse_chat_state_name(h.state)), phone, batt,
              esp_app_get_description()->version);
     muse_text_to_label(buf, n);   /* network and phone names can have curly quotes */
 }
@@ -571,7 +586,11 @@ static void activate(int item, int direction)
         muse_settings_set_speaker_on(!muse_settings_speaker_on());
         break;
     case ITEM_BRIGHTNESS:
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+        muse_settings_set_brightness(bright_step(muse_settings_brightness(), direction));
+#else
         muse_settings_set_brightness(value_step(BRIGHT_STEPS, COUNT(BRIGHT_STEPS), muse_settings_brightness(), direction));
+#endif
         break;
     case ITEM_MIC:
         muse_settings_set_mic_gain(value_step(GAIN_STEPS, COUNT(GAIN_STEPS), muse_settings_mic_gain(), direction));

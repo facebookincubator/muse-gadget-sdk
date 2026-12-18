@@ -91,13 +91,13 @@ static void on_setting(muse_setting_t what)
     case MUSE_SETTING_BLE:
         muse_ble_apply();
         break;
-    case MUSE_SETTING_HATCH:
+    case MUSE_SETTING_SERVER:
 #if CONFIG_MUSE_AVATAR_SYNC
         muse_avatar_pairing_changed();
 #elif CONFIG_MUSE_PIXEL_AVATAR
         muse_pixel_avatar_invalidate();   /* the hand-set server, VM and token are part of the pack's owner */
 #endif
-        muse_hatch_config_changed();
+        muse_chat_config_changed();
         break;
     case MUSE_SETTING_ACCOUNT:
         muse_account_forget();
@@ -185,7 +185,7 @@ void muse_app_run(const muse_board_t *board)
     }
 
     muse_f2_boot();   /* the F2 flash check, when armed (muse_f2.h) */
-    muse_hatch_start();
+    muse_chat_start();
     /* Home Link owns the radios; these just hand it the saved settings. */
     muse_wifi_apply();
     muse_ble_apply();

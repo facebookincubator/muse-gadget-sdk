@@ -82,7 +82,7 @@ static int xQueueReceive(QueueHandle_t q, void *p, int wait)
 }
 static int64_t esp_timer_get_time(void) { return 10000000; }
 static uint32_t esp_random(void) { return 42; }
-static bool muse_link_hatch_linked(void) { return true; }
+static bool muse_link_vm_linked(void) { return true; }
 static bool muse_wifi_connected(void) { return true; }
 static bool muse_link_req_ready(void) { return true; }
 #define MUSE_LINK_REQ_TOO_LARGE (-2)   /* muse_link.h */
@@ -116,7 +116,7 @@ static bool muse_link_req_send(int64_t id, const void *data, size_t len, bool en
 }
 static void muse_link_req_cancel(int64_t id) { (void)id; }
 ''' + '{source}' + r'''
-/* argv: frames per muse_hatch_turn_audio call, cycled. stdin is the PCM. */
+/* argv: frames per muse_chat_turn_audio call, cycled. stdin is the PCM. */
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -126,20 +126,21 @@ int main(int argc, char **argv)
     }
     uint8_t *pcm = malloc(cap);
     for (size_t got; (got = fread(pcm + len, 1, cap - len, stdin)) > 0;) len += got;
-    muse_hatch_start();
-    muse_hatch_turn_begin();
+    muse_chat_keep_json_hooks();   /* a host that keeps its own cJSON hooks: either backend has the call */
+    muse_chat_start();
+    muse_chat_turn_begin();
     CHECK(s_turn.phase == T_TALKING);
     for (size_t at = 0, i = 0; at < len; i++) {
         size_t frames = sched[i % sched_n] < (len - at) / 2 ? sched[i % sched_n] : (len - at) / 2;
-        muse_hatch_turn_audio((const int16_t *)(pcm + at), frames);
+        muse_chat_turn_audio((const int16_t *)(pcm + at), frames);
         at += frames * 2;
     }
-    muse_hatch_turn_end();
+    muse_chat_turn_end();
     printf("ok=%d failed=%s pcm=%zu parts=", s_turn.phase == T_ACK, s_turn.error[0] ? "error" : "-", len);
     for (size_t i = 0; i < nparts; i++) printf("%s%zu:%d", i ? "," : "", part_len[i], part_end[i]);
     putchar('\n');
     fwrite(sent, 1, sent_len, stdout);
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
     free(pcm);
     return 0;
 }

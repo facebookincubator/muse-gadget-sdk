@@ -1020,6 +1020,48 @@ static size_t resync_barge(const mg_play_params_t *pp, const uint8_t *a, size_t 
     return o;
 }
 
+/* A Live call's open stream between replies: not audible once its last audio is MG_PLAY_AUDIBLE_TAIL_US past, even
+ * with less than one speaker chunk left in the playback task (it stays there until the next reply). */
+static void test_audible_between_replies(void)
+{
+    static mg_play_t p;
+    static uint8_t pcm[3200];   /* 100 ms */
+    uint8_t buf[MG_PLAY_MAX_POP];
+    mg_play_params_t pp = { .codec = mg_data_type_audio_pcm, .rate = 16000 };
+    mg_play_init(&p, 32768);
+    CHECK(mg_play_start(&p, &pp));
+    p.keep_open = true;
+    for (int reply = 0; reply < 2; reply++) {
+        resync_write(&p, pcm, sizeof(pcm), 320);
+        CHECK(mg_play_audible(&p));
+        while (p.len) {
+            if (mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US) <= 0) {
+                CHECK(!"the reply's audio pops");
+                break;
+            }
+            mg_play_set_pending(&p, 4000);   /* the trim left 4 ms: too short for a speaker chunk */
+            CHECK(mg_play_audible(&p));
+        }
+        uint32_t us = 0;
+        while (mg_play_audible(&p) && us < 5000000) {
+            mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US);
+            us += MG_PLAY_CHUNK_US;
+        }
+        CHECK(us >= MG_PLAY_AUDIBLE_TAIL_US && us <= MG_PLAY_AUDIBLE_TAIL_US + 2 * MG_PLAY_CHUNK_US);
+        /* Past MG_PLAY_IDLE_US the gap is between replies: it stays not audible until the next one. */
+        while (us < MG_PLAY_IDLE_US + 10 * MG_PLAY_CHUNK_US) {
+            mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US);
+            us += MG_PLAY_CHUNK_US;
+            CHECK(!mg_play_audible(&p));
+        }
+    }
+    resync_write(&p, pcm, sizeof(pcm), 320);
+    CHECK(mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US) > 0);
+    CHECK(p.st.idle_gaps == 2);   /* each gap was a reply boundary, not an underrun */
+    mg_play_stop(&p, false);
+    mg_play_release(&p);
+}
+
 static void test_flush_resync(void)
 {
     static uint8_t a[64 * 1024], b[64 * 1024];
@@ -1400,6 +1442,7 @@ int main(int argc, char **argv)
     test_live_feed();
     test_live_frames_past_the_credit();
     test_clock_follows_audio();
+    test_audible_between_replies();
 #if MG_WITH_LC3
     test_live_start_within_credit();
 #endif

@@ -56,7 +56,7 @@ curl -fsSL https://dev.meta.ai/install.sh | sh
 Then plug in your board, and start Muse Code from this directory:
 
 ```sh
-git clone https://github.com/facebookincubator/muse-gadget-sdk
+git clone https://github.com/meta/muse-gadget-sdk
 cd muse-gadget-sdk/esp32
 muse --disable-sandbox
 ```
@@ -114,24 +114,25 @@ in it, then its `install.sh` again. Delete each build directory's generated
 
 ### 2. Build
 
-From this directory, set your SDK token, then build:
+Put your SDK token in its own file outside the repository, readable only by
+you: `~/.config/muse-gadgets/sdkconfig.sdk_token` (directory 0700, file
+0600), holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`. Never put it in
+a build directory's `sdkconfig`, in `idf.py menuconfig` or in a file in the
+repository. Then, from this directory:
 
 ```sh
-idf.py menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-idf.py build
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board:
-
-1. Build it once with its command or setup page from [Boards](#boards).
-   `tools/board.sh` builds in `build-<board>/`, and
-   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
-   build, prints a UI board's directory.
-2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
-   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
-   master for ESP-Mosaico).
-3. Build it again the same way.
+`build/muse-gadget.bin`. For another board, use its command or setup page
+from [Boards](#boards): `tools/board.sh` and `tools/muse/board.sh` add the
+file to every build when it's there (`MUSE_SDK_TOKEN_FRAGMENT` names another
+file), mask the token in their output, and replace the token a build
+directory was configured with when the file's differs. A build by hand keeps
+the token its directory was configured with: after changing the file, delete
+the `CONFIG_GADGET_SDK_TOKEN` line from its `sdkconfig`. An image built with
+the token holds it: don't share the image or its build directory.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -319,12 +320,14 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-S3-ePaper-1.54G | Status on a 1.54" e-paper, four colours, push-to-talk | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | Status on a 7.5" e-paper, black and white images | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | Status on a 7.3" e-paper, six-colour images | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1002, daily wake | The same, on battery: deep sleep outside a morning window (`docs/power/reterminal-e1002-daily-wake.md`) | `tools/board.sh reterminal-e1002-daily build` |
 | Seeed reTerminal E1003 | Status on a 10.3" e-paper, black and white images | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | 3.97" portrait e-paper UI on FreeInk, touch, PDM voice notes, battery, SD and SHT40 | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
-| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk, opt-in "Hey Muse" wake word; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| FutureProofHomes Satellite1 (experimental) | 24-LED ring status, action push-to-talk, opt-in "Hey Muse" wake word; 48 kHz I2S | [Setup](devices/satellite1.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
@@ -346,12 +349,16 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-C6-Touch-AMOLED-1.8, BLE only | UI, push-to-talk to the Muse app over BLE, no Wi-Fi | `tools/muse/board.sh build c6ble` |
 | Seeed SenseCAP Watcher | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
 | [Seeed Wio Tracker L2 (IPS, experimental)](devices/seeed-wio-tracker-l2.md) | Touch UI, U/B push-to-talk, ES8311 speaker and ES7243E mic (hardware verification pending) | `tools/muse/board.sh build l2` |
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED Display, 2.05" module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED Display, 1.75" round module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED Display, 2.16" square module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Stack-Chan | UI, touch, PWR push-to-talk, settings, images, pan/tilt head and base LEDs | `tools/muse/board.sh build stackchan`, see [setup](devices/m5stack-stackchan.md) |
@@ -364,6 +371,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
 | LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | 4.3 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd43.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -500,7 +508,11 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
-The wake word (off by default; no board overlay enables it) runs its model
+On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
+and listening is turned on over USB: the web flasher's Device settings, or
+`wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
+
+The wake word (off by default; on the full UI no board overlay enables it) runs its model
 with the ExecuTorch runtime and ESP-NN delegate
 and TensorFlow Lite Micro's microfrontend, which come from the ESP
 Component Registry only into builds with `MUSE_WAKEWORD_ENABLE`;
@@ -514,7 +526,7 @@ answer as captions (Voice PE and reSpeaker Lite replies show up in the Muse app)
 A talk press counts once it has been held 250 ms (the hold contract), timed
 from the press itself, on a lit screen or a dark one.
 From the key- or touch-down the mic records into a 400 ms pre-roll (360 ms on
-the Cardputer ADV and the AI Passport) with the red mic ring on, so the first
+the Cardputers ADV and v1.1 and the AI Passport) with the red mic ring on, so the first
 words are kept, and boards with a vibration motor buzz once the press counts.
 A shorter press is a tap: nothing is sent, and the screen hints "Hold to talk"
 (a tap on the home screen's hold region plays the happy animation instead).
@@ -555,12 +567,16 @@ speaker don't have it, and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
+- When you hang up, the "Call ended" message clears ten seconds after it is
+  first on show (a screen that was covered, by Settings say, shows it whole on
+  return). A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the
   connection drops mid-call, the gadget ends that call on Muse when it
   reconnects (not after a power loss or restart: Muse ends it a minute or so
-  later).
+  later, unless the platform keeps it with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL`).
 - On the Voice PE, the mute switch hangs up, and nothing the mic picked up
   after it went on is sent.
 - Muse doesn't say hello unless you turn that on
@@ -690,15 +706,18 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
+  One table row is ours: [`components/minimp3/README.md`](components/minimp3/README.md) says which.
 - [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
   Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
-- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c),
-  LVGL 9.6.0's image-transform row walks, kept verbatim as the fixture for
-  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
-  retains LVGL's notice.
+- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c)
+  and [`image_area_9.6.0.c`](tests/vectors/lvgl/image_area_9.6.0.c), LVGL
+  9.6.0's image-transform row walks and `lv_image_buf_get_transformed_area`,
+  kept verbatim as the fixtures for
+  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), are MIT
+  and retain LVGL's notice.
 - [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
   [`snapshot_9.6.0.c`](tests/vectors/lvgl/snapshot_9.6.0.c) and
   [`display_9.6.0.c`](tests/vectors/lvgl/display_9.6.0.c), LVGL 9.6.0's
@@ -710,9 +729,12 @@ their upstream licenses:
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
 - [`main/epd_ssd1677.c`](main/epd_ssd1677.c), the reTerminal Sticky SSD1677
-  driver based on the Seeed-reTerminal-E10xx-Firmware refresh sequence (the
-  Sticky's Link status profile), is MIT and retains the source's copyright and
-  license notice.
+  and SSD2677 driver based on the Seeed-reTerminal-E10xx-Firmware refresh
+  sequences (the Sticky's Link status profile), is MIT and retains the source's
+  copyright and license notice.
+- [`components/muse/eink/freeink_idf_shim/SPI.h`](components/muse/eink/freeink_idf_shim/SPI.h),
+  FreeInk's ESP-IDF `SPI.h` with two accessors added, is MIT and retains
+  FreeInk's notice.
 - [`main/uc8179_gray4_lut.h`](main/uc8179_gray4_lut.h) adapts the Seeed_GFX2
   UC8179 four-gray waveforms and retains the MIT license and copyright notice.
 - [`main/epd_it8951.c`](main/epd_it8951.c), the reTerminal E1003 IT8951
@@ -768,11 +790,19 @@ their upstream licenses:
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
+- The ST7701 initialization table in
+  [`components/muse/boards/board_waveshare_p4_lcd43.c`](components/muse/boards/board_waveshare_p4_lcd43.c),
+  from Waveshare's BSP for the board (`waveshare/esp32_p4_wifi6_touch_lcd_4_3`
+  1.0.1), is Apache-2.0, as the comment above it says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
-  the font embedding exception), Noto Sans SC (SIL OFL 1.1) and Montserrat
-  Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat Medium
-  and SemiBold (SIL OFL 1.1); see its README.
+  the font embedding exception; see
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
+  Sans SC (SIL OFL 1.1; see
+  [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
+  Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
+  Medium and SemiBold (SIL OFL 1.1; see
+  [`LICENSE-montserrat.txt`](components/muse/fonts/LICENSE-montserrat.txt)); see its README.
 - [`components/muse/fonts/muse_font_emoji_16.c`](components/muse/fonts/muse_font_emoji_16.c),
   the captions' emoji (`CONFIG_MUSE_EMOJI`), are 190 Twemoji v16.0.1 graphics
   by Twitter, Inc, jdecked and other contributors, scaled to 16 px: CC-BY 4.0.
@@ -781,7 +811,8 @@ their upstream licenses:
 - [`main/fonts/epaper_154g_caption_font.h`](main/fonts/epaper_154g_caption_font.h),
   the Waveshare 1.54G's reply font, is a subset of GNU Unifont 16.0.04 (SIL OFL
   1.1, or GPL-2.0+ with the font embedding exception); see
-  [`main/fonts/README.md`](main/fonts/README.md).
+  [`main/fonts/README.md`](main/fonts/README.md) and
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt).
 - [`components/muse/eink/fonts/`](components/muse/eink/fonts/), the e-ink UI's
   fonts, are subsets of Montserrat (SIL OFL 1.1), unscii (public domain) and
   Font Awesome 5 Free (SIL OFL 1.1); see its README.

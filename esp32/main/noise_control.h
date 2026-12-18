@@ -52,6 +52,12 @@ static inline bool noise_ctrl_heartbeat_due(
 
 typedef void (*noise_ctrl_status_cb)(const char *status);
 
+// Called on the session task when the edge couldn't reach the VM the session
+// was connecting to (NOISE_UPGRADE_VM_UNREACHABLE; noise_ctrl_copy_vm_id()
+// names it). Don't block: the session backs off and reconnects either way.
+typedef void (*noise_ctrl_vm_unreachable_cb)(void);
+void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb);
+
 typedef cJSON *(*noise_ctrl_command_cb)(const char *command, cJSON *params,
                                        const char *request_id,
                                        noise_ctrl_session_generation_t session_generation);
@@ -95,6 +101,14 @@ bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
 
 void noise_ctrl_disconnect(void);
 
+// A setup that stops BLE starts its VM session once BLE is down (app.c, shutdown_ble_task): the BLE stack and the
+// session's TLS, WebSocket and Noise buffers don't fit in internal RAM together. After noise_ctrl_hold_start(),
+// noise_ctrl_connect() only records the session (no task, stack or TLS yet); noise_ctrl_release_start() starts it,
+// and a held start nobody lets go starts by itself NOISE_CTRL_START_HOLD_MAX_MS after its connect.
+#define NOISE_CTRL_START_HOLD_MAX_MS 3000
+void noise_ctrl_hold_start(void);
+void noise_ctrl_release_start(void);
+
 // noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
 // noise_ctrl_reconnect() then has nothing to start.
 void noise_ctrl_forget(void);
@@ -109,11 +123,9 @@ bool noise_ctrl_is_connected(void);
 // changes with every session (Wi-Fi or BLE); 0 when none is. A session closed and replaced between two calls reads
 // as another one.
 uint32_t noise_ctrl_session_live(void);
-#if CONFIG_MUSE_AVATAR_SYNC
 // Copy the VM bound to this session; never returns its token. May be unknown
 // before the first connection after boot.
 bool noise_ctrl_copy_vm_id(char *out, size_t capacity);
-#endif
 
 // From noise_ctrl_connect() until noise_ctrl_disconnect(), connected or not:
 // the session reconnects by itself meanwhile.
@@ -206,7 +218,7 @@ void noise_ctrl_user_action(void);
 // affects the control session. Up to 3 run at once; queued body bytes are
 // capped (4 KB without PSRAM, 16 KB with it), and one send of more than 8 KB
 // (4 KB on Muse boards without PSRAM and the CYD, 2 KB on the Cardputer ADV
-// and AI Passport) can't be framed and ends that request. Each response frame
+// and v1.1 and AI Passport) can't be framed and ends that request. Each response frame
 // has to fit the session's inbound buffer (12 KB, 17 KB on Muse boards without
 // PSRAM and the CYD): a larger one ends the whole session, which reconnects,
 // and the request with NOISE_CTRL_REQ_TOO_LARGE. Ask for responses that stay

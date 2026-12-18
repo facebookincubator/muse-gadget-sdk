@@ -26,11 +26,11 @@
 
 /* Connection state as last reported by the session task (muse_chat_session.cpp). */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static muse_hatch_state_t s_result = MUSE_HATCH_UNTESTED;
+static muse_chat_state_t s_result = MUSE_CHAT_UNTESTED;
 static char s_detail[48];
 static char s_vm_id[64];
 
-void muse_hatch_report(muse_hatch_state_t state, const char *detail)
+void muse_chat_report(muse_chat_state_t state, const char *detail)
 {
     portENTER_CRITICAL(&s_lock);
     s_result = state;
@@ -38,38 +38,38 @@ void muse_hatch_report(muse_hatch_state_t state, const char *detail)
     portEXIT_CRITICAL(&s_lock);
 }
 
-void muse_hatch_report_vm(const char *vm_id)
+void muse_chat_report_vm(const char *vm_id)
 {
     portENTER_CRITICAL(&s_lock);
     strlcpy(s_vm_id, vm_id, sizeof(s_vm_id));
     portEXIT_CRITICAL(&s_lock);
 }
 
-bool muse_hatch_configured(void)
+bool muse_chat_configured(void)
 {
-    return muse_settings_hatch_token_len() > 0 || muse_link_hatch_linked();
+    return muse_settings_device_token_len() > 0 || muse_link_vm_linked();
 }
 
-void muse_hatch_test(void)
+void muse_chat_test(void)
 {
-    if (!muse_hatch_configured() || !muse_wifi_connected()) {
+    if (!muse_chat_configured() || !muse_wifi_connected()) {
         return;
     }
-    muse_hatch_report(MUSE_HATCH_TESTING, "Connecting...");
-    muse_hatch_chat_connect();
+    muse_chat_report(MUSE_CHAT_TESTING, "Connecting...");
+    muse_chat_connect();
 }
 
-void muse_hatch_config_changed(void)
+void muse_chat_config_changed(void)
 {
-    muse_hatch_report(MUSE_HATCH_UNTESTED, "");
-    muse_hatch_report_vm("");
-    muse_hatch_chat_forget();
+    muse_chat_report(MUSE_CHAT_UNTESTED, "");
+    muse_chat_report_vm("");
+    muse_chat_forget();
 }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+void muse_chat_status(muse_chat_status_t *out)
 {
-    if (!muse_hatch_configured()) {
-        out->state = MUSE_HATCH_NOT_SET;
+    if (!muse_chat_configured()) {
+        out->state = MUSE_CHAT_NOT_SET;
         strlcpy(out->detail, "Pair in the Muse app", sizeof(out->detail));
         out->vm_id[0] = '\0';
         return;
@@ -79,23 +79,23 @@ void muse_hatch_status(muse_hatch_status_t *out)
     strlcpy(out->detail, s_detail, sizeof(out->detail));
     strlcpy(out->vm_id, s_vm_id, sizeof(out->vm_id));
     portEXIT_CRITICAL(&s_lock);
-    if (!muse_wifi_connected() && out->state != MUSE_HATCH_TESTING) {
-        out->state = MUSE_HATCH_OFFLINE;
+    if (!muse_wifi_connected() && out->state != MUSE_CHAT_TESTING) {
+        out->state = MUSE_CHAT_OFFLINE;
         strlcpy(out->detail, "Waiting for Wi-Fi", sizeof(out->detail));
-    } else if (out->state == MUSE_HATCH_UNTESTED && !out->detail[0]) {
+    } else if (out->state == MUSE_CHAT_UNTESTED && !out->detail[0]) {
         strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
     }
 }
 
-const char *muse_hatch_state_name(muse_hatch_state_t state)
+const char *muse_chat_state_name(muse_chat_state_t state)
 {
     switch (state) {
-    case MUSE_HATCH_NOT_SET: return "Not set up";
-    case MUSE_HATCH_OFFLINE: return "Offline";
-    case MUSE_HATCH_UNTESTED: return "Saved";
-    case MUSE_HATCH_TESTING: return "Connecting";
-    case MUSE_HATCH_REACHABLE: return "Connected";
-    case MUSE_HATCH_UNREACHABLE: return "Can't connect";
+    case MUSE_CHAT_NOT_SET: return "Not set up";
+    case MUSE_CHAT_OFFLINE: return "Offline";
+    case MUSE_CHAT_UNTESTED: return "Saved";
+    case MUSE_CHAT_TESTING: return "Connecting";
+    case MUSE_CHAT_REACHABLE: return "Connected";
+    case MUSE_CHAT_UNREACHABLE: return "Can't connect";
     }
     return "";
 }

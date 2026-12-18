@@ -37,8 +37,53 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
                      (CONFIG_MG_SDK_TOKEN_SLOT) and the slot's rules
   test_setup_board   ... and with the token from the board
                      (CONFIG_MG_SDK_TOKEN_BOARD), the board's setup-state hook
-  test_button        the button's events (src/mg_button.c): an edge before the
-                     core is up is dropped, then each reaches it in order
+  test_button        the button's events (src/mg_button.c) with the LED tick
+                     (src/mg_led.c): an edge before the core is up is
+                     dropped, then each reaches it in order; at a prompt a
+                     real press (and the update key's) counts only if its key
+                     was seen up while the LED showed the prompt's cue (the
+                     first press after it lit included), however late the
+                     input stream delivers it: the key's debounced state
+                     as the cue lit, a full input queue, another prompt put
+                     up, a buzz, a dark LED, a failed write, and another
+                     source's vendor event or ENTER; in the app's input
+                     mode (prj.conf)
+  test_button_threaded  ... in Zephyr's threaded input mode (for a board
+                     that picks it): with a full queue the cue's showing
+                     begins once its marker is in, and a release it drops
+                     costs one press
+  test_button_no_led  ... on a board without a status LED (no led0): no
+                     prompt shows and no press confirms one, and no capture
+                     starts (no light for the mic)
+  test_button_led0_off  ... and on one whose led0 is disabled: its pin is
+                     never configured or set
+  test_button_led0_pwm  test_button's rows on a board whose led0 is a PWM
+                     channel (a pwm-leds node, no gpio led0): it builds,
+                     lights the cue at full duty, and confirms as on a GPIO
+  test_button_board_cue  ... on a board with no led0 whose own cue output
+                     (mg_board_cue_set: an RGB LED, say) shows the cue: it
+                     arms, and one press confirms
+  test_button_no_keys  ... on a board whose sw0's gpio-keys parent is
+                     disabled: it links, and its own key (and any other
+                     device's ENTER) is the talk button, confirming no
+                     prompt (nothing reads its level, and its device may
+                     deliver its events late)
+  test_button_sw0_off  ... and on one whose sw0 itself is disabled (its
+                     gpio-keys parent enabled): the same
+  test_button_siblings  ... on a board whose sw0's gpio-keys node has a
+                     second key coded ENTER: each key is judged by its own
+                     pin, and one key's release is never evidence for the
+                     other's press
+  test_button_update_unnamed  ... on a board whose update key's hook names
+                     no pin: its debounced state alone is no up evidence,
+                     so a press begun before the cue confirms nothing
+  test_poweroff      System OFF (src/mg_poweroff.c) with the LED tick: the
+                     boot's power gate goes off only once the LED's dark frame
+                     went out, a failed dark write written again first
+  test_bench         the bench console (src/mg_bench.c) on a release build:
+                     its d and u reach the button in order, none lost with
+                     the app work queue busy, and a d at a waiting setup is
+                     refused
   test_gadget        the gadget basics: clock,
                      low battery, boot record, output hold
   test_smp_gate      CONFIG_MG_SMP_GATE_BOARD's gate (src/mg_smp_gate.c) on
@@ -65,6 +110,7 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -159,9 +205,20 @@ def main():
                             str(SRC / "mg_clock.c"), str(SRC / "mg_power.c"),
                             str(SRC / "mg_led_pattern.c"), str(SRC / "mg_boot.c"), "-lm"],
             # CONFIG_MG_SMP_GATE_BOARD's gate through its MCUmgr callback.
-            # The button's events from boot: none before the core is up.
+            # The button's events from boot (none before the core is up), and
+            # a press counting at a prompt only if its key was seen up while it
+            # showed, with the LED tick that lights the prompt's cue.
             "test_button": [str(HERE / "test_button.c"), str(HERE / "host_zephyr.c"),
-                            str(SRC / "mg_button.c")],
+                            str(SRC / "mg_button.c"), str(SRC / "mg_led.c"),
+                            str(SRC / "mg_led_pattern.c")],
+            # System OFF, the boot's power gate included, only once the LED's
+            # dark frame went out.
+            "test_poweroff": [str(HERE / "test_poweroff.c"), str(HERE / "host_zephyr.c"),
+                              str(SRC / "mg_poweroff.c"), str(SRC / "mg_led.c"),
+                              str(SRC / "mg_led_pattern.c"), str(SRC / "mg_power.c")],
+            # The bench console's d and u on a release build: in order, none lost.
+            "test_bench": [str(HERE / "test_bench.c"), str(HERE / "host_zephyr.c"),
+                           str(SRC / "mg_bench.c")],
             "test_smp_gate": [str(HERE / "test_smp_gate.c"), str(HERE / "host_zephyr.c"),
                               str(SRC / "mg_smp_gate.c")],
             # ... and that build's reassembly wraps, in smp_bt's order.
@@ -188,7 +245,51 @@ def main():
         tests["test_setup_board"] = tests["test_setup"]
         # Forget's clear only sealed (CONFIG_MG_SESSION_SEALED_CLEAR, off by default).
         tests["test_sealed_clear"] = tests["test_vm_session"]
-        extra = {"test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
+        # The button in the app's input mode (prj.conf), and in Zephyr's
+        # default threaded mode, the input thread and its queue.
+        tests["test_button_threaded"] = tests["test_button"]
+        # A board without a status LED (no led0).
+        tests["test_button_no_led"] = tests["test_button"]
+        # ... and one whose led0 is disabled.
+        tests["test_button_led0_off"] = tests["test_button"]
+        # ... and one whose led0 is a PWM channel.
+        tests["test_button_led0_pwm"] = tests["test_button"]
+        # ... and one whose cue is the board's own output (no led0).
+        tests["test_button_board_cue"] = tests["test_button"]
+        # ... and one whose sw0's gpio-keys parent is disabled.
+        tests["test_button_no_keys"] = tests["test_button"]
+        # ... and one whose sw0 itself is disabled.
+        tests["test_button_sw0_off"] = tests["test_button"]
+        # ... and one whose sw0's gpio-keys node has a second ENTER key.
+        tests["test_button_siblings"] = tests["test_button"]
+        # ... and one whose update key's hook names no pin.
+        tests["test_button_update_unnamed"] = tests["test_button"]
+        prj = (ZEPHYR / "prj.conf").read_text().splitlines()
+        input_mode = ["-DCONFIG_INPUT_MODE_SYNCHRONOUS=1"] if "CONFIG_INPUT_MODE_SYNCHRONOUS=y" in prj else []
+        extra = {"test_button": ["-DCONFIG_MG_UPDATE_KEY=1",  # the update key's path too
+                                 "-DCONFIG_INPUT_GPIO_KEYS=1"] + input_mode,  # sw0 a gpio-keys key
+                 "test_button_threaded": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                          "-DMG_TEST_INPUT_THREAD=1"],
+                 "test_button_no_led": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                        "-DHOST_NO_LED0=1", "-Wno-unused-function"] + input_mode,
+                 "test_button_led0_pwm": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                          "-DHOST_LED0_PWM=1"] + input_mode,
+                 "test_button_led0_off": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                          "-DHOST_LED0_DISABLED=1", "-Wno-unused-function"] + input_mode,
+                 "test_button_board_cue": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                           "-DHOST_NO_LED0=1", "-DHOST_BOARD_CUE=1",
+                                           "-Wno-unused-function"] + input_mode,
+                 "test_button_no_keys": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                         "-DHOST_SW0_PARENT_DISABLED=1", "-Wno-unused-function"] + input_mode,
+                 "test_button_sw0_off": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                         "-DHOST_SW0_DISABLED=1", "-Wno-unused-function"] + input_mode,
+                 "test_button_siblings": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                          "-DHOST_SW0_SIBLING=1", "-Wno-unused-function"] + input_mode,
+                 "test_button_update_unnamed": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
+                                                "-DHOST_UPDATE_UNNAMED=1",
+                                                "-Wno-unused-function"] + input_mode,
+                 "test_poweroff": ["-DCONFIG_HWINFO=1", "-DCONFIG_MG_BATTERY_RESUME_MV=3500"],
+                 "test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_USER_DATA_SIZE=24",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_MIN_USER_DATA_SIZE=8"],
                  "test_vm_session": ["-DCONFIG_MG_VM_SESSION=1",
@@ -236,6 +337,8 @@ def main():
         failed += image_id_check()
         failed += owner_keys_check()
         failed += owner_resume_check()
+        failed += owner_forget_check()
+        failed += crash_hold_check()
         sys.exit(1 if failed else 0)
 
 
@@ -413,7 +516,6 @@ def owner_keys_check():
     under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
     store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
     here, never left to a listing alone."""
-    import re
     setup = (SRC / "mg_setup.c").read_text()
     known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
     written = set()
@@ -431,12 +533,40 @@ def owner_resume_check():
     """main.c finishes a re-setup's owed erase of the last owner's settings right after the setup store's load, before
     anything else at boot reads or saves them (test_setup's boot() does the same)."""
     main_c = (SRC / "main.c").read_text()
-    load = main_c.find("(void)mg_setup_store_load();")
-    resume = main_c.find("mg_setup_owner_resume();", load)
-    between = main_c[load:resume] if load >= 0 and resume >= 0 else ""
-    ok = bool(between) and between.count(";") == 1
+    call = "(void)mg_setup_store_load();"
+    load = main_c.find(call)
+    resume = main_c.find("mg_setup_owner_resume()", load)
+    between = main_c[load + len(call):resume] if load >= 0 and resume >= 0 else None
+    # Only a comment, or the if that takes its result, between them.
+    ok = between is not None and re.sub(r"/\*.*?\*/", "", between, flags=re.S).strip() in ("", "if (")
     print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
           "mg_setup_store_load())")
+    return 0 if ok else 1
+
+
+def crash_hold_check():
+    """mg_health.c's boot save of a crash breadcrumb (mg/crash, which the owed erase takes) is held while a re-setup's
+    erase of the last owner's settings is owed, as settings and clock saves are; it runs before the store's load, so it
+    asks the record itself (test_setup checks mg_setup_store_owner_due_before_load())."""
+    health = (SRC / "mg_health.c").read_text()
+    start = health.find("void mg_health_persist(void)")
+    body = health[start:health.find("\n}\n", start)] if start >= 0 else ""
+    ask = body.find("mg_setup_store_owner_due_before_load()")
+    save = body.find("settings_save_one(CRASH_KEY")
+    ok = 0 <= ask < save and "have_new_crash && held" in body and "} else if (!held) {" in body
+    print("crash_hold: ok" if ok else "crash_hold: FAILED (mg_health_persist() must hold mg/crash while the owner "
+          "erase is owed)")
+    return 0 if ok else 1
+
+
+def owner_forget_check():
+    """main.c's owner forget drops the clock's offset and flags from RAM without reading back a stored copy whose erase
+    failed (test_gadget checks mg_clock_forget() itself)."""
+    main_c = (SRC / "main.c").read_text()
+    start = main_c.find("void mg_app_owner_forget(void)")
+    body = main_c[start:main_c.find("\n}\n", start)] if start >= 0 else ""
+    ok = "mg_clock_forget();" in body and "mg_clock_load();" not in body
+    print("owner_forget: ok" if ok else "owner_forget: FAILED (mg_app_owner_forget() must use mg_clock_forget())")
     return 0 if ok else 1
 
 

@@ -87,14 +87,14 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     return true;
 }
 
-void led_status_draw_done(void) { s_draw_done++; }
+bool led_status_draw_done(void) { s_draw_done++; return true; }
 
 void led_status_show_animation(void) {
     assert(s_claimed && !s_fetching);
     s_animation++;
 }
 
-bool muse_hatch_turn_caption(size_t played, char *out, size_t cap) {
+bool muse_chat_turn_caption(size_t played, char *out, size_t cap) {
     if (!s_reply) return false;
     bool more = s_reply_more && played >= VOICE_MIC_RATE / 10;
     snprintf(out, cap, "%s", more ? s_reply_more : s_reply);
@@ -188,6 +188,18 @@ int main(void) {
     image_drawn();
     speak_and_end();
     assert(s_page_bands == 0 && s_draw_done == 0);
+
+    // A reply taken back after its page went up: at the end its page goes
+    // again, empty, though it is still one page.
+    reset_counts();
+    turn_until_speaking("Draft answer");
+    page_follow_voice(LED_VOICE_SPEAKING);
+    (void)page_serve();
+    assert(s_draw_done == 1);
+    s_reply = "";
+    page_follow_voice(LED_VOICE_IDLE);
+    (void)page_serve();
+    assert(s_draw_done == 2);
 
     // Only until the next turn: that one goes back to the status screen,
     // and its reply's page goes up.

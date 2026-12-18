@@ -605,7 +605,7 @@ ZTEST(core, test_capture_sample_rate)
  * link drops: no "talk up" can follow it, so the next turn is whole. */
 ZTEST(core, test_injected_press_ends_with_link)
 {
-	mg_core_button_ev(true, k_uptime_get(), false, true); /* injected, no release follows */
+	mg_core_button_ev(true, k_uptime_get(), false, true, 0); /* injected, no release follows */
 	k_sleep(K_MSEC(CONFIG_MG_HOLD_MS + 50)); /* held: its button_down goes out */
 	zassert_equal(fake_nnotes, 1);
 	zassert_equal(fake_notes[0].data[1], mg_gesture_button_down);
@@ -627,13 +627,19 @@ ZTEST(core, test_update_press_then_talk)
 	fake_reset();
 	fake_board_prompt_presses = 1;
 	mg_led_set(MG_LED_UPDATE_PROMPT, true); /* the update cue shows */
-	mg_core_button_ev(true, k_uptime_get(), true, false); /* queued before the prompt */
+	mg_core_button_ev(true, k_uptime_get(), true, false, 0); /* queued before the prompt */
 	zassert_equal(fake_board_prompt_presses, 1, "an old press doesn't answer the prompt");
-	mg_core_button_ev(false, k_uptime_get(), true, false);
+	mg_core_button_ev(false, k_uptime_get(), true, false, 0);
 	fake_reset();
-	mg_core_button_ev(true, k_uptime_get(), true, true); /* the prompt's press */
+	/* A real press with no up evidence (mg_core_button(), scripted) never
+	 * answers it: it is a talk press. */
+	mg_core_button(true);
+	zassert_equal(fake_board_prompt_presses, 1, "a press with no up evidence answered it");
+	mg_core_button(false);
+	fake_reset();
+	mg_core_button_ev(true, k_uptime_get(), true, true, 1); /* the prompt's press */
 	zassert_equal(fake_board_prompt_presses, 0, "it answered the prompt");
-	mg_core_button_ev(false, k_uptime_get(), true, true); /* and its release */
+	mg_core_button_ev(false, k_uptime_get(), true, true, 1); /* and its release */
 	zassert_equal(fake_nnotes, 0, "no gesture, no turn");
 	talk();
 	zassert_equal(fake_nnotes, 2, "the next turn is whole");
@@ -644,9 +650,9 @@ ZTEST(core, test_update_press_then_talk)
 	fake_board_prompt_presses = 1;
 	mg_led_set(MG_LED_PAIR_PENDING, true);
 	fake_reset();
-	mg_core_button_ev(true, k_uptime_get(), true, true);
+	mg_core_button_ev(true, k_uptime_get(), true, true, 1);
 	zassert_equal(fake_board_prompt_presses, 1, "no update press under another cue");
-	mg_core_button_ev(false, k_uptime_get(), true, true);
+	mg_core_button_ev(false, k_uptime_get(), true, true, 1);
 	mg_led_set(MG_LED_PAIR_PENDING, false);
 	mg_led_set(MG_LED_UPDATE_PROMPT, false);
 	fake_board_prompt_presses = 0;
@@ -1036,6 +1042,26 @@ ZTEST(tap, test_tap_link_drop_resets)
 	k_sleep(K_MSEC(300));
 	tap_press();
 	zassert_equal(fake_audio_starts, 2, "a press after the link's loss starts a turn");
+}
+
+/* A tap's offline recording (a client connected that isn't ready, and no
+ * held live turn), latched on, when the link drops: it ends there with its
+ * clip kept, as its release would end it, never left recording with no
+ * longest turn to end it. */
+ZTEST(tap, test_tap_offline_recording_ends_with_the_link)
+{
+	RX(mg_command_set_settings, mg_setting_parameter_audio_queue_enabled, 1);
+	mg_core_set_ready(false);
+	fake_audio_start_fail = 1; /* no held live turn */
+	tap_press();
+	zassert_equal(fake_audio_recordings, 1, "an offline recording");
+	k_sleep(K_MSEC(CONFIG_MG_HOLD_MS + 50));
+	zassert_equal(mg_audio_activity(), MG_AUDIO_RECORDING, "on after the tap");
+	mg_session_disconnected();
+	zassert_equal(mg_audio_activity(), MG_AUDIO_IDLE, "ended with the link");
+	zassert_equal(fake_audio_stops, 1, "its clip kept");
+	zassert_equal(fake_audio_discards, 0);
+	fake_connect();
 }
 
 ZTEST_SUITE(tap, NULL, setup, tap_before, tap_after, NULL);

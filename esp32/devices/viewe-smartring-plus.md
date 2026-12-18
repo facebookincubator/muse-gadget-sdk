@@ -102,21 +102,20 @@ $ringArgs = @(
     '-B', 'build-muse-viewe-smartring-plus',
     '-DIDF_TARGET=esp32s3',
     '-DSDKCONFIG=build-muse-viewe-smartring-plus/sdkconfig',
-    '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus'
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token"
 )
 idf.py @ringArgs build
 ```
 
 ## SDK token
 
-A firmware that pairs needs an SDK token. It is not in git. Before flashing,
-run `idf.py @ringArgs menuconfig` (or the `tools/muse/board.sh` build, then
-menuconfig against `build-muse-viewe-smartring-plus/sdkconfig`) and set
-**ESP32 Device SDK > Muse Gadgets SDK token** (`CONFIG_GADGET_SDK_TOKEN`).
-The token stays in that sdkconfig and in the compiled binary. Do not copy it
-into `devices/sdkconfig.muse-viewe-smartring-plus`, and do not commit the
-build directory. A build without the token only checks that the port
-compiles.
+A firmware that pairs needs an SDK token, in its own file outside the
+repository (`../README.md`, Build): `tools/muse/board.sh` adds it, and
+`@ringArgs` takes it as the last defaults entry (leave that out for a build
+without one). Never put it in `menuconfig`, the build's `sdkconfig` or
+`devices/sdkconfig.muse-viewe-smartring-plus`. The compiled binary holds it:
+keep the image and its build directory to yourself. A build without the token
+only checks that the port compiles.
 
 ## Flash
 

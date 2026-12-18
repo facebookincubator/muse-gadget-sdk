@@ -53,6 +53,10 @@ RETAINED_SECTION = (
 
 
 class LinkErrorReportHarnessTest(unittest.TestCase):
+    # A product with its own crash-report component subclasses this test and
+    # names that component's source here.
+    IMPLEMENTATION = ROOT / "main" / "error_report.c"
+
     def test_crash_summary_across_boots(self) -> None:
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or shutil.which(cc[0]) is None:
@@ -68,7 +72,7 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
                     "-I", str(ROOT / "tests" / "link_fakes"),
                     "-I", str(ROOT / "main"),
                     str(ROOT / "tests" / "link_error_report_harness.c"),
-                    str(ROOT / "main" / "error_report.c"),
+                    str(self.IMPLEMENTATION),
                     str(ROOT / "tests" / "link_fakes" / "cJSON.c"),
                     "-o", str(binary),
                 ],
@@ -197,6 +201,7 @@ static bool clear_setup_credentials(setup_reset_scope_t s) { (void)s; return s_w
 static bool passcode_forget(const char *s) { (void)s; return true; }
 static bool forget_owner_live(bool keep_phone) { (void)keep_phone; return s_links_ok; }
 static void error_report_discard(void) { s_report = false; }
+static bool link_events_forget_owner(void) { return true; }   /* its own test: test_link_events.py */
 static void finish_setup_reset_with_gate_held(void) {}
 static bool operation_gate_take(int ms, const char *who) { (void)ms; (void)who; return true; }
 static void operation_gate_give(void) {}

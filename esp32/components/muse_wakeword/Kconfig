@@ -21,19 +21,27 @@ config MUSE_WAKEWORD_EXECUTORCH
     default "n"
 
 menu "Muse wake word"
-    depends on MUSE_ENABLED
+    depends on MUSE_ENABLED || HOMEHUB_VOICE
 
     config MUSE_WAKEWORD_ENABLE
         bool "Compile in hands-free wake word support"
         depends on SPIRAM && !MUSE_UI_FREEINK
+        depends on MUSE_ENABLED || !MUSE_GADGET_BLE_AUDIO
+        # Screenless Link voice boards: only those whose status light shows
+        # that it's listening (an LED ring or the reSpeaker Lite's LED).
+        depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1
         default n
         help
             Saying "Hey Muse" starts the same voice note as holding the
             talk button. This only compiles the feature in: listening also
             needs the opt-in on the device itself (Settings > Sound, the
-            quick menu, or "wake.on" over serial), so flashing this
-            firmware never starts listening on its own. No board overlay
-            enables it.
+            quick menu, or "wake.on" over serial, which the web flasher's
+            Device settings sends), so flashing this firmware never starts
+            listening on its own. On the full UI no board overlay enables
+            it; the screenless reSpeaker XVF3800 and Satellite1 profiles
+            compile it in, still off until that opt-in. On Link voice boards it isn't
+            offered with the musegadgets BLE audio server (hands-free turns
+            go to Muse over Wi-Fi), and only on boards with a status light.
 
             While listening is on, the microphone and codecs stay
             powered, so a battery board doesn't rest them when its

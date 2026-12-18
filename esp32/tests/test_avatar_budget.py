@@ -446,7 +446,7 @@ class AvatarBudget(unittest.TestCase):
         ops = re.search(r'^static const avatar_request_ops_t s_ops = \{.*?\};\n', source, re.S | re.M).group()
         image_type = re.findall(r'typedef struct \{ muse_avatar_image_t view;[^\n]+\} image_t;', source)[1]
         names = ('const muse_avatar_image_t *muse_avatar_acquire(', 'void muse_avatar_release(',
-                 'static void publish(', 'static image_t *new_image(', 'static bool busy(',
+                 'static void publish(', 'static image_t *new_image(', 'static bool busy_with_reserve(', 'static bool busy(',
                  'static bool cancelled(', 'static void *request_alloc(size_t n) {',
                  'static bool request_stop(', 'static void request_yield(void) {')
         functions = '\n'.join(function(source, name) for name in names)

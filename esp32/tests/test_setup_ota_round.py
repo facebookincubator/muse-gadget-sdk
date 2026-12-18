@@ -382,7 +382,12 @@ static bool connect_preferred_vm_with_gate_held(uint32_t g) {
 }
 /* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
 static bool owner_data_restart_owed(void) { return false; }
-static __attribute__((unused)) void owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); }
+static __attribute__((unused)) bool owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); return true; }
+/* app.c's sweep before a gadget's auth_ok and its failure path (test_link_gadget_setup.py runs it): no owner change. */
+static __attribute__((unused)) bool sweep_before_answer(uint32_t g) {
+    (void)g;
+    return !owner_data_restart_owed() || owner_data_sweep_before_answer();
+}
 static void vTaskDelay(TickType_t t) { (void)t; }
 static void restart_after_setup_reset(void) { ev("restart"); }
 #endif

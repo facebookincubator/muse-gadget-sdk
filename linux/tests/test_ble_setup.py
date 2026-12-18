@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import socket
+import sys
 import threading
 import time
 
@@ -79,6 +81,9 @@ class FakeNetwork:
         self.online = online
 
     def is_online(self) -> bool:
+        return self.online
+
+    def cached_online(self) -> bool:
         return self.online
 
     def current_connection_entry(self) -> dict:
@@ -162,6 +167,88 @@ def test_device_info_matches_the_pairing_transcript_fields():
     assert info["pairing_auth"] == "none"
     assert info["pairing_policy"] == "confirm_app"
     assert info["network_ready"] is True
+
+
+def test_device_info_never_waits_for_the_network_probe(monkeypatch):
+    # pair()'s network answers from its last probe: the app gives up on
+    # get_device_info after a few seconds (#371), and a probe can take longer
+    # than its timeout (DNS, one connect per address).
+    for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def slow_dns(*args, **kwargs):
+        time.sleep(2.0)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_dns)
+    monkeypatch.setattr(socket.socket, "connect", lambda self, address: None)
+    h = Harness()
+    h.controller._network = pair_module._SystemNetwork()
+    start = time.monotonic()
+    h.send({"action": "get_device_info"})
+    h.send({"action": "get_device_info"})  # the app asks again
+    assert time.monotonic() - start < 1.0
+    assert [m["type"] for m in h.transport.messages] == ["device_info", "device_info"]
+
+
+def test_setup_network_probes_before_setup_opens_then_in_the_background():
+    second = threading.Event()
+    answers = iter([False, True])
+
+    def probe():
+        answer = next(answers, True)
+        if answer:
+            second.wait(5)  # the second probe waits until the first answer is checked
+        return answer
+
+    net = pair_module._SystemNetwork(probe, refresh_s=0.01)
+    net.start(5)  # back with the first probe's answer
+    try:
+        assert net.cached_online() is False
+        second.set()
+        deadline = time.monotonic() + 2.0
+        while not net.cached_online():
+            assert time.monotonic() < deadline, "the background probe never updated it"
+            time.sleep(0.01)
+    finally:
+        net.stop()
+
+
+def test_setup_network_waits_at_most_its_bound_for_the_first_probe():
+    release = threading.Event()
+    net = pair_module._SystemNetwork(lambda: release.wait(5), refresh_s=60)
+    start = time.monotonic()
+    net.start(0.1)
+    try:
+        assert time.monotonic() - start < 1.0
+        assert net.cached_online() is False  # offline until the probe answers
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while not net.cached_online():
+            assert time.monotonic() < deadline, "the first probe's answer never arrived"
+            time.sleep(0.01)
+    finally:
+        net.stop()
+
+
+def test_setup_network_live_check_returns_its_own_answer():
+    # The link just came back while a background probe that saw it down is
+    # still storing its answer: the live check reports what it saw itself.
+    def probe():
+        return threading.current_thread().name != "network-probe"
+
+    net = pair_module._SystemNetwork(probe, refresh_s=0)  # the probe thread stores offline back to back
+    net.start(5)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            for _ in range(1000):
+                assert net.is_online() is True, "is_online() returned the probe thread's answer"
+    finally:
+        sys.setswitchinterval(interval)
+        net.stop()
 
 
 def test_hello_returns_pairing_ready_in_chunks_at_minimum_mtu():
@@ -320,6 +407,30 @@ def test_offline_device_reports_wifi_failure_and_can_retry():
     h.network.online = True
     h.send_encrypted(PROVISION)
     h.wait_for_status("auth_ok")
+
+
+def test_provisioning_checks_the_network_live():
+    # The last probe said online, then the link dropped: provision_v2 gets
+    # wifi_failed and the session stays open for a retry.
+    online = [True]
+    net = pair_module._SystemNetwork(lambda: online[0], refresh_s=60)
+    net.start(5)
+
+    def offline_token_check(credentials, commit):
+        raise ProvisionFailed("auth_failed")
+
+    try:
+        h = Harness(provision=offline_token_check)
+        h.controller._network = net
+        h.pair()
+        online[0] = False
+        h.send_encrypted(PROVISION)
+        h.wait_for_status("wifi_failed")
+        assert "wifi_connected" not in h.statuses()
+        assert not h.transport.disconnects
+        assert h.pairing.state is PairingState.PROVISIONING
+    finally:
+        net.stop()
 
 
 def test_rejected_token_reports_auth_failed_and_disconnects():

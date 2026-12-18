@@ -46,12 +46,18 @@ static volatile uint32_t s_happy_seq;
 static volatile int64_t s_flash_start_us;   /* 0 = no reply flash */
 #endif
 static volatile bool s_asleep;
+static uint32_t s_sleep_changes;   /* each s_asleep write (s_lock): publish_awake() checks it */
 static volatile bool s_own_turn;
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 MUSE_CAPTION_BSS static char s_caption[MUSE_CAPTION_MAX];
-static uint32_t s_caption_version;
-static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none pending */
+static uint32_t s_caption_version;   /* the UI's redraws: only a change of text */
+/* The owned caption's token (muse_state_set_caption_owned), until any other
+ * caption is set, the same text or a hint too; 0: none (s_lock). */
+static uint32_t s_caption_owner, s_caption_owners;
+static volatile uint32_t s_caption_writes; /* every caption write, the same text included */
+static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none running */
+static volatile int64_t s_hint_dur_us;     /* a hint not yet pulled by a display: its stay, once pulled */
 static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
 static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
 static uint32_t s_presence_version;
@@ -138,58 +144,153 @@ float muse_state_progress(void)
     return s_progress;
 }
 
-/* Sets the caption and its expiry (0: none) in one step, so a hint's timer
- * can never land on a caption set after it. */
-static void set_caption(int64_t until_us, const char *fmt, va_list ap)
-{
-    MUSE_CAPTION_BSS static char buf[sizeof(s_caption)];   /* too big for some callers' stacks */
-    xSemaphoreTake(s_format_lock, portMAX_DELAY);
-    /* A format the screen's language has ("LISTENING %.1fs"), then a caption
-     * passed whole as "%s" (a turn's failure). */
-    vsnprintf(buf, sizeof(buf), muse_lang_message(fmt), ap);
-    const char *shown = muse_lang_message(buf);
-    if (shown != buf) {
-        strlcpy(buf, shown, sizeof(buf));
-    }
-    muse_text_to_caption(buf, sizeof(buf));   /* replies have curly quotes and dashes */
+MUSE_CAPTION_BSS static char s_caption_buf[sizeof(s_caption)];   /* the caption being made (s_format_lock): too big
+                                                                   * for some callers' stacks */
 
+/* A format the screen's language has ("LISTENING %.1fs"), then a caption
+ * passed whole as "%s" (a turn's failure), into s_caption_buf. */
+static void format_caption(const char *fmt, va_list ap)
+{
+    vsnprintf(s_caption_buf, sizeof(s_caption_buf), muse_lang_message(fmt), ap);
+    const char *shown = muse_lang_message(s_caption_buf);
+    if (shown != s_caption_buf) {
+        strlcpy(s_caption_buf, shown, sizeof(s_caption_buf));
+    }
+    muse_text_to_caption(s_caption_buf, sizeof(s_caption_buf));   /* replies have curly quotes and dashes */
+}
+
+/* Sets the caption, and for a hint how long it shows (0: a plain caption), in
+ * one step, so a hint's timer can never land on a caption set after it. A
+ * hint's time starts when a display first pulls it (muse_state_caption), so
+ * one set while something covers the caption line still shows for its whole
+ * stay. owned: a new owner token, which names this write alone; any other
+ * write ends the last one's. */
+static uint32_t set_caption(int64_t dur_us, bool owned, const char *fmt, va_list ap)
+{
+    xSemaphoreTake(s_format_lock, portMAX_DELAY);
+    format_caption(fmt, ap);
     portENTER_CRITICAL(&s_lock);
-    if (strcmp(buf, s_caption) != 0) {
-        memcpy(s_caption, buf, sizeof(s_caption));
+    s_caption_writes++;
+    if (strcmp(s_caption_buf, s_caption) != 0) {
+        memcpy(s_caption, s_caption_buf, sizeof(s_caption));
         s_caption_version++;
     }
-    s_hint_until_us = until_us;
+    uint32_t token = 0;
+    if (owned) {
+        if (!++s_caption_owners) {
+            ++s_caption_owners;   /* 0 names no write */
+        }
+        token = s_caption_owners;
+    }
+    s_caption_owner = token;
+    s_hint_until_us = 0;
+    s_hint_dur_us = dur_us;
     portEXIT_CRITICAL(&s_lock);
     xSemaphoreGive(s_format_lock);
+    return token;
 }
 
 void muse_state_set_caption(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    set_caption(0, fmt, ap);
+    (void)set_caption(0, false, fmt, ap);
     va_end(ap);
 }
 
-static void set_hint(const char *fmt, ...)
+uint32_t muse_state_set_caption_owned(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    set_caption(esp_timer_get_time() + MUSE_HINT_MS * 1000LL, fmt, ap);
+    uint32_t token = set_caption(0, true, fmt, ap);
+    va_end(ap);
+    return token;
+}
+
+static bool replace_caption(uint32_t token, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    xSemaphoreTake(s_format_lock, portMAX_DELAY);
+    format_caption(fmt, ap);
+    va_end(ap);
+    portENTER_CRITICAL(&s_lock);
+    bool ours = token && s_caption_owner == token;   /* checked and replaced in one step */
+    if (ours) {
+        if (strcmp(s_caption_buf, s_caption) != 0) {
+            memcpy(s_caption, s_caption_buf, sizeof(s_caption));
+            s_caption_version++;
+        }
+        s_caption_owner = 0;   /* a plain caption now; its owner's write was the last, so no hint's expiry runs */
+    }
+    portEXIT_CRITICAL(&s_lock);
+    xSemaphoreGive(s_format_lock);
+    return ours;
+}
+
+bool muse_state_replace_caption(uint32_t token, const char *text)
+{
+    return replace_caption(token, "%s", text ? text : "");
+}
+
+static void set_hint(uint32_t duration_ms, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    (void)set_caption(duration_ms * 1000LL, false, fmt, ap);
     va_end(ap);
 }
 
 void muse_state_set_hint(const char *text)
 {
-    set_hint("%s", text);
+    muse_state_set_hint_for(text, MUSE_HINT_MS);
+}
+
+void muse_state_set_hint_for(const char *text, uint32_t duration_ms)
+{
+    set_hint(duration_ms, "%s", text);
 }
 
 bool muse_state_hint_pending(void)
 {
     portENTER_CRITICAL(&s_lock);
-    bool pending = s_hint_until_us && esp_timer_get_time() <= s_hint_until_us;
+    bool pending = s_hint_dur_us || (s_hint_until_us && esp_timer_get_time() <= s_hint_until_us);
     portEXIT_CRITICAL(&s_lock);
     return pending;
+}
+
+/* A display with the caption on show this frame says so, which starts a
+ * pending hint's stay: a hint set while something covered the line (the
+ * menu, reply review, an app) still shows whole once the cover lifts.
+ * Idempotent; any task. */
+void muse_state_caption_shown(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    if (s_hint_dur_us && s_caption[0]) {
+        s_hint_until_us = esp_timer_get_time() + s_hint_dur_us;
+    }
+    s_hint_dur_us = 0;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* How many times a caption has been written, the same text included: a
+ * repeated write is news (the user asked again) even when nothing redraws. */
+uint32_t muse_state_caption_writes(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t n = s_caption_writes;
+    portEXIT_CRITICAL(&s_lock);
+    return n;
+}
+
+/* Whether the line's caption is an owner's (muse_state_set_caption_owned):
+ * one that must stay on show, which research activity never covers. */
+bool muse_state_caption_is_owned(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool owned = s_caption_owner != 0 && s_caption[0];
+    portEXIT_CRITICAL(&s_lock);
+    return owned;
 }
 
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version)
@@ -340,6 +441,30 @@ bool muse_state_on_battery(void)
     return as_if || muse_power_real_battery(&p);
 }
 
+/* AWAKE_BIT after an s_asleep write, outside s_lock: as s_asleep is now, and
+ * again if another write landed meanwhile, so a sleep's clear can't outlast a
+ * wake that came after it (nor a wake's set a later sleep). */
+static void publish_awake(void)
+{
+    for (;;) {
+        portENTER_CRITICAL(&s_lock);
+        bool asleep = s_asleep;
+        uint32_t changes = s_sleep_changes;
+        portEXIT_CRITICAL(&s_lock);
+        if (asleep) {
+            xEventGroupClearBits(s_wake, AWAKE_BIT);
+        } else {
+            xEventGroupSetBits(s_wake, AWAKE_BIT);
+        }
+        portENTER_CRITICAL(&s_lock);
+        bool settled = changes == s_sleep_changes;
+        portEXIT_CRITICAL(&s_lock);
+        if (settled) {
+            return;
+        }
+    }
+}
+
 bool muse_state_on_battery_real(void)
 {
     muse_power_t p = muse_state_power();
@@ -388,12 +513,11 @@ void muse_state_set_asleep(bool asleep)
     if (!asleep) {
         muse_state_poke();
     }
+    portENTER_CRITICAL(&s_lock);
     s_asleep = asleep;
-    if (asleep) {
-        xEventGroupClearBits(s_wake, AWAKE_BIT);
-    } else {
-        xEventGroupSetBits(s_wake, AWAKE_BIT);
-    }
+    s_sleep_changes++;
+    portEXIT_CRITICAL(&s_lock);
+    publish_awake();
 }
 
 bool muse_state_asleep(void)
@@ -403,12 +527,18 @@ bool muse_state_asleep(void)
 
 void muse_state_wait_awake(uint32_t timeout_ms)
 {
-    xEventGroupWaitBits(s_wake, AWAKE_BIT | NUDGE_BIT, pdFALSE, pdFALSE,
+    uint32_t bits = (uint32_t)xEventGroupWaitBits(s_wake, AWAKE_BIT | NUDGE_BIT, pdFALSE, pdFALSE,
 #if CONFIG_MUSE_AVATAR_SYNC
-                       timeout_ms == UINT32_MAX ? portMAX_DELAY :
+                                                  timeout_ms == UINT32_MAX ? portMAX_DELAY :
 #endif
-                       pdMS_TO_TICKS(timeout_ms));
+                                                  pdMS_TO_TICKS(timeout_ms));
     xEventGroupClearBits(s_wake, NUDGE_BIT);
+    if ((bits & AWAKE_BIT) && muse_state_asleep()) {
+        /* A stale awake bit: a wake's publisher set it after a later sleep's clear and hasn't put it right yet,
+         * and a waiter of higher priority that kept waking on it would keep that publisher from running. The
+         * waiter puts it right itself (publish_awake), so its next wait blocks. */
+        publish_awake();
+    }
 }
 
 void muse_state_nudge(void)

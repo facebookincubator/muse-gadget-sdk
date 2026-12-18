@@ -87,6 +87,7 @@ static void muse_settings_set_wifi(const char *ssid, const char *pass) {
     saved_pass = pass;
 }
 #include "navigation_settings.inc"
+#include "../simulator/include/mbedtls/platform_util.h"   /* text_ready's wipe, as the simulator has it */
 #include "navigation_handlers.inc"
 #include "navigation_input.inc"
 static int ap_actions, key_actions;

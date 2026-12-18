@@ -78,6 +78,7 @@ typedef struct { int id; } muse_gpio_button_t;
 static muse_gpio_button_t s_talk = { 1 }, s_speaker = { 2 };
 static unsigned talk_ev, speaker_ev;
 static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) { return b->id == 1 ? talk_ev : speaker_ev; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 ''' + '\n'.join(function(cls.board, n) for n in ('poll_power_button', 'poll_buttons', 'power_off')) + r'''
 static unsigned sample(uint8_t value, int us) { key = value; now += us; return poll_power_button(); }
 static void arm(void) { assert(sample(0, 10000) == 0); assert(sample(0, 30000) == 0); assert(s_power_armed); }
@@ -205,6 +206,8 @@ static void lv_obj_set_flag(void *obj, int flag, bool value) { (void)flag; ((typ
 static bool muse_settings_speaker_on(void) { return speaker; }
 static bool muse_passcode_ui_locked_face(void) { return false; }   /* test_muse_passcode */
 static bool muse_passcode_ui_covering(void) { return false; }
+static bool covered[3];   /* under the reply's page showing (rim_under_reply) */
+static bool rim_under_reply(int i) { return covered[i]; }
 ''' + function(cls.ui, 'update_control_hints') + r'''
 int main(void) {
     for(int m = MUSE_MODE_BOOT; m <= MUSE_MODE_OFF; ++m) {
@@ -219,6 +222,9 @@ int main(void) {
     speaker = true; update_control_hints(MUSE_MODE_SPEAKING); assert(hints[1].glyph == MUSE_ICON_VOLUME_UP);
     settings = true; update_control_hints(MUSE_MODE_IDLE); assert(hints[0].hidden && hints[1].hidden && hints[2].hidden);
     settings = false; update_control_hints(MUSE_MODE_ERROR); assert(!hints[0].hidden);
+    covered[1] = true; update_control_hints(MUSE_MODE_SPEAKING);   /* the heard band over the speaker icon */
+    assert(!hints[0].hidden && hints[1].hidden && !hints[2].hidden);
+    covered[1] = false; update_control_hints(MUSE_MODE_IDLE); assert(!hints[1].hidden);
     s_ptt_hint = NULL; int before = lv_calls;
     update_control_hints(MUSE_MODE_IDLE); assert(lv_calls == before); /* legacy board unchanged */
     return 0;

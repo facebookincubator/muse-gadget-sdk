@@ -44,6 +44,8 @@ typedef struct {
     double state_version;
     muse_options_status_t status;
     bool saved;
+    bool question_emptied;   /* its message's text emptied on purpose: no question, and an earlier one from it goes */
+    bool question_from_message; /* the question is its message's text, not the widget's own title */
     char detail[96];
 } muse_options_t;
 
@@ -52,6 +54,12 @@ bool muse_options_snapshot(muse_options_t *out);
 void muse_options_clear(void);
 void muse_options_disconnected(void);
 bool muse_options_publish(const muse_options_t *question);
+/* The message's text was emptied on purpose: a question taken from it goes (a widget's own title stays). */
+void muse_options_message_emptied(const char *message_id);
+/* Whether two ids name the same message: an id and its canonical rows' "assistant-msg-<id>" do. */
+bool muse_options_same_message(const char *a, const char *b);
+/* Whether the picker shown is the message's (either form of its id). */
+bool muse_options_asks(const char *message_id);
 bool muse_options_request(uint32_t generation, int index);
 bool muse_options_pending(void);
 bool muse_options_waiting(void);

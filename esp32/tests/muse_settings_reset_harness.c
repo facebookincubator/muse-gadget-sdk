@@ -116,11 +116,11 @@ static unsigned server_notices, developer_notices, account_notices;
 static size_t token_len_at_account;
 static void changed(muse_setting_t what)
 {
-    server_notices += what == MUSE_SETTING_HATCH;
+    server_notices += what == MUSE_SETTING_SERVER;
     developer_notices += what == MUSE_SETTING_DEVELOPER;
     if (what == MUSE_SETTING_ACCOUNT) {
         account_notices++;
-        token_len_at_account = muse_settings_hatch_token_len();   /* what Muse could still read then */
+        token_len_at_account = muse_settings_device_token_len();   /* what Muse could still read then */
     }
 }
 
@@ -141,17 +141,17 @@ int main(void)
     assert(muse_settings_init() == ESP_OK);
     muse_settings_set_listener(changed);
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
-    assert(muse_settings_set_hatch_host("other.example.com"));   /* a build that allows custom hosts */
-    muse_settings_set_hatch_vm("vm-b");
-    assert(muse_settings_set_hatch_token("tok-5", false) == ESP_OK);
+    assert(muse_settings_set_server_host("other.example.com"));   /* a build that allows custom hosts */
+    muse_settings_set_vm_id("vm-b");
+    assert(muse_settings_set_device_token("tok-5", false) == ESP_OK);
     muse_settings_set_developer(true);
     /* The owner change: the live server, VM, token and Developer mode go at once, and the UI and chat follow (Muse's
      * session with the last owner's VM ends now, not at the restart). */
     unsigned servers = server_notices, developers = developer_notices;
     muse_settings_forget_owner();
-    muse_settings_hatch_host(host);
-    muse_settings_hatch_vm(vm);
-    assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_hatch_token_len() == 0);
+    muse_settings_server_host(host);
+    muse_settings_vm_id(vm);
+    assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_device_token_len() == 0);
     assert(!muse_settings_developer());
     assert(server_notices == servers + 1 && developer_notices == developers + 1);
     /* Every record goes but Wi-Fi's, then the restart (this file's RAM as a boot finds it): the defaults again. */
@@ -162,9 +162,9 @@ int main(void)
     }
     s = at_boot;
     assert(muse_settings_init() == ESP_OK);
-    muse_settings_hatch_host(host);
-    muse_settings_hatch_vm(vm);
-    assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_hatch_token_len() == 0);
+    muse_settings_server_host(host);
+    muse_settings_vm_id(vm);
+    assert(!strcmp(host, "hatch.metaaivm.com") && !vm[0] && muse_settings_device_token_len() == 0);
     assert(!muse_settings_developer());
 
     /* The opt-ins: on is a record, off is none, which takes no entry and is what an owner change leaves. */
@@ -177,54 +177,54 @@ int main(void)
     assert(!stored(MUSE_SETTINGS_KEY_WAKEWORD) && !stored(MUSE_SETTINGS_KEY_PHOTO_NOTES));
 
     /* A hand-set token that can't be read counts as there, though RAM holds none of a failed read's bytes. */
-    assert(muse_settings_set_hatch_token("tok-6", false) == ESP_OK && muse_settings_token_set_or_unreadable());
+    assert(muse_settings_set_device_token("tok-6", false) == ESP_OK && muse_settings_token_set_or_unreadable());
     token_err = ESP_FAIL;
-    assert(muse_settings_init() == ESP_OK && muse_settings_hatch_token_len() == 0);
+    assert(muse_settings_init() == ESP_OK && muse_settings_device_token_len() == 0);
     assert(muse_settings_token_set_or_unreadable());
     token_err = 0;
-    assert(muse_settings_set_hatch_token("", false) == ESP_OK && stored("token"));   /* stored empty: none */
+    assert(muse_settings_set_device_token("", false) == ESP_OK && stored("token"));   /* stored empty: none */
     assert(!muse_settings_token_set_or_unreadable());
 
     /* Another account (Settings, phone setup) or none: Muse hears of it before the new token can be read, so what
      * it holds of the last account (saved voice notes, the latest reply: muse_account_forget()) goes first. The same
      * token again is no change. */
-    assert(muse_settings_set_hatch_token("tok-a", false) == ESP_OK);
+    assert(muse_settings_set_device_token("tok-a", false) == ESP_OK);
     unsigned accounts = account_notices;
-    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK);
+    assert(muse_settings_set_device_token("tok-bbb", false) == ESP_OK);
     assert(account_notices == accounts + 1 && token_len_at_account == 5);   /* while "tok-a" was the token */
-    assert(muse_settings_set_hatch_token("tok-bbb", false) == ESP_OK && account_notices == accounts + 1);
-    assert(muse_settings_set_hatch_token("+more", true) == ESP_OK && account_notices == accounts + 2);
+    assert(muse_settings_set_device_token("tok-bbb", false) == ESP_OK && account_notices == accounts + 1);
+    assert(muse_settings_set_device_token("+more", true) == ESP_OK && account_notices == accounts + 2);
     static char huge[MUSE_TOKEN_MAX + 1];
     memset(huge, 'x', MUSE_TOKEN_MAX - 4);   /* with "tok-bbb+more", over the most it holds */
-    assert(muse_settings_set_hatch_token(huge, true) == ESP_ERR_INVALID_SIZE && account_notices == accounts + 2);
-    assert(muse_settings_set_hatch_token("", false) == ESP_OK && account_notices == accounts + 3);
+    assert(muse_settings_set_device_token(huge, true) == ESP_ERR_INVALID_SIZE && account_notices == accounts + 2);
+    assert(muse_settings_set_device_token("", false) == ESP_OK && account_notices == accounts + 3);
     assert(token_len_at_account == 12);   /* told while "tok-bbb+more" was the token */
     /* Another server or VM under the same token is another Muse to send to: told too, before it's in use. The same
      * one again is no change. */
     char at[MUSE_VM_MAX + 1];
     accounts = account_notices;
-    muse_settings_set_hatch_vm("vm-c");
-    muse_settings_hatch_vm(at);
+    muse_settings_set_vm_id("vm-c");
+    muse_settings_vm_id(at);
     assert(account_notices == accounts + 1 && !strcmp(at, "vm-c"));
-    muse_settings_set_hatch_vm("vm-c");
+    muse_settings_set_vm_id("vm-c");
     assert(account_notices == accounts + 1);
-    assert(muse_settings_set_hatch_host("third.example.com") && account_notices == accounts + 2);
-    assert(muse_settings_set_hatch_host("third.example.com") && account_notices == accounts + 2);
+    assert(muse_settings_set_server_host("third.example.com") && account_notices == accounts + 2);
+    assert(muse_settings_set_server_host("third.example.com") && account_notices == accounts + 2);
 
     /* A token the store doesn't take: an error, and RAM keeps the token it had. */
     refuse = "token";
-    assert(muse_settings_set_hatch_token("tok-10", false) != ESP_OK);
-    assert(muse_settings_hatch_token_len() == 0 && !muse_settings_token_set_or_unreadable());
+    assert(muse_settings_set_device_token("tok-10", false) != ESP_OK);
+    assert(muse_settings_device_token_len() == 0 && !muse_settings_token_set_or_unreadable());
     refuse = NULL;
-    assert(muse_settings_set_hatch_token("tok-11", false) == ESP_OK);
+    assert(muse_settings_set_device_token("tok-11", false) == ESP_OK);
     refuse = "token";
     unsigned before = server_notices;
-    assert(muse_settings_set_hatch_token("+part", true) != ESP_OK && server_notices == before);
-    assert(muse_settings_hatch_token_len() == 6 && !strcmp(stored("token"), "tok-11"));
+    assert(muse_settings_set_device_token("+part", true) != ESP_OK && server_notices == before);
+    assert(muse_settings_device_token_len() == 6 && !strcmp(stored("token"), "tok-11"));
     refuse = NULL;
     /* A write whose old record couldn't go still stored the new token. */
     remove_failed = 1;
-    assert(muse_settings_set_hatch_token("t-12", false) == ESP_OK && muse_settings_hatch_token_len() == 4);
+    assert(muse_settings_set_device_token("t-12", false) == ESP_OK && muse_settings_device_token_len() == 4);
     assert(!s.token[5]);   /* nothing of the longer old token stays past it */
     remove_failed = 0;
     assert(!strcmp(stored("token"), "t-12"));

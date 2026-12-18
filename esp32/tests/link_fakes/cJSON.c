@@ -413,6 +413,16 @@ void cJSON_DeleteItemFromArray(cJSON *array, int which) {
     cJSON_Delete(item);
 }
 
+void cJSON_DeleteItemFromObject(cJSON *object, const char *string) {
+    cJSON *item = cJSON_GetObjectItem(object, string);
+    if (!item) return;
+    if (item->prev) item->prev->next = item->next;
+    else object->child = item->next;
+    if (item->next) item->next->prev = item->prev;
+    item->next = item->prev = NULL;
+    cJSON_Delete(item);
+}
+
 cJSON *cJSON_AddItemToObject(cJSON *object, const char *name, cJSON *item) {
     if (!cJSON_IsObject(object) || !name || !item || item->string) return NULL;
     item->string = xstrdup(name);
@@ -506,6 +516,10 @@ int cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const i
     if (ok) memcpy(buffer, json, len + 1);
     free(json);
     return ok;
+}
+
+void *cJSON_malloc(size_t size) {
+    return malloc(size);
 }
 
 void cJSON_free(void *object) {

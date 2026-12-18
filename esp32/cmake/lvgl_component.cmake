@@ -27,7 +27,9 @@
 # target's to build). A prebuilt LVGL, or a source added through a generator
 # expression, isn't seen. components/muse checks before it uses LVGL, and the
 # check stays when either fix is dropped. The host test is
-# tests/test_lvgl_component.py.
+# tests/test_lvgl_component.py. One exception it can't see: muse_apps_tjpgd.c
+# #includes LVGL's TJpgDec under private names (components/muse_apps/AGENTS.md),
+# so a fix to that file must cover the copy too.
 
 # Stops the build unless its LVGL, if it has one, is lvgl__lvgl with LVGL's
 # sources at its top. ESP-IDF knows every component's directory before any is

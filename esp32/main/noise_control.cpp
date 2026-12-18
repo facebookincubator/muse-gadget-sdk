@@ -53,6 +53,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
+#include "reset_reason.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -61,6 +62,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "daily_wake.h"
 #include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
@@ -186,9 +188,10 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 
 // The smallest buffers: the boards that cannot allocate the session with the
 // larger inbound buffers and the usual outbound buffers together (the
-// Cardputer ADV, the ESP32-C3 AI Passport, the AtomS3).
+// Cardputer ADV and v1.1, the ESP32-C3 AI Passport, the AtomS3).
 // Keep this reduction local to the profiles that need it.
 #if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \
                               CONFIG_MUSE_BOARD_AI_PASSPORT || \
                               CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
 #define CARDPUTER_CONTROL_SESSION 1
@@ -230,7 +233,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
-// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// The Cardputers ADV and v1.1 decrypt each inbound frame in place in rx_buf rather than
 // into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
 // TLS and the display didn't fit ("session buffer alloc failed" after the
 // WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
@@ -238,7 +241,8 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // dispatched before the next read, and mbedtls's AES-GCM decrypts in place, as
 // it does TLS records. A frame that can't be decoded ends the session, so
 // nothing retries the payload it overwrote.
-#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
 #define INBOUND_IN_PLACE 1
 #else
 #define INBOUND_IN_PLACE 0
@@ -261,6 +265,7 @@ static char s_wifi_ssid[33];
 static noise_ctrl_status_cb s_status_cb = nullptr;
 static noise_ctrl_command_cb s_command_cb = nullptr;
 static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = nullptr;
 
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
@@ -324,7 +329,7 @@ static void release_stack(void) {}
 extern "C" {
 #include "config_store.h"
 }
-// On the Cardputer ADV the session's buffers are taken once, from
+// On the Cardputer ADV and v1.1 the session's buffers are taken once, from
 // noise_ctrl_init() on a set-up board's boot while internal RAM is still
 // whole, and kept for every session. Taken per session, they failed once the heap had fragmented: with
 // 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
@@ -1255,6 +1260,8 @@ static size_t body_chunk_max(const ClientSession &) {
 
 // Owned by the session task. Registration, results and heartbeats share one
 // slot, so another u32-LE message never interleaves with a paused message.
+// Its json is always from cJSON's allocator (printed text, or json_copy's), so
+// one free, cJSON_free, fits every message: cJSON's hooks may not be the heap's.
 struct pending_json_body {
     char *json = nullptr;
     size_t json_len = 0;
@@ -1267,7 +1274,7 @@ struct pending_json_body {
 };
 
 static void clear_pending_json_body(pending_json_body &body) {
-    free(body.json);
+    cJSON_free(body.json);
     body = {};
 }
 
@@ -2130,6 +2137,25 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
     cJSON_AddStringToObject(*metadata, key, value);
 }
 
+// params.boot: how this run started and how long it has been up, sent again
+// on every reconnect (protocols/ERROR_REPORT.md, How every run started).
+// Muse tells runs apart with it, so a reset that sends no error report (losing
+// power, a restart) still shows up. Only with CONFIG_HOMEHUB_ERROR_REPORT,
+// the switch for crash reporting as a whole.
+static void add_register_boot(cJSON *params) {
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    cJSON *boot = cJSON_CreateObject();
+    if (!boot) return;
+    if (!cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()))
+        || !cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000))
+        || !cJSON_AddItemToObject(params, "boot", boot)) {
+        cJSON_Delete(boot);
+    }
+#else
+    (void)params;
+#endif
+}
+
 static char *build_register_json(void) {
     // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
     // device, so none goes out (the caller logs it).
@@ -2567,12 +2593,28 @@ static char *build_register_json(void) {
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
     char *json = nullptr;
+    int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
-        json = (char *)malloc(size);
+        json = (char *)cJSON_malloc(size);   /* the slot frees it with cJSON_free */
         if (!json) break;
         if (!cJSON_PrintPreallocated(root, json, size, false)) {
-            free(json);
+            cJSON_free(json);
             json = nullptr;
+        } else {
+            json_size = size;
+        }
+    }
+    // boot goes only in the buffer the registration takes without it, so it
+    // never costs one more memory to build, hold or send than it would without
+    // boot: the registration goes without it otherwise.
+    if (json) {
+        add_register_boot(params);
+        if (cJSON_GetObjectItem(params, "boot") && !cJSON_PrintPreallocated(root, json, json_size, false)) {
+            cJSON_DeleteItemFromObject(params, "boot");
+            if (!cJSON_PrintPreallocated(root, json, json_size, false)) {   // it printed just now
+                cJSON_free(json);
+                json = nullptr;
+            }
         }
     }
     cJSON_Delete(root);
@@ -2741,7 +2783,7 @@ static void send_device_health(
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
     cJSON_AddStringToObject(result, "payload_json", payload);
-    free(payload);
+    cJSON_free(payload);
     queue_result(session_generation, request_id, result);
 }
 
@@ -2865,6 +2907,9 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_command();   // every command, built-in ones too (daily_wake.h)
+#endif
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {
@@ -3261,6 +3306,14 @@ static void process_inbound_body_chunk(
     }
 }
 
+// A fixed message for the slot, from cJSON's allocator as the printed ones are.
+static char *json_copy(const char *text) {
+    size_t n = strlen(text) + 1;
+    char *copy = static_cast<char *>(cJSON_malloc(n));
+    if (copy) memcpy(copy, text, n);
+    return copy;
+}
+
 // One turn of the control stream's sender, the same over either transport.
 // It keeps exactly one control message in flight across loop turns: a paused
 // slot prevents dequeue/serialization of the next result. A stale message is
@@ -3283,7 +3336,7 @@ static bool control_tx_step(esp_tls_t *tls, Session &session, pending_json_body 
     if (!control_tx.json &&
         noise_ctrl_heartbeat_due(s_heartbeat_registered, heartbeat_sent,
                                  esp_timer_get_time(), last_heartbeat_us)) {
-        char *json = strdup("{\"method\":\"link.heartbeat\"}");
+        char *json = json_copy("{\"method\":\"link.heartbeat\"}");
         if (json) {
             control_tx = {json, strlen(json), 0, false, session_generation};
             control_tx.is_heartbeat = true;
@@ -3427,9 +3480,11 @@ static bool dispatch_inbound_frame(const DecodedServiceFrame &frame, identity_fe
             copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
             ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
                      (int)frame.reset.code, reason);
+            // The reason is the server's text: shown in device.health,
+            // never saved to NVS with the connectivity history.
             char why[TUNNEL_FAILURE_MAX];
             snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
-                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                     (int)frame.reset.code, reason[0] ? LINK_EVENTS_RAM_ONLY ": " : "", reason);
             noise_tunnel_on_server_drop(why);
         } else {
             ESP_LOGW(TAG, "server reset stream %lld",
@@ -3636,6 +3691,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
                                 : "WebSocket upgrade failed");
+        // The edge has no route to the VM: suspended, most likely, and only
+        // a wake brings it back. The app sends one; this session backs off as
+        // for any failure.
+        noise_ctrl_vm_unreachable_cb on_unreachable = s_vm_unreachable_cb;
+        if (upgrade == NOISE_UPGRADE_VM_UNREACHABLE && on_unreachable) {
+            on_unreachable();
+        }
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -4722,7 +4784,7 @@ static bool ble_session_turn(ble_link &link, bool *did) {
     if (mg_ble_session_room() >= OUT_ENV_SCRATCH) {
         if (link.ping_pending && !link.control_tx.json) {
             link.ping_pending = false;
-            char *json = strdup(BLE_PING_JSON);
+            char *json = json_copy(BLE_PING_JSON);
             if (json) {
                 link.control_tx = {json, strlen(json), 0, false, link.session_generation};
                 link.ping_in_slot = true;
@@ -5359,6 +5421,10 @@ extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
     s_status_cb = on_status;
 }
 
+extern "C" void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb) {
+    s_vm_unreachable_cb = cb;
+}
+
 extern "C" void noise_ctrl_set_agent_name_cb(noise_ctrl_agent_name_cb cb) {
     s_agent_name_cb = cb;
 }
@@ -5403,6 +5469,77 @@ static void drop_auth_token(void) {
     s_auth_token = nullptr;
 }
 
+// A setup's hold on the next session's start (noise_ctrl_hold_start()). While it's on, noise_ctrl_connect() only
+// records the session, and noise_ctrl_release_start() starts its task; the deadline runs from that deferred connect.
+static std::atomic<bool> s_start_held{false};
+static std::atomic<uint32_t> s_hold_generation{0};        // one per hold: a stale deadline lets go of nothing newer
+static std::atomic<uint32_t> s_hold_timer_generation{0};  // the hold the armed deadline belongs to
+static std::atomic<bool> s_start_deferred{false};         // a connect waits for the release (set under s_connect_mutex)
+static int64_t s_start_deferred_at_us = 0;
+static esp_timer_handle_t s_hold_timer = nullptr;
+
+// Starts the session task for the recorded VM and token (s_connect_mutex held, s_running set).
+static bool start_session_task_locked(void) {
+    release_stack();
+    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
+                           tskNO_AFFINITY) != pdPASS) {
+        s_running = false;
+        s_task = nullptr;
+        reserve_stack();
+        ESP_LOGE(TAG, "failed to start noise control task");
+        return false;
+    }
+    return true;
+}
+
+extern "C" void noise_ctrl_release_start(void) {
+    s_start_held.store(false);
+    if (s_hold_timer) (void)esp_timer_stop(s_hold_timer);
+    if (!s_connect_mutex) return;
+    xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
+    if (s_start_deferred) {
+        s_start_deferred = false;
+        if (s_running && !s_task) {
+            ESP_LOGI(TAG, "session start held %lld ms for the setup's BLE to stop",
+                     (long long)(((int64_t)esp_timer_get_time() - s_start_deferred_at_us) / 1000));
+            (void)start_session_task_locked();
+        }
+    }
+    xSemaphoreGive(s_connect_mutex);
+}
+
+// A held start nobody let go (BLE never stopped): the session starts anyway, unless a newer hold has begun since.
+// Off the timer's task, which mustn't wait for s_connect_mutex.
+static void hold_expired_task(void *arg) {
+    uint32_t generation = (uint32_t)(uintptr_t)arg;
+    if (generation == s_hold_generation.load()) {
+        ESP_LOGW(TAG, "setup's hold on the session ran out; starting it");
+        noise_ctrl_release_start();
+    }
+    vTaskDelete(NULL);   // a plain task (xTaskCreate), not a task slot's
+}
+
+static void hold_expired(void *arg) {
+    (void)arg;
+    void *generation = (void *)(uintptr_t)s_hold_timer_generation.load();
+    if (xTaskCreate(hold_expired_task, "noise_hold", 3072, generation, 5, nullptr) != pdPASS && s_hold_timer) {
+        (void)esp_timer_start_once(s_hold_timer, 100 * 1000);   // no RAM for the task yet: soon again
+    }
+}
+
+extern "C" void noise_ctrl_hold_start(void) {
+    if (!s_hold_timer) {
+        const esp_timer_create_args_t args = {.callback = hold_expired, .arg = nullptr,
+                                              .dispatch_method = ESP_TIMER_TASK, .name = "noise_hold",
+                                              .skip_unhandled_events = true};
+        if (esp_timer_create(&args, &s_hold_timer) != ESP_OK) s_hold_timer = nullptr;
+    }
+    if (!s_hold_timer) return;   // no deadline, no hold: the session starts as before
+    (void)esp_timer_stop(s_hold_timer);
+    s_hold_generation.fetch_add(1);
+    s_start_held.store(true);
+}
+
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
                                    const char *network_ssid) {
     if (!vm_id || !*vm_id || !auth_token || !*auth_token || !s_connect_mutex) {
@@ -5429,22 +5566,27 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     s_auth_token = strdup(auth_token);
 
     s_running = true;
-    release_stack();
-    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
-                           tskNO_AFFINITY) != pdPASS) {
-        s_running = false;
-        s_task = nullptr;
-        reserve_stack();
-        ESP_LOGE(TAG, "failed to start noise control task");
-        xSemaphoreGive(s_connect_mutex);
-        return false;
+    if (s_start_held.load()) {
+        // A setup still has BLE up: the task (its 12 KB stack, then TLS, WebSocket and Noise) starts once BLE is
+        // down (noise_ctrl_release_start()). The deadline runs from here: what's left is the setup's commit, the
+        // phone leaving and BLE's teardown.
+        s_hold_timer_generation.store(s_hold_generation.load());
+        (void)esp_timer_stop(s_hold_timer);
+        if (esp_timer_start_once(s_hold_timer, (uint64_t)NOISE_CTRL_START_HOLD_MAX_MS * 1000) == ESP_OK) {
+            s_start_deferred = true;
+            s_start_deferred_at_us = esp_timer_get_time();
+            ESP_LOGI(TAG, "session starts once the setup's BLE has stopped");
+            xSemaphoreGive(s_connect_mutex);
+            return true;
+        }
+        s_start_held.store(false);   // no deadline, no hold
     }
-
+    s_start_deferred = false;
+    bool ok = start_session_task_locked();
     xSemaphoreGive(s_connect_mutex);
-    return true;
+    return ok;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5453,7 +5595,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;
@@ -5473,6 +5614,7 @@ static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
+    s_start_deferred = false;   // a start still held goes with it
     // Wait for the task to exit (bounded, see noise_ctrl_connect), then drain
     // any orphaned queue items so their request_id strings and cJSON trees
     // are freed.
@@ -5513,7 +5655,7 @@ extern "C" uint32_t noise_ctrl_session_live(void) {
 }
 
 extern "C" bool noise_ctrl_is_running(void) {
-    return s_task != nullptr;
+    return s_task != nullptr || s_start_deferred.load();   // a start held for a setup's BLE counts
 }
 
 extern "C" void noise_ctrl_send_command_result(

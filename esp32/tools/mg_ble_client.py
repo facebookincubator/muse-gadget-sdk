@@ -4029,7 +4029,8 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("reprovision", help="set a set-up gadget up again and check the old key is gone")
     rp.add_argument("--tokens", metavar="FILE", help=TOKENS_HELP)
     rp.add_argument("--confirm-serial", metavar="PORT",
-                    help="press the gadget's button over its serial console (>pair.confirm, bench builds)")
+                    help="press the gadget's button over its serial console (>pair.confirm: Muse bench builds, "
+                         "or test-rig builds with CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)")
     rp.add_argument("--verbose", action="store_true")
     pr = sub.add_parser("proof")
     pr.add_argument("--clear", action="store_true", help="after a match, have the gadget reset to setup")

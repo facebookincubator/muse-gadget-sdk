@@ -306,6 +306,45 @@ class VoiceCallCore(unittest.TestCase):
             'proactive_greeting_enabled': False, 'screen': False})
         self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
+    def test_admission_kind_and_zone(self):
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        base = {'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+                'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False}
+
+        def run(*sets):
+            *oks, record = self.run_mode('admkind', call_id, 'gadget-00a1b2', *sets).splitlines()
+            return [ok == '1' for ok in oks], json.loads(record)
+
+        # Set: the record names the kind and the zone, beside the device id.
+        oks, record = run('room-audio', 'America/Los_Angeles')
+        self.assertEqual((oks, record), ([True], {**base, 'device': 'room-audio', 'timezone': 'America/Los_Angeles'}))
+        self.assertEqual(run('room-audio', '-')[1], {**base, 'device': 'room-audio'})
+        self.assertEqual(run('-', 'Etc/GMT+8')[1], {**base, 'timezone': 'Etc/GMT+8'})
+        # Unset again ("" or NULL): the record is the default one, no kind and no zone.
+        self.assertEqual(run('room-audio', 'UTC', '', '')[1], base)
+        self.assertEqual(run('room-audio', 'UTC', '-', '-')[1], base)
+        # Refused values change nothing: the earlier setting stays.
+        for kind, zone in (('Room-Audio', 'UTC'), ('room audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
+                           ('room-audio', 'Europe/Lon"don'), ('room-audio', 'z' * 64), ('room-audio', 'A\\b')):
+            oks, record = run('room-audio', 'UTC', kind, zone)
+            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'room-audio', 'timezone': 'UTC'}),
+                             (kind, zone))
+        # The longest of each still fits the record.
+        oks, record = run('k' * 31, 'Z' * 63)
+        self.assertEqual((oks, record['device'], record['timezone']), ([True], 'k' * 31, 'Z' * 63))
+
+    def test_every_admission_field_is_in_the_protocol_doc(self):
+        # protocols/DEVICE.md, "A voice call's admission", names every field a record can carry.
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        *_, full = self.run_mode('admkind', call_id, 'gadget-00a1b2', 'room-audio', 'UTC').splitlines()
+        fields = (set(json.loads(full)) | set(json.loads(self.run_mode('admission', call_id, '', 0, 0)))) - {'type'}
+        doc = (ROOT.parent / 'protocols/DEVICE.md').read_text()
+        self.assertTrue("## A voice call's admission" in doc, 'protocols/DEVICE.md has no admission section')
+        section = doc.split("## A voice call's admission", 1)[1].split('\n## ', 1)[0]
+        self.assertIn('hatch.voice.call.start', section)
+        for field in sorted(fields):
+            self.assertIn('`%s`' % field, section, field)
+
     def test_end_call_body(self):
         wall = 1791527758123
         body = json.loads(self.run_mode('endcall', 'call-1', 'thread-1', wall, 61500))
@@ -319,6 +358,32 @@ class VoiceCallCore(unittest.TestCase):
         self.assertNotIn('thread_id', body)
         self.assertEqual(rfc3339(body['call_ended_at']) - rfc3339(body['call_started_at']),
                          datetime.timedelta(milliseconds=1))
+
+    def test_saved_call_record(self):
+        call_id, thread = '0f0e0d0c-0b0a-4908-8706-050403020100', '00000000-0000-4000-8000-000000000002'
+        rec = self.run_mode('saved', call_id, 1791527700000, thread)
+        self.assertEqual(json.loads(rec), {'call_id': call_id, 'started_ms': 1791527700000, 'thread_id': thread})
+        self.assertEqual(self.run_mode('saved', '', 1, ''), '!toolong\n')
+        got_id, body = self.run_mode('savedend', 1791527761500, data=rec.encode()).splitlines()
+        body = json.loads(body)
+        self.assertEqual((got_id, body['call_id'], body['thread_id']), (call_id, call_id, thread))
+        self.assertEqual(rfc3339(body['call_ended_at']) - rfc3339(body['call_started_at']),
+                         datetime.timedelta(milliseconds=61500))
+        # No thread yet: no field. A clock behind the start still ends after it.
+        _, body = self.run_mode('savedend', 5, data=self.run_mode('saved', 'c"1', 1791527700000, '').encode()).splitlines()
+        body = json.loads(body)
+        self.assertEqual(body['call_id'], 'c"1')
+        self.assertNotIn('thread_id', body)
+        self.assertGreater(rfc3339(body['call_ended_at']), rfc3339(body['call_started_at']))
+        for bad in [b'', b'{}', b'not json', b'{"call_id":"x"}', b'{"call_id":"x","started_ms":-1}',
+                    b'{"call_id":"x","started_ms":1.5}', b'{"call_id":"","started_ms":1}',
+                    b'{"call_id":"x\\u0001","started_ms":1}', b'{"call_id":7,"started_ms":1}',
+                    b'{"call_id":"x","started_ms":1,"thread_id":3}', b'{"call_id":"x","started_ms":1}{',
+                    b'{"call_id":"x","started_ms":9999999999999999999}',
+                    b'{"call_id":"x","started_ms":1000000000000000}']:
+            self.assertEqual(self.run_mode('savedend', 1, data=bad), '!bad \n', bad)
+        got_id, _ = self.run_mode('savedend', 1, data=b'{"call_id":"x","started_ms":999999999999999}').splitlines()
+        self.assertEqual(got_id, 'x')
 
     def test_time_helpers(self):
         rng = random.Random(9)
@@ -353,7 +418,20 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
-             'caption_not_utf8', 'hang_up_while_connecting']
+             'caption_not_utf8', 'hang_up_while_connecting', 'saved_lifecycle', 'quit_open_call', 'quit_unanswered',
+             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
+             'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
+             'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore', 'hang_up_while_saving',
+             'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
+             'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
+             'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
+             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
+             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle', 'register_off',
+             'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
+             'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
+             'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
+             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -372,21 +450,24 @@ class VoiceCallSession(unittest.TestCase):
         cls.binary = cls.build_call('call', '-DCONFIG_MUSE_ENABLED=1')
 
     @classmethod
+    def compile_call(cls, name, *config):
+        """muse_voice_call.cpp as one build configures it: its object."""
+        build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
+                '-include', str(FAKES / 'wall_clock.h'), '-c', str(MUSE / 'muse_voice_call.cpp'), '-o',
+                str(cls.out / (name + '.o'))]])
+        return cls.out / (name + '.o')
+
+    @classmethod
     def build_call(cls, name, *config):
         """muse_voice_call.cpp as one build configures it, between the fakes."""
         out = cls.out
-        build([
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
-             '-include', str(FAKES / 'wall_clock.h'), '-c',
-             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))],
-            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')), str(out / 'harness.o'), '-lm', '-o',
-             str(out / name)],
-        ])
+        build([[*CXX, *SANITIZE, str(out / 'core.o'), str(cls.compile_call(name, *config)), str(out / 'harness.o'),
+                '-lm', '-o', str(out / name)]])
         return out / name
 
-    def run_case(self, name, binary=None):
+    def run_case(self, name, binary=None, env=None):
         result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True,
-                                text=True, env=ENV)
+                                text=True, env={**ENV, **(env or {})})
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -432,6 +513,30 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_reply_waiting_for_its_turn(self):
         self.run_case('ptt_waiting')
+
+    def test_ptt_dropped_input_asks_once_and_the_call_goes_on(self):
+        self.run_case('ptt_input_suppressed')
+
+    def test_suppression_before_its_turn_never_shows_working(self):
+        self.run_case('suppressed_before_turn')
+
+    def test_ptt_new_press_outruns_a_queued_say_again_cue(self):
+        self.run_case('ptt_stale_say_again')
+
+    def test_unrelated_drops_never_cost_alias_protection(self):
+        self.run_case('suppressed_flood_keeps_alias')
+
+    def test_ptt_only_the_latest_holds_item_asks_again(self):
+        self.run_case('ptt_input_suppressed_other')
+
+    def test_hands_free_side_speech_suppression_is_silent(self):
+        self.run_case('hands_free_input_suppressed')
+
+    def test_ptt_gate_reports_a_dropped_hold_once(self):
+        self.run_case('ptt_gate_dropped')
+
+    def test_suppression_retires_only_that_items_caller_turn(self):
+        self.run_case('suppressed_turns')
 
     def test_ptt_server_hold_and_hands_free_status(self):
         self.run_case('ptt_server_hold')
@@ -490,6 +595,105 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_newest_reply_takes_over_and_press_cancels(self):
         self.run_case('ptt_playing_while_waiting')
 
+    def test_hands_free_device_barge_in_cancels_and_drops_the_reply(self):
+        self.run_case('device_barge_in')
+
+    def test_device_barge_in_flushes_even_if_the_cancel_cannot_be_sent(self):
+        self.run_case('device_barge_in_send_fails')
+
+    def test_hang_up_while_the_record_is_saved_places_no_call(self):
+        self.run_case('hang_up_while_saving')
+
+    def test_device_barge_in_before_the_reply_speaks_keeps_all_of_it_quiet(self):
+        self.run_case('device_barge_in_before_audio')
+
+    def test_device_barge_in_fence_lifts_only_on_the_callers_own_stop(self):
+        self.run_case('device_barge_in_stale_stop')
+
+    def test_an_earlier_call_keeps_the_record_when_a_later_one_drops_before_it_is_up(self):
+        self.run_case('saved_earlier_kept_when_later_drops')
+
+    def test_quit_is_false_once_an_unconfirmed_end_call_is_given_up(self):
+        self.run_case('quit_after_cleanup_gives_up')
+
+    def test_quit_while_a_start_waits_tells_only_that_starts_end(self):
+        self.run_case('quit_while_a_start_waits')
+
+    def test_device_barge_in_fence_lifts_at_the_callers_turn(self):
+        self.run_case('device_barge_in_turn_then_stop')
+
+    def test_a_server_hold_after_a_device_barge_in_lets_no_reply_audio_through(self):
+        self.run_case('device_barge_in_hold')
+
+    def test_quit_mid_pump_stops_the_mic_at_once(self):
+        self.run_case('quit_mid_pump')
+
+    def test_quit_while_an_append_is_assembled_sends_none_of_it(self):
+        self.run_case('quit_mid_append')
+
+    def test_the_speechs_own_stop_after_a_server_hold_lifts_the_barge_in_fence(self):
+        self.run_case('device_barge_in_hold_then_stop')
+
+    def test_an_older_items_late_stop_after_a_server_hold_lifts_no_fence(self):
+        self.run_case('device_barge_in_hold_stale_stop')
+
+    def test_unnamed_speechs_stop_after_a_server_hold_lifts_the_barge_in_fence(self):
+        self.run_case('device_barge_in_hold_unnamed')
+
+    def test_a_later_call_replaces_the_earlier_calls_record_in_one_write(self):
+        self.run_case('saved_replaced_in_one_write')
+
+    def test_the_platforms_call_record_hooks_link_from_any_of_its_files(self):
+        # The call object as the image links it: then the platform's library. With
+        # CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL there are no defaults: the platform's save and load, alone in an
+        # archive member nothing else needs, are the ones the call uses, and without them the link fails. Off, the
+        # weak defaults satisfy the link and the platform's are left out (RAM only, as on every board here).
+        out = self.out
+        hooks = out / 'platform_hooks.c'
+        hooks.write_text('#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n'
+                         'bool muse_voice_call_save(const char *rec)\n'
+                         '{ fprintf(stderr, "platform save%s\\n", rec ? "" : " (forget)"); return true; }\n'
+                         'size_t muse_voice_call_load(char *out, size_t cap)\n'
+                         '{ (void)out; (void)cap; fputs("platform load\\n", stderr); return 0; }\n')
+        build([
+            [*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(hooks), '-o', str(out / 'platform_hooks.o')],
+            ['ar', 'rcs', str(out / 'libplatform.a'), str(out / 'platform_hooks.o')],
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_HOOKS_ELSEWHERE', *self.INC, '-c',
+             str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_elsewhere.o')],
+        ])
+        # (the option, the platform's library linked, links, the platform's hooks ran)
+        for saved, platform, links, ran in ((True, True, True, True), (True, False, False, None),
+                                            (False, True, True, False), (False, False, True, False)):
+            with self.subTest(saved=saved, platform=platform):
+                name = 'linkage_%d%d' % (saved, platform)
+                obj = self.compile_call(name, '-DCONFIG_MUSE_ENABLED=1',
+                                        f'-DCONFIG_MUSE_REALTIME_VOICE_SAVED_CALL={int(saved)}')
+                linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(obj),
+                                         str(out / 'harness_elsewhere.o'),
+                                         *([str(out / 'libplatform.a')] if platform else []), '-lm', '-o',
+                                         str(out / name)], capture_output=True, text=True)
+                self.assertEqual(linked.returncode == 0, links, linked.stdout + linked.stderr)
+                if not links:   # for the missing hooks, not some other link error
+                    self.assertIn('muse_voice_call_save', linked.stdout + linked.stderr)
+                    continue
+                result = subprocess.run([str(out / name), str(self.CASES.index('saved_hooks_link'))],
+                                        capture_output=True, text=True, env=ENV)
+                self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+                self.assertEqual('platform load' in result.stderr, ran, result.stderr[-2000:])
+                self.assertEqual('platform save\n' in result.stderr, ran, result.stderr[-2000:])
+
+    def test_quit_never_waits_past_its_budget(self):
+        self.run_case('quit_budget')
+
+    def test_quit_is_false_when_muse_refuses_the_end_call(self):
+        self.run_case('quit_refused')
+
+    def test_device_barge_in_resyncs_the_downlink(self):
+        self.run_case('device_barge_in_resync')
+
+    def test_device_barge_in_cancels_the_open_response_after_a_late_done(self):
+        self.run_case('device_barge_in_late_done')
+
     def test_ptt_reply_captions_follow_the_gate(self):
         self.run_case('ptt_captions')
 
@@ -522,6 +726,57 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
+
+    def test_greeting_hook(self):
+        # A firmware's muse_voice_call_greeting() decides each call's greeting at its admission.
+        for env, want in (({}, False), ({'HARNESS_GREETING': '1'}, True)):
+            media = self.run_case('happy', env=env)[0]
+            record = json.loads(media['body'].splitlines()[0])
+            self.assertEqual(record['proactive_greeting_enabled'], want)
+
+    def test_the_firmwares_call_hooks_link_from_any_of_its_files(self):
+        # With MUSE_REALTIME_VOICE_CALL_HOOKS there are no defaults: the firmware's hooks, alone in an archive member
+        # nothing else needs, are linked and asked at the call's admission; without them the image doesn't link.
+        # Off, nothing asks for them.
+        out = self.out
+        hooks = {'greeting': 'bool muse_voice_call_greeting(void) { fputs("firmware greeting\\n", stderr); '
+                             'return false; }\n',
+                 'idle': 'int muse_voice_call_idle_s(void) { fputs("firmware idle\\n", stderr); return 0; }\n',
+                 'max': 'int muse_voice_call_max_s(void) { fputs("firmware max\\n", stderr); return 0; }\n'}
+        steps = []
+        for hook, body in hooks.items():   # one archive member each: none is pulled in by another
+            (out / f'firmware_{hook}.c').write_text('#include <stdbool.h>\n#include <stdio.h>\n' + body)
+            steps.append([*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(out / f'firmware_{hook}.c'), '-o',
+                          str(out / f'firmware_{hook}.o')])
+        build([*steps,
+               ['ar', 'rcs', str(out / 'libfirmware.a'), *(str(out / f'firmware_{hook}.o') for hook in hooks)],
+               [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_CALL_HOOKS_ELSEWHERE', *self.INC, '-c',
+                str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_hooks_elsewhere.o')]])
+        for hooks in (True, False):
+            name = 'hooks_link_%d' % hooks
+            build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DCONFIG_MUSE_ENABLED=1',
+                    f'-DCONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS={int(hooks)}', *self.INC, '-include',
+                    str(TESTS / 'host_compat.h'), '-include', str(FAKES / 'wall_clock.h'), '-c',
+                    str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))]])
+            for firmware in (True, False):
+                with self.subTest(hooks=hooks, firmware=firmware):
+                    binary = out / ('%s_%d' % (name, firmware))
+                    linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')),
+                                             str(out / 'harness_hooks_elsewhere.o'),
+                                             *([str(out / 'libfirmware.a')] if firmware else []), '-lm', '-o',
+                                             str(binary)], capture_output=True, text=True)
+                    if hooks and not firmware:
+                        self.assertNotEqual(linked.returncode, 0, 'linked without the firmware\'s hooks')
+                        for symbol in ('muse_voice_call_greeting', 'muse_voice_call_idle_s', 'muse_voice_call_max_s'):
+                            self.assertIn(symbol, linked.stderr)
+                        continue
+                    self.assertEqual(linked.returncode, 0, linked.stderr[-2000:])
+                    result = subprocess.run([str(binary), str(self.CASES.index('happy'))], capture_output=True,
+                                            text=True, env=ENV)
+                    self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+                    asked = hooks and firmware
+                    for hook in ('greeting', 'idle', 'max'):
+                        self.assertEqual('firmware %s\n' % hook in result.stderr, asked, (hook, result.stderr[-2000:]))
 
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
@@ -566,6 +821,27 @@ class VoiceCallSession(unittest.TestCase):
                 self.assertEqual(json.loads(media['body'].splitlines()[0]), {
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
                     'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
+
+    def test_the_call_waits_for_the_devices_registration_on_its_connection(self):
+        ops = self.run_case('register_gate')
+        self.assertEqual([o['op'] for o in ops[:2]], ['register', 'media'])
+        self.assertEqual([o['op'] for o in ops].count('register'), 1)
+
+    def test_a_hang_up_while_registering_places_no_call(self):
+        self.run_case('register_hang_up')
+
+    def test_without_the_registration_option_a_call_goes_as_with_no_platform(self):
+        # CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off (as on every board here, and when a build doesn't define it):
+        # a call is the same, op for op, as one with the option on and no platform to register; and a platform's
+        # registration isn't asked for at all.
+        for name, flag in (('call_register_off', '-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0'),
+                           ('call_register_undefined', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED')):
+            off = self.build_call(name, '-DCONFIG_MUSE_ENABLED=1', flag)
+            for case in ('happy', 'rejected', 'connection_lost', 'stop', 'ptt_startup', 'quit_open_call'):
+                with self.subTest(build=name, case=case):
+                    self.assertEqual(self.run_case(case, off), self.run_case(case))
+            with self.subTest(build=name, case='register_off'):
+                self.run_case('register_off', off)
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
@@ -620,6 +896,65 @@ class VoiceCallSession(unittest.TestCase):
     def test_refused_end_call_isnt_kept_when_the_connection_drops(self):
         self.run_case('cleanup_4xx_then_lost')
 
+    def test_a_call_is_kept_until_its_end_is_confirmed(self):
+        self.run_case('saved_lifecycle')
+
+    def test_quit_ends_the_open_call(self):
+        ops = self.run_case('quit_open_call')
+        self.check_end_call(ops, ops[0]['path'].split('=', 1)[1])
+        self.run_case('quit_unanswered')
+        self.run_case('quit_idle')
+
+    def test_quit_is_false_while_an_unconfirmed_call_is_kept(self):
+        self.run_case('quit_unconfirmed')
+
+    def test_quit_ends_a_start_not_taken_yet(self):
+        self.run_case('quit_pending_start')
+
+    def test_quit_during_a_blocked_connect_places_no_call(self):
+        self.run_case('quit_while_connecting')
+
+    def test_quit_while_the_record_is_saved_places_no_call(self):
+        self.run_case('quit_while_saving')
+
+    def test_an_earlier_unconfirmed_call_keeps_the_record_until_a_later_call_is_up(self):
+        self.run_case('saved_earlier_outlives_a_later_start')
+
+    def test_quit_right_after_a_restore_ends_the_kept_call(self):
+        saved = Path(self.tmp.name) / 'saved-quit.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.run_case('quit_after_restore', env=env)
+        self.assertFalse(saved.exists())
+
+    def test_a_crash_leaves_the_call_and_the_next_start_ends_it(self):
+        saved = Path(self.tmp.name) / 'saved.json'
+        saved.unlink(missing_ok=True)
+        env = {'MUSE_VC_SAVED': str(saved)}
+        call_id = self.run_case('saved_crash', env=env)[0]['call_id']
+        rec = json.loads(saved.read_text())
+        self.assertEqual((rec['call_id'], rec['thread_id']), (call_id, '00000000-0000-4000-8000-000000000002'))
+        self.assertEqual(set(rec), {'call_id', 'started_ms', 'thread_id'})
+        ops = self.run_case('saved_restart', env=env)
+        end, body = self.check_end_call([o for o in ops if o['op'] == 'end_call'][:1], call_id)
+        self.assertEqual(body['thread_id'], rec['thread_id'])
+        self.assertLess(ops.index(end), [o['op'] for o in ops].index('media'))
+        self.assertFalse(saved.exists())
+        # Never confirmed: bounded tries, then forgotten.
+        call_id = self.run_case('saved_crash', env=env)[0]['call_id']
+        self.run_case('saved_restart_bounded', env=env)
+        self.assertFalse(saved.exists())
+        # Nothing kept: nothing sent.
+        self.run_case('saved_nothing', env=env)
+
+    def test_a_saved_call_longer_than_its_room_is_forgotten(self):
+        saved = Path(self.tmp.name) / 'saved-overlong.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.assertTrue(saved.exists())
+        self.run_case('saved_overlong', env={**env, 'MUSE_VC_LOAD_EXTRA': '256'})
+        self.assertFalse(saved.exists())
+
     def test_send_failure(self):
         self.run_case('send_fails')
 
@@ -628,6 +963,24 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_idle_ignores_keepalive_silence(self):
         self.run_case('idle')
+
+    def test_max_hook(self):
+        # A firmware's muse_voice_call_max_s() sets the call's length limit: at 120 s the caller's ongoing call ends
+        # on its time limit, not the setting's 900 s.
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '120', 'HARNESS_END_S': '120'})
+
+    def test_idle_hook(self):
+        # A firmware's muse_voice_call_idle_s() sets the call's quiet limit: at 90 s the call stays up through the
+        # setting's 45 s of keepalive silence and ends all quiet at 90 s.
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '90', 'HARNESS_END_S': '90'})
+
+    def test_hook_limits_stay_within_the_settings_ranges(self):
+        # The hooks' limits are kept within the settings' ranges (quiet 15-1800 s, length 60-7200 s).
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '5', 'HARNESS_END_S': '15'})
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '4000', 'HARNESS_MAX_S': '7200', 'HARNESS_END_S': '1800',
+                                        'HARNESS_STEP_MS': '1000'})
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '30', 'HARNESS_END_S': '60'})
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '86400', 'HARNESS_END_S': '7200', 'HARNESS_STEP_MS': '1000'})
 
     def test_server_ends_media(self):
         self.run_case('remote_end')
@@ -691,9 +1044,56 @@ class VoicePeCallLoop(unittest.TestCase):
                 str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'), str(mg / 'mg_route.c'),
                 str(JSON_SRC / 'cJSON.c'), '-lm', '-o', str(cls.ble_binary)]])
 
+        # With "Hey Muse" (the reSpeaker XVF3800's build): main/wake_word.c and the listen around it, with a
+        # 2 s hands-free limit.
+        ww = ROOT / 'components/muse_wakeword'
+        cls.wake_binary = Path(cls.tmp.name) / 'voice_pe_wake'
+        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+                '-Wno-unused-variable', '-DCONFIG_MUSE_WAKEWORD_ENABLE=1',
+                '-DCONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS=2500', '-DCONFIG_MUSE_WAKEWORD_END_SILENCE_MS=700',
+                '-DCONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS=2000', '-DCONFIG_HOMEHUB_WAKE_SPEECH_RMS=512',
+                '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Test board"',
+                '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES / 'wake'), '-I', str(FAKES), '-I', str(JSON_SRC),
+                '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE), '-I', str(ww / 'include'),
+                str(TESTS / 'voice_pe_call_harness.c'), str(ROOT / 'main/wake_word.c'), str(ww / 'muse_wakeword_core.c'),
+                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm', '-o', str(cls.wake_binary)]])
+
     def run_case(self, case, binary=None):
         result = subprocess.run([str(binary or self.binary), str(case)], capture_output=True, text=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_hands_free_wait_with_no_press_is_idle_and_a_failed_mic_backs_off(self):
+        # A 1 s wait with nothing in it came back as an error, and the voice task slept 200 ms
+        # before the next one, holding up a push-to-talk press.
+        self.run_case(20, self.wake_binary)
+
+    def test_turning_listening_off_drops_the_note_at_once_even_if_on_again(self):
+        self.run_case(21, self.wake_binary)
+        self.run_case(22, self.wake_binary)
+        self.run_case(28, self.wake_binary)   # after its end was queued: the note's guard says no
+
+    def test_a_press_while_the_wake_waits_for_speech_is_a_turn_of_its_own(self):
+        self.run_case(29, self.wake_binary)
+        self.run_case(30, self.wake_binary)   # a tap there is still a tap: none of the wake's audio
+        self.run_case(31, self.wake_binary)   # a press during the read that hears speech wins too
+
+    def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
+        self.run_case(23, self.wake_binary)
+
+    def test_a_hands_free_note_stops_at_its_own_limit(self):
+        self.run_case(24, self.wake_binary)
+
+    def test_the_ring_shows_listening_only_while_it_listens(self):
+        self.run_case(25, self.wake_binary)
+
+    def test_wake_off_that_isnt_saved_says_so_and_status_reads_the_saved_setting(self):
+        out = self.run_case(26, self.wake_binary)
+        self.assertIn("@wake error: the setting couldn't be saved\n", out)
+        # Listening is off now, but the saved setting (what the next boot does) is still on: status says so.
+        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
+        out = self.run_case(27, self.wake_binary)
+        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
 
     def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
         self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in
@@ -751,6 +1151,18 @@ class VoiceCallWiring(unittest.TestCase):
 
     def test_session_compiles_with_calls_on(self):
         self.compile_session(True, '-fsyntax-only')
+
+    def test_calls_on_without_registration_leave_no_registration_in_the_session(self):
+        # Live calls on, CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off or undefined (every board here): the session
+        # compiles, and none of the registration glue is in it.
+        for flag in ('-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED'):
+            with self.subTest(flag=flag):
+                self.compile_session(True, '-fsyntax-only', flag)
+                source = self.compile_session(True, '-E', '-P', flag)
+                body = source[source.index('static const char *TAG = "muse_chat_session"'):]
+                for name in ('s_cr', 'cr_poll', 'cr_handback_poll', 'muse_session_call_register', 'muse_cr_'):
+                    self.assertNotIn(name, body)
+                self.assertIn('muse_voice_call_poll', body)
 
     def test_calls_off_leaves_the_session_as_it_was(self):
         self.compile_session(False, '-fsyntax-only')

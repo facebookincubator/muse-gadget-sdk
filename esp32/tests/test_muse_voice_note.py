@@ -133,7 +133,7 @@ class VoiceNoteHelpers(unittest.TestCase):
         return ran.stdout
 
     def encode(self, inputs):
-        """Each input through muse_hatch_base64: (returned length, output, guard bytes)."""
+        """Each input through muse_chat_base64: (returned length, output, guard bytes)."""
         out = self.run_harness('base64', data=b''.join(struct.pack('<I', len(d)) + d for d in inputs))
         results = []
         for data in inputs:
@@ -213,8 +213,13 @@ class VoiceNoteHelpers(unittest.TestCase):
             self.assertEqual(w.readframes(10 ** 6), pcm)
 
 
-HATCH_DRIVER = r'''
+CHAT_DRIVER = r'''
 extern "C" const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
+/* The note's guard (muse_chat_turn_guard): says no once guard_no_after parts have gone (-1 never). */
+static long guard_no_after = -1;
+static size_t guard_parts;
+__attribute__((unused)) static bool guard_wanted(void) { return guard_no_after < 0 || (long)guard_parts < guard_no_after; }
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 
 static StreamBufferHandle_t s_in;
 static turn_t s_turn;
@@ -236,6 +241,11 @@ static size_t xStreamBufferReceive(StreamBufferHandle_t, void *dst, size_t want,
 static char sent[1 << 20];
 static size_t sent_len, part_len[256], nparts;
 static bool part_end[256];
+/* A cancel: the generation moves once cancel_after parts have gone (-1 never), as a press or
+ * listening turned off does while the note goes up. */
+static std::atomic<uint32_t> s_gen{0};
+static long cancel_after = -1;
+__attribute__((unused)) static void turn_finish(void) { s_turn.phase = P_IDLE; }
 static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body)
 {
     CHECK(id == 7 && nparts < 256 && sent_len + len <= sizeof(sent));
@@ -244,6 +254,8 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
     sent_len += len;
     part_len[nparts] = len;
     part_end[nparts++] = end_body;
+    guard_parts = nparts;
+    if ((long)nparts == cancel_after) s_gen++;
     return true;
 }
 static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
@@ -260,21 +272,26 @@ static void turn_fail(const char *why) { failed = why; s_turn.phase = P_IDLE; }
 extern "C" void muse_state_page(const char *, int *cols, int *lines) { *cols = 16; *lines = 2; }
 '''
 
-HATCH_MAIN = r'''
+CHAT_MAIN = r'''
 /* argv: bytes the mic adds between polls, 1 to release after the last of
  * stdin, and receive sizes ("-" for none). Prints the outcome, then the body. */
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc >= 4 && argc <= 6);
     size_t step = strtoul(argv[1], nullptr, 10), cap = 1 << 21;
     bool release = argv[2][0] == '1';
+    if (argc >= 5) cancel_after = strtol(argv[4], nullptr, 10);
+    if (argc == 6) {
+        guard_no_after = strtol(argv[5], nullptr, 10);
+        s_turn_guard = guard_wanted;
+    }
     for (char *p = argv[3]; *p && *p != '-' && sched_n < 16; p += strcspn(p, ",") + (p[strcspn(p, ",")] == ',')) {
         sched[sched_n++] = strtoul(p, nullptr, 10);
     }
     mic = static_cast<uint8_t *>(malloc(cap));
     for (size_t got; (got = fread(mic + mic_len, 1, cap - mic_len, stdin)) > 0;) mic_len += got;
-    /* Sized as muse_hatch_start() allocates them, so ASan catches an overrun. */
-    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
+    /* Sized as muse_chat_start() allocates them, so ASan catches an overrun. */
+    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL)));
     s_turn.note = static_cast<uint8_t *>(malloc(NOTE_PART_BYTES));
     s_turn.phase = P_LISTEN;
     bool ok = open_note();
@@ -304,7 +321,7 @@ int main(int argc, char **argv)
 '''
 
 
-class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
+class ChatVoiceNote(NoteRequestAssertions, unittest.TestCase):
     """muse_chat_session.cpp's open_note/record_note/send_note_part, cut out of
     the source with the transport and mic backlog stubbed."""
 
@@ -326,6 +343,7 @@ class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
         code = r'''
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -337,7 +355,7 @@ class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
 /* Not assert(): the fakes must still check under -DNDEBUG. */
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(3); } } while (0)
 typedef struct fake_stream *StreamBufferHandle_t;
-''' + constants + line('enum kind_t') + line('enum mark_t') + types + HATCH_DRIVER + note + HATCH_MAIN
+''' + constants + line('enum kind_t') + line('enum mark_t') + types + CHAT_DRIVER + note + CHAT_MAIN
         (out / 'note.cpp').write_text(code)
         flags = ['-Wall', '-Wextra', '-Werror', *SANITIZE,
                  '-I', str(ROOT / 'tests'), '-I', str(MUSE),
@@ -358,9 +376,12 @@ typedef struct fake_stream *StreamBufferHandle_t;
                 raise AssertionError(result.stdout + result.stderr)
         cls.binary = out / 'note'
 
-    def record(self, pcm, step, release=True, sched=()):
+    def record(self, pcm, step, release=True, sched=(), cancel_after=None, guard_no_after=None):
+        extra = [] if cancel_after is None and guard_no_after is None else [str(-1 if cancel_after is None else cancel_after)]
+        if guard_no_after is not None:
+            extra.append(str(guard_no_after))
         ran = run_child([str(self.binary), str(step), '1' if release else '0',
-                         ','.join(map(str, sched)) or '-'],
+                         ','.join(map(str, sched)) or '-', *extra],
                         input=pcm, capture_output=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr.decode(errors='replace'))
         self.assertEqual(ran.stderr, b'')
@@ -404,6 +425,30 @@ typedef struct fake_stream *StreamBufferHandle_t;
         for step, sched in ((320, (2, 6, 1000, 34, 4094, 6144)), (len(pcm), (self.PART_PCM - 46, 2, 6, 4094))):
             with self.subTest(step=step, sched=sched):
                 self.assert_sent(self.record(pcm, step, sched=sched), pcm)
+
+    def test_a_cancel_during_the_upload_sends_no_more_of_the_note(self):
+        # A note several parts long, all of it waiting behind a slow upload: a cancel once
+        # the second part has gone (a press, or listening turned off) sends nothing more of
+        # it, neither the parts still queued nor the tail, and the turn ends.
+        pcm = pcm_bytes(self.PART_PCM - 44 + 3 * self.PART_PCM + 1000, 7)
+        run = self.record(pcm, len(pcm), cancel_after=2)
+        self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
+        self.assertNotIn(True, run['ends'])
+        self.assertEqual(run['failed'], '-')   # the cancel's own command ends the turn, not the note
+
+    def test_a_guard_that_says_no_sends_no_more_of_the_note(self):
+        # A hands-free note's guard (listening still on) saying no once the second part
+        # has gone: nothing more goes, not even with the end already asked for, and the
+        # turn ends with why, for the voice task.
+        pcm = pcm_bytes(self.PART_PCM - 44 + 3 * self.PART_PCM + 1000, 8)
+        for release in (False, True):
+            with self.subTest(release=release):
+                run = self.record(pcm, len(pcm), release=release, guard_no_after=2)
+                self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
+                self.assertNotIn(True, run['ends'])
+                self.assertEqual((run['phase'], run['failed']), ('idle', 'LISTENING TURNED OFF'))
+        # A guard that stays yes changes nothing.
+        self.assert_sent(self.record(pcm, len(pcm), guard_no_after=10 ** 6), pcm)
 
     def test_twenty_second_cap_ends_the_note(self):
         # 30000-byte polls put more than the cap in the backlog at once.
@@ -469,7 +514,7 @@ int main(int argc, char **argv)
     const char *how = argv[5];
     mic = static_cast<uint8_t *>(malloc(cap));
     for (size_t got; (got = fread(mic + mic_len, 1, cap - mic_len, stdin)) > 0;) mic_len += got;
-    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
+    s_turn.chunk = static_cast<uint8_t *>(malloc(DICT_CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL)));
     s_turn.note = static_cast<uint8_t *>(malloc(NOTE_PART_BYTES));
     s_turn.phase = P_LISTEN;
     s_turn.gen = 5;
@@ -521,7 +566,7 @@ def photo_base64(n):
     return b'/9j/' + bytes(alphabet[(i * 7) % 64] for i in range(4, n))
 
 
-class HatchPhotoNote(unittest.TestCase):
+class ChatPhotoNote(unittest.TestCase):
     """The same voice note code with CONFIG_MUSE_PHOTO_NOTES: a photo attached
     while the note records goes up after its audio, in the same request."""
 
@@ -539,8 +584,8 @@ class HatchPhotoNote(unittest.TestCase):
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
-        driver = HATCH_DRIVER[:HATCH_DRIVER.index('static char sent[')] + HATCH_DRIVER[
-            HATCH_DRIVER.index('static int64_t open_stream('):]
+        driver = CHAT_DRIVER[:CHAT_DRIVER.index('static char sent[')] + CHAT_DRIVER[
+            CHAT_DRIVER.index('static int64_t open_stream('):]
         sent = 'static char sent[1 << 20];\nstatic size_t sent_len, part_len[256], nparts;\nstatic bool part_end[256];\n'
         code = r"""
 #include <atomic>
@@ -701,7 +746,7 @@ int main(int argc, char **argv)
 """
 
 
-class HatchPhotoAttach(unittest.TestCase):
+class ChatPhotoAttach(unittest.TestCase):
     """muse_chat_attach_jpeg(): checks the photo, then hands it to the session
     task tagged with its note; whatever it refuses, it frees."""
 

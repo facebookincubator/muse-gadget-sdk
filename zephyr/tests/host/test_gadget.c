@@ -75,6 +75,14 @@ bool mg_setup_store_complete(void)
 	return host_set_up;
 }
 
+/* ... and whether a re-setup's erase of the last owner's settings is owed. */
+static bool host_owner_due;
+
+bool mg_setup_store_owner_due(void)
+{
+	return host_owner_due;
+}
+
 extern uint32_t host_conn_gen; /* host_zephyr.c's mg_transport_conn_gen() */
 
 static void test_clock(void)
@@ -327,6 +335,36 @@ static void test_clock(void)
 		CHECK(clock_rx(get, sizeof(get), out, &len) == 0 &&
 		      le64(&out[2]) == 253402300799000LL);
 	}
+}
+
+/* While a re-setup's erase of the last owner's settings is owed (one a boot
+ * couldn't finish), the new owner's clock change isn't saved: that erase
+ * would take it later. Saved once it's done. */
+static void test_clock_not_saved_while_owner_erase_owed(void)
+{
+	const uint8_t set[] = {mg_device_action_set_unix_time, 0, 0, 0, 0, 0, 2, 0, 0, 0x4a, 0x01, 1};
+	uint8_t out[16];
+	size_t len;
+
+	printf("  clock: nothing saved while the last owner's settings' erase is owed\n");
+	host_settings_clear();
+	mg_clock_load();
+	host_set_up = host_owner_due = true;
+	CHECK(clock_rx(set, sizeof(set), out, &len) == 0);
+	CHECK(host_settings_len("mg/clk") < 0);
+	host_owner_due = false;
+	CHECK(clock_rx(set, sizeof(set), out, &len) == 0);
+	CHECK(host_settings_len("mg/clk") == 3);
+	/* An owner's forget whose erase of that copy failed: their offset and
+	 * 12/24 h choice go from RAM all the same, never read back from it. */
+	int64_t ms;
+	int16_t off;
+	uint8_t flags;
+
+	mg_clock_load();
+	mg_clock_forget();
+	mg_clock_get(&ms, &off, &flags);
+	CHECK(off == 0 && flags == 0 && host_settings_len("mg/clk") == 3);
 }
 
 static const char *pick(uint32_t flags, enum mg_led_face face, enum mg_led_event ev)
@@ -1428,11 +1466,12 @@ static void test_peer_losses(void)
 static void test_input_policy(void)
 {
 	printf("  the update prompt's input order (a setup confirm takes any press)\n");
-	/* The update prompt: injected input queued before it goes, real stays in
-	 * order. */
-	CHECK(mg_input_keep_at_prompt(true, false));          /* real events keep their order */
-	CHECK(!mg_input_keep_at_prompt(false, false));        /* injected before the prompt */
-	CHECK(mg_input_keep_at_prompt(false, true));
+	/* The update prompt: an injected press queued before it goes, real
+	 * events and every release stay in order. */
+	CHECK(mg_input_keep_at_prompt(true, true, false));    /* real events keep their order */
+	CHECK(!mg_input_keep_at_prompt(true, false, false));  /* an injected press before the prompt */
+	CHECK(mg_input_keep_at_prompt(true, false, true));
+	CHECK(mg_input_keep_at_prompt(false, false, false));  /* a release always follows its press */
 }
 
 /* The trial tick as trial_fn runs it (mg_ota_trial_tick()). */
@@ -1713,17 +1752,22 @@ static void test_starving_recovers(void)
 	CHECK(!mg_health_starving_after(false, false));
 }
 
-/* A real press counts after the prompt only if it began after it (its
- * callback time less the debounce). */
+/* A real press counts at a prompt only if its key was seen up in the
+ * showing the prompt shows in (showings, never times; the event sequences:
+ * host test_button); injected presses go by order. */
 static void test_press_bound(void)
 {
-	printf("  press bound: a press that began before the prompt doesn't count\n");
-	CHECK(!mg_input_after_arm(false, true, true, 2000, 1000, 30)); /* queued before */
-	CHECK(!mg_input_after_arm(true, true, true, 1010, 1000, 30));  /* edge before the prompt */
-	CHECK(mg_input_after_arm(true, true, true, 1030, 1000, 30));   /* began at the prompt */
-	CHECK(mg_input_after_arm(true, true, false, 1005, 1000, 30));  /* a release: by order */
-	CHECK(mg_input_after_arm(true, false, true, 1001, 1000, 30));  /* injected: by order */
-	CHECK(mg_input_after_arm(true, true, true, 5, 0xfffffff0u, 20)); /* across the wrap */
+	printf("  press bound: a press whose key wasn't seen up while the prompt showed doesn't count\n");
+	CHECK(!mg_input_press_counts(true, true, false)); /* not seen up while it showed */
+	CHECK(mg_input_press_counts(true, true, true));
+	CHECK(mg_input_press_counts(true, false, true)); /* another prompt put up since */
+	CHECK(!mg_input_press_counts(false, false, true)); /* injected, queued before */
+	CHECK(mg_input_press_counts(false, true, false));  /* injected: by order */
+	CHECK(mg_input_up_in(7, 7));
+	CHECK(!mg_input_up_in(6, 7));  /* an earlier showing */
+	CHECK(!mg_input_up_in(8, 7));  /* never ahead of it */
+	CHECK(!mg_input_up_in(0, 0));  /* not showing: nothing counts */
+	CHECK(!mg_input_up_in(7, 0));
 }
 
 /* A central's traffic never holds the app work queue long enough to starve
@@ -2334,5 +2378,5 @@ static void test_smp_depth(void)
 
 HOST_MAIN(test_smp_carry, test_smp_depth, test_smp_source, test_reach, test_reach_att, test_peer_losses,
 	  test_reach_safe_trial, test_trial_tick, test_input_policy, test_tx_acl_counter,
-	  test_tx_progress, test_bench_mode_flows, test_update_vectors, test_nus_policy, test_bench_switch, test_safe_idle, test_update_window, test_evt_policy, test_press_bound, test_set_next, test_settings_window, test_led_command_vs_capture, test_plug_in, test_clock,
+	  test_tx_progress, test_bench_mode_flows, test_update_vectors, test_nus_policy, test_bench_switch, test_safe_idle, test_update_window, test_evt_policy, test_press_bound, test_set_next, test_settings_window, test_led_command_vs_capture, test_plug_in, test_clock, test_clock_not_saved_while_owner_erase_owed,
 	  test_low_battery, test_boot_record, test_reset_hold, test_out_hold, test_ota_slot_held, test_starving_recovers)

@@ -54,7 +54,7 @@ command.
 On the machine, as the account Muse should use:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/facebookincubator/muse-gadget-sdk/main/linux/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/meta/muse-gadget-sdk/main/linux/install.sh -o install.sh
 less install.sh     # read it first
 bash install.sh --sdk-token mgst_…
 ```
@@ -212,6 +212,29 @@ unmute. ID or audio-buffer exhaustion ends the call rather than forgetting IDs.
 not that cancellation, preempts the server's speech model. A delayed background
 reply without lineage after a confirmed turn cannot be distinguished from that
 turn's continuation.
+
+To tune the mic threshold, add `--mic-stats` to a voice-only call:
+
+```sh
+musegadget voice-call --vm-id YOUR_VM_ID --live --mic-threshold 500 --mic-stats
+```
+
+After each call the client reports how much input it sent, how much the
+threshold replaced with silence (seconds and percentage), and how many frames
+fell below the threshold. Frames in the 400 ms speech tail can fall below it
+and still pass through. The muted time includes already silent frames that
+the threshold replaced. It cannot tell you how much speech was lost.
+Both durations exclude discarded input and the silence generated after EOF.
+
+In Python, `VoiceCall(..., collect_mic_stats=True)` makes the same counters
+available as `call.mic_stats` (otherwise `None`). Read `sent_seconds`,
+`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent)
+and `below_threshold_frames`. The counters stay local and retain no audio.
+
+With `VoiceCall(..., on_event=callback)`, the callback receives
+`InputSuppressed()` once when the server explicitly suppresses the current
+caller input. This can happen for background speech. The event carries no
+audio, transcript or identifier. Silence and timeouts alone never trigger it.
 
 The client validates HTTP success and call readiness before uploading audio.
 It handles both continuous audio and legacy audio-delta records, ignores unknown

@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hint captions: production muse_state.c against host fakes, and which captions are hints."""
+"""Hint captions: production muse_state.c against host fakes, and which captions are hints. Also the
+caption a writer owns (muse_state_set_caption_owned) and the screen's awake bit, which live in the same state."""
 import os
 from pathlib import Path
 import shlex
@@ -59,6 +60,7 @@ unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uin
 HARNESS = r'''
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "muse_lang.h"
@@ -90,22 +92,60 @@ int xSemaphoreGive(SemaphoreHandle_t s) {
     return 1;
 }
 EventGroupHandle_t xEventGroupCreateStatic(StaticEventGroup_t *g) { (void)g; return &dummy; }
-unsigned xEventGroupSetBits(EventGroupHandle_t g, unsigned b) { (void)g; return b; }
-unsigned xEventGroupClearBits(EventGroupHandle_t g, unsigned b) { (void)g; return b; }
+/* The event group's bits, kept; on_clear, on_set: another task's step, landing just before a clear or a set. */
+static unsigned bits;
+static void (*on_clear)(void), (*on_set)(void);
+static void (*after_set)(void);   /* another task's step, landing just after a set */
+unsigned xEventGroupSetBits(EventGroupHandle_t g, unsigned b) {
+    (void)g;
+    if (on_set) {
+        void (*f)(void) = on_set;
+        on_set = NULL;
+        f();
+    }
+    bits |= b;
+    if (after_set) {
+        void (*f)(void) = after_set;
+        after_set = NULL;
+        f();
+    }
+    return bits;
+}
+unsigned xEventGroupClearBits(EventGroupHandle_t g, unsigned b) {
+    (void)g;
+    if (on_clear) {
+        void (*f)(void) = on_clear;
+        on_clear = NULL;
+        f();
+    }
+    unsigned was = bits;
+    bits &= ~b;
+    return was;
+}
 unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uint32_t t) {
-    (void)g; (void)c; (void)a; (void)t; return b;
+    (void)g; (void)b; (void)c; (void)a; (void)t; return bits;   /* never blocks: the bits as they are */
 }
 
 static uint32_t version;
 static char shown[MUSE_CAPTION_MAX];
+static void wake(void) { muse_state_set_asleep(false); }   /* a wake, whole */
+static void sleep_whole(void) { muse_state_set_asleep(true); }   /* a sleep, whole */
+static int waiter_saw_clear = -1;
+/* A waiter of higher priority, running the moment a stale awake bit is set: its wait returns, and once it's done the
+ * bit must be clear already (the publisher that set it hasn't run its recheck yet). */
+static void waiter(void) { muse_state_wait_awake(0); waiter_saw_clear = !(bits & BIT0); }
 
-/* What the UI shows now; true if it changed since the last look. */
-static int look(void) { return muse_state_caption(shown, sizeof(shown), &version); }
+/* What the UI shows now (a live face: the pull, then the line on show); true if it changed since the last look. */
+static int look(void) {
+    int changed = muse_state_caption(shown, sizeof(shown), &version);
+    muse_state_caption_shown();
+    return changed;
+}
 static void later(int ms) { now_us += (int64_t)ms * 1000; }
 
 int main(int argc, char **argv) {
     muse_state_init();
-    int test = argc > 1 ? argv[1][0] - '0' : -1;
+    int test = argc > 1 ? atoi(argv[1]) : -1;
     if (test == 0) {   /* a hint clears itself, once */
         muse_state_set_hint("HOLD LONGER TO TALK");
         assert(look() && strcmp(shown, "HOLD LONGER TO TALK") == 0);
@@ -128,13 +168,13 @@ int main(int argc, char **argv) {
         assert(preempt == NULL);
         later(MUSE_HINT_MS * 3);
         assert(look() && strcmp(shown, "NO REPLY FROM MUSE") == 0);
-    } else if (test == 3) {   /* a new hint restarts the clock */
+    } else if (test == 3) {   /* a new hint restarts the clock (it runs from the first look) */
         muse_state_set_hint("SPEAKER ON");
         later(MUSE_HINT_MS - 1000);
         muse_state_set_hint("SPEAKER OFF");
         later(2000);
         assert(look() && strcmp(shown, "SPEAKER OFF") == 0);
-        later(MUSE_HINT_MS);
+        later(MUSE_HINT_MS + 1);
         assert(look() && shown[0] == 0);
     } else if (test == 4) {   /* expiry while nothing looks (asleep) shows up at the next look */
         muse_state_set_hint("PHONE SETUP OFF");
@@ -143,10 +183,13 @@ int main(int argc, char **argv) {
         later(MUSE_HINT_MS * 10);
         muse_state_set_asleep(false);
         assert(look() && shown[0] == 0);
-    } else if (test == 5) {   /* whether a hint is still up */
+    } else if (test == 5) {   /* whether a hint is still up (or still owed to a display) */
         assert(!muse_state_hint_pending());
         muse_state_set_hint("HOLD TO MUTE");
         assert(muse_state_hint_pending());
+        later(MUSE_HINT_MS + 1);
+        assert(muse_state_hint_pending());   /* never pulled: still owed, however long ago it was set */
+        assert(look());
         later(MUSE_HINT_MS + 1);
         assert(!muse_state_hint_pending());
         muse_state_set_hint("HOLD TO MUTE");
@@ -219,10 +262,119 @@ int main(int argc, char **argv) {
         assert(!muse_state_asleep());   /* a new approval wakes it again */
         muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
         assert(muse_state_presence(&p, text, sizeof(text), &v) && p == MUSE_PRESENCE_UNKNOWN);
+    } else if (test == 10) {   /* an owned caption: replaced only while its own write is the one shown */
+        uint32_t a = muse_state_set_caption_owned("%s", "Battery empty, turning off");
+        assert(a && look() && strcmp(shown, "Battery empty, turning off") == 0);
+        uint32_t b = muse_state_set_caption_owned("%s", "Battery empty, turning off");
+        assert(b && b != a);   /* the same text again: a write of its own */
+        assert(!muse_state_replace_caption(a, ""));   /* not a's any more */
+        assert(muse_state_replace_caption(b, "") && look() && shown[0] == 0);
+        assert(!muse_state_replace_caption(b, "Couldn't power off"));   /* once: its own write is gone */
+        assert(!muse_state_replace_caption(0, ""));
+        /* Another task's caption landing the moment the owned write lets the format lock go: the token is
+         * the owned write's, so it no longer replaces anything. */
+        preempt = "LISTENING";
+        uint32_t c = muse_state_set_caption_owned("Goodbye!");
+        assert(preempt == NULL && look() && strcmp(shown, "LISTENING") == 0);
+        assert(!muse_state_replace_caption(c, "") && !look());
+        /* One landing while the replace is being made (it holds the format lock): it waits, then shows. */
+        uint32_t d = muse_state_set_caption_owned("Goodbye!");
+        preempt = "LISTENING";
+        assert(muse_state_replace_caption(d, "Couldn't power off") && look() && strcmp(shown, "LISTENING") == 0);
+        /* An ordinary caption, or a hint's expiry, retires a token too; a replace translates as a caption. */
+        uint32_t e = muse_state_set_caption_owned("Goodbye!");
+        muse_state_set_hint("HOLD LONGER TO TALK");
+        assert(!muse_state_replace_caption(e, ""));
+        translated = true;
+        muse_text_keep_latin();
+        uint32_t f = muse_state_set_caption_owned("Goodbye!");
+        assert(muse_state_replace_caption(f, "HOLD LONGER TO TALK") && look());
+        assert(strcmp(shown, "Giữ nút lâu hơn để nói") == 0 && !muse_state_hint_pending());
+        uint32_t g = muse_state_set_caption_owned("Goodbye!");
+        muse_state_set_hint("HOLD LONGER TO TALK");
+        assert(look());   /* the hint shows, and its clock starts here */
+        later(MUSE_HINT_MS + 1);
+        assert(look() && shown[0] == 0 && !muse_state_replace_caption(g, "x"));
+    } else if (test == 11) {   /* any other caption ends an owner's claim, the same text or a hint too; redraws
+                                * still go by the text */
+        uint32_t a = muse_state_set_caption_owned("Goodbye!");
+        assert(look() && strcmp(shown, "Goodbye!") == 0);
+        muse_state_set_caption("Goodbye!");   /* another producer, the same bytes */
+        assert(!look() && !muse_state_replace_caption(a, ""));
+        assert(!look() && strcmp(shown, "Goodbye!") == 0);
+        uint32_t b = muse_state_set_caption_owned("Goodbye!");
+        assert(!look());   /* owned, the same text: nothing to redraw either */
+        muse_state_set_hint("Goodbye!");   /* a hint of the same text */
+        assert(!muse_state_replace_caption(b, "Couldn't power off") && muse_state_hint_pending());
+        assert(!look());   /* the same bytes: no redraw, but the pull starts the hint's clock */
+        later(MUSE_HINT_MS + 1);
+        assert(look() && shown[0] == 0);   /* the hint's own expiry */
+        /* An owned caption set over a pending hint keeps none of its expiry, nor does its replacement. */
+        muse_state_set_hint("HOLD LONGER TO TALK");
+        uint32_t c = muse_state_set_caption_owned("Goodbye!");
+        assert(!muse_state_hint_pending());
+        later(MUSE_HINT_MS + 1);
+        assert(look() && strcmp(shown, "Goodbye!") == 0);
+        assert(muse_state_replace_caption(c, "Couldn't power off") && !muse_state_hint_pending());
+        later(MUSE_HINT_MS * 2);
+        assert(look() && strcmp(shown, "Couldn't power off") == 0 && !look());
+        /* A replace that leaves the text as it was: no redraw, and the claim ends all the same. */
+        uint32_t d = muse_state_set_caption_owned("Couldn't power off");
+        assert(muse_state_replace_caption(d, "Couldn't power off") && !look());
+        assert(!muse_state_replace_caption(d, ""));
+    } else if (test == 13) {   /* the awake bit ends as the screen is: a wake landing as a sleep publishes */
+        muse_state_set_asleep(false);
+        assert(bits & BIT0);
+        on_clear = wake;   /* between a sleep's commit and its clear of the bit */
+        muse_state_set_asleep(true);
+        assert(!on_clear && !muse_state_asleep() && (bits & BIT0));
+        muse_state_set_asleep(true);
+        assert(muse_state_asleep() && !(bits & BIT0));
+        muse_state_set_asleep(false);
+        assert(!muse_state_asleep() && (bits & BIT0));
+        /* A sleep landing as a wake publishes its bit: asleep, the bit clear. */
+        on_set = sleep_whole;
+        muse_state_set_asleep(false);
+        assert(!on_set && muse_state_asleep() && !(bits & BIT0));
+    } else if (test == 14) {   /* a waiter that wakes on a stale awake bit puts it right itself */
+        muse_state_set_asleep(true);
+        assert(!(bits & BIT0));
+        on_set = sleep_whole;   /* a sleep commits and clears the bit between a wake's look and its set */
+        after_set = waiter;     /* ...and a waiter runs before the wake's publisher rechecks */
+        muse_state_set_asleep(false);
+        assert(!on_set && !after_set && waiter_saw_clear == 1);
+        assert(muse_state_asleep() && !(bits & BIT0));
+    } else if (test == 15) {   /* a ten-second hint expires on time and a newer caption keeps its place */
+        muse_state_set_hint_for("CALL ENDED", 10000);
+        assert(look() && strcmp(shown, "CALL ENDED") == 0);
+        later(9999);
+        assert(!look() && muse_state_hint_pending());
+        later(2);
+        assert(look() && !shown[0] && !muse_state_hint_pending());
+        muse_state_set_hint_for("Call ended", 10000);
+        later(3000);
+        muse_state_set_caption("New reply");
+        later(8000);
+        assert(look() && !strcmp(shown, "New reply"));
+    } else if (test == 16) {   /* a hint set while something covers the caption line shows for its whole stay,
+                                * however many frames pull the caption meanwhile (review, the menu's tick) */
+        muse_state_set_hint("Set by phone: 40%");
+        for (int i = 0; i < 3; i++) {
+            char out[64];
+            uint32_t v = 0;
+            muse_state_caption(out, sizeof(out), &v);   /* pulled, but never on show */
+            later(MUSE_HINT_MS);
+        }
+        assert(muse_state_hint_pending());
+        assert(look() && strcmp(shown, "Set by phone: 40%") == 0);   /* the cover lifts: still whole */
+        later(MUSE_HINT_MS - 1);
+        assert(!look() && muse_state_hint_pending());
+        later(2);
+        assert(look() && shown[0] == 0 && !muse_state_hint_pending());
     } else {
         return 2;
     }
-    puts("ok");
+    printf("ok %d\n", test);
     return 0;
 }
 '''
@@ -254,9 +406,13 @@ class CaptionHint(unittest.TestCase):
     def run_case(self, n):
         out = subprocess.run([str(self.exe), str(n)], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), f"ok {n}")
 
     def test_muse_status_keeps_whole_characters_and_wakes_once_for_approval(self):
         self.run_case(9)
+
+    def test_call_hint_expires_after_ten_seconds_and_preserves_new_reply(self):
+        self.run_case(15)
 
     def test_hint_expires_once(self):
         self.run_case(0)
@@ -284,6 +440,21 @@ class CaptionHint(unittest.TestCase):
 
     def test_accents_and_punctuation_are_preserved(self):
         self.run_case(8)
+
+    def test_an_owned_caption_is_replaced_only_while_its_own_write_shows(self):
+        self.run_case(10)
+
+    def test_any_other_caption_ends_an_owners_claim_and_redraws_go_by_the_text(self):
+        self.run_case(11)
+
+    def test_the_awake_bit_ends_as_the_screen_is(self):
+        self.run_case(13)
+
+    def test_a_waiter_woken_by_a_stale_awake_bit_puts_it_right(self):
+        self.run_case(14)
+
+    def test_a_hint_set_under_a_cover_shows_for_its_whole_stay(self):
+        self.run_case(16)
 
 
 if __name__ == "__main__":

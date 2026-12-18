@@ -58,6 +58,11 @@ static void esp_tls_conn_destroy(esp_tls_t *) {}
 #include "noise_reconnect.inc"
 #include "noise_upgrade.inc"
 static void note_attempt_failed(const char *) {}
+// noise_control.h's hook (noise_ctrl_set_vm_unreachable_cb()), counted.
+typedef void (*noise_ctrl_vm_unreachable_cb)(void);
+static unsigned unreachable_calls;
+static void record_unreachable(void) { unreachable_calls++; }
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = record_unreachable;
 static session_result_t upgrade_result(esp_tls_t *tls) {
 #include "noise_upgrade_result.inc"
     return SESSION_OK;
@@ -99,6 +104,29 @@ static void test_upgrade_status_classification(void) {
     expect_status("HTTP/1.1 500 Internal Server Error\r\n\r\n", SESSION_FAILED);
     expect_status("not http\r\n\r\n", SESSION_FAILED);
     expect_status("HTTP/1", SESSION_FAILED);
+}
+
+// A 502, 503 or 504 is a plain failure for the backoff; it also tells the app
+// to wake the session's VM. Nothing else does, not another 5xx either.
+static void test_an_unreachable_vm_is_handed_over_to_wake(void) {
+    unreachable_calls = 0;
+    expect_status("HTTP/1.1 502 Bad Gateway\r\n\r\n", SESSION_FAILED);
+    CHECK(unreachable_calls == 1, "502: %u wake hand-overs", unreachable_calls);
+    expect_status("HTTP/1.1 503 Service Unavailable\r\n\r\n", SESSION_FAILED);
+    CHECK(unreachable_calls == 2, "503: %u wake hand-overs", unreachable_calls);
+
+    const char *others[] = {
+        "HTTP/1.1 101 Switching Protocols\r\n\r\n", "HTTP/1.1 401 Unauthorized\r\n\r\n",
+        "HTTP/1.1 403 Forbidden\r\n\r\n", "HTTP/1.1 404 Not Found\r\n\r\n", "not http\r\n\r\n", "HTTP/1",
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n", "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n",
+    };
+    for (const char *response : others) {
+        reply = response;
+        reply_pos = 0;
+        now = 0;
+        (void)upgrade_result(nullptr);
+    }
+    CHECK(unreachable_calls == 2, "other answers handed over %u", unreachable_calls - 2);
 }
 
 static void test_reconnect_policy_requests_vm_refresh_after_short_failures(void) {
@@ -191,6 +219,7 @@ int main(void) {
     test_reconnect_policy_resets_after_stable_session();
     test_reconnect_policy_auth_failure_uses_long_backoff();
     test_upgrade_status_classification();
+    test_an_unreachable_vm_is_handed_over_to_wake();
     CHECK(classification_failures == 0, "%u HTTP auth classification cases failed",
           classification_failures);
     return 0;

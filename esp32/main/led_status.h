@@ -75,8 +75,9 @@ bool led_status_display_round(void);
 bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels);
 // The image is complete: e-paper refreshes now, and returns once it has
 // (a second or two in black and white, about 30 s in six colours). LCDs have
-// shown each draw already.
-void led_status_draw_done(void);
+// shown each draw already. False when the screen couldn't show it (a failed
+// e-paper refresh).
+bool led_status_draw_done(void);
 
 #if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
 // Commit a decoded image or discard its staged pixels on fetch failure.
@@ -105,6 +106,12 @@ void led_status_set_level(float level);
 // Show the speaker volume (0 to 100) on the ring for a moment, over whatever
 // it shows.
 void led_status_show_volume(int percent);
+// Show for a moment that the wake word was turned on (the whole ring blue)
+// or off (one blue LED at the top), over whatever the ring shows.
+void led_status_show_wake_word(bool on);
+// Whether the board is listening for "Hey Muse" now: while it is, a
+// connected ring shows a faint blue instead of going dark.
+void led_status_set_wake_listening(bool on);
 
 // The bench switch is on for the connected central (bench.out=1, the
 // USB console's or the Nordic UART's): while on, screenless boards' "Bench"

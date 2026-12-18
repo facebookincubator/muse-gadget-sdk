@@ -178,6 +178,12 @@ static bool logged(const char *what) {
     s_log[s_log_len < sizeof(s_log) ? s_log_len : sizeof(s_log) - 1] = '\0';
     return strstr(s_log, what) != NULL;
 }
+static int times_logged(const char *what) {
+    s_log[s_log_len < sizeof(s_log) ? s_log_len : sizeof(s_log) - 1] = '\0';
+    int n = 0;
+    for (const char *p = strstr(s_log, what); p; p = strstr(p + 1, what)) n++;
+    return n;
+}
 #define ESP_LOGI(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGE(tag, ...) log_sink(tag, __VA_ARGS__)
@@ -270,10 +276,19 @@ static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
+/* The VM the session was connecting to (noise_ctrl_copy_vm_id()). */
+static char s_session_vm[16] = "vm-1";
+static bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
+    snprintf(out, capacity, "%s", s_session_vm);
+    return true;
+}
 // muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
 static volatile bool s_muse_resume_vm;
 static char s_ui_wifi[48] = "down";
 static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+/* A setup's hold on its VM session's start (noise_control.h): nothing here waits on it. */
+static __attribute__((unused)) void noise_ctrl_hold_start(void) {}
+static __attribute__((unused)) void noise_ctrl_release_start(void) {}
 static bool noise_ctrl_is_connected(void) { return false; }
 #define LED_STATE_WIFI_CONNECTED 2
 #define LED_STATE_AUTH_OK 3
@@ -345,14 +360,35 @@ static char *dup(const char *s) {
 static char s_vm_url[] = "wss://vm.example/";
 static char s_vm_name[] = "vm";
 static const char *s_setup_stage = "idle";
+static atomic_bool s_stage_confirm;   // app.c's: the stage is "confirm" (setup_stage_set writes it; unread here)
 static atomic_bool s_setup_credentials_on_trial;
 static const char *s_stage_on_fetch;   // what the UI's stage becomes during a fetch (the phone disconnecting, say)
+// An access token past its lifetime (none: NULL): every request with it is refused, as a 401.
+static const char *s_expired_access;
+// POST /vm/wake (vm_api_wake_vm()): its answer for a token that isn't expired, and the tokens the wakes took.
+static int s_wake_rc, s_wakes;
+static long s_wake_retry_after_s = -1;   // a limited wake's Retry-After (-1: none)
+static bool s_wake_changes_pairing;      // the pairing changes while the wake is out (a setup, an unpair)
+static char s_wake_tokens[4][32];
+static uint32_t s_wake_budgets_ms[4];   // the vm_api budget each wake went under (0: none)
+int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
+    CHECK(!strcmp(vm_id, s_session_vm), "woke %s, not the session's %s", vm_id, s_session_vm);
+    CHECK(retry_after_s != NULL, "no room for a Retry-After");
+    *retry_after_s = -1;
+    if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
+    if (s_wakes < 4) s_wake_budgets_ms[s_wakes] = s_budget_ms;
+    s_wakes++;
+    if (s_wake_changes_pairing) atomic_fetch_add(&s_setup_gen, 1);
+    if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
+    if (s_wake_rc == VM_API_ERR_LIMITED) *retry_after_s = s_wake_retry_after_s;
+    return s_wake_rc;
+}
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
-    (void)access;
     if (s_stage_on_fetch) s_setup_stage = s_stage_on_fetch;
     s_fetches++;
     s_now += s_fetch_takes_us;
     s_fetch_budget_ms = s_budget_ms;
+    if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -420,6 +456,7 @@ static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
+static atomic_bool s_token_rotation_in_flight;
 static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
 static atomic_bool s_token_revoked_reset_pending;
@@ -440,6 +477,18 @@ static bool commit_pending_image_on_this_stack(const char *reason) {
     atomic_store(&s_ota_pending_verify, false);
     return true;
 }
+static atomic_bool s_vm_wake_pending;
+typedef struct {   /* app.c's */
+    bool used;
+    unsigned vm;
+    int64_t due_us;
+    int64_t backoff_us;
+    bool refusal_logged, missing_logged;
+} vm_wake_hold_t;
+static int64_t s_vm_wake_due_us;
+static vm_wake_hold_t s_vm_wake_holds[VM_WAKE_VMS];
+static unsigned s_vm_wake_for_setup;
+static atomic_uint s_vm_wake_vm;   // connect_vm_target()'s (a fake here)
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -459,10 +508,14 @@ static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; 
 // A setup keeps its own phone's bond (keep_phone); nothing else does.
 static int s_owner_forgets;
 static bool s_in_provision;   // on_provision runs (its VM check comes before the commit on a build that checks one)
+// The connectivity history saved while offline (link_events.c, its own test test_link_events.py): every scenario
+// starts with some, and forget_owner_live() erases it, as app.c's does.
+static bool s_history_saved;
+static bool link_events_forget_owner(void) { s_history_saved = false; return true; }
 static bool forget_owner_live(bool keep_phone) {
     CHECK(!keep_phone || s_in_provision, "an unpair kept a phone");
     s_owner_forgets++;
-    return true;
+    return link_events_forget_owner();
 }
 // And the owner's settings, apps, files and clips on every build (main/owner_data.c, its own test
 // test_owner_data.py): asked for before the pairing's erase, so a power cut between them still wipes them, and again
@@ -509,7 +562,8 @@ static bool owner_data_late_owed(void) { return s_late_owed; }
 static int s_early_sweeps;
 static bool s_early_sweep_fails;
 static bool owner_data_sweep_early(void) { s_early_sweeps++; return !s_early_sweep_fails; }
-static __attribute__((unused)) void owner_data_sweep_before_answer(void) {}
+static bool s_sweep_fails;   // what was written back since the forget not all erased before auth_ok
+static __attribute__((unused)) bool owner_data_sweep_before_answer(void) { return !s_sweep_fails; }
 // A first Link setup forgets what was set by hand before it, on every image (owner_change_forget in app.c, its own
 // test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key. On the Wi-Fi
 // build, at the commit: its credentials staged and its VM checked, before its marker; no owner before it owes a
@@ -679,6 +733,7 @@ static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
+static __attribute__((unused)) void forget_vm_session(void) {}   // a failed setup left with no owner: no VM session
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD
@@ -738,6 +793,7 @@ static void reset_counters(void) {
     s_owner_forgets = s_owner_wipes = s_wifi_copy_forgets = s_passcode_forgets = 0;
     s_first_setup_forgets = 0;
     s_late_after_disconnect = false;
+    s_history_saved = true;
 }
 
 // Every saved network's entries: its name and password, the other known ones, a Wi-Fi trial's records.
@@ -772,6 +828,15 @@ static void paired_device(void) {
     s_fetch_vm_count = 1;
     s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
+    s_expired_access = NULL;
+    s_wake_rc = s_wakes = 0;
+    s_wake_retry_after_s = -1;
+    s_vm_wake_due_us = 0;
+    memset(s_vm_wake_holds, 0, sizeof(s_vm_wake_holds));
+    s_wake_changes_pairing = false;
+    s_vm_wake_for_setup = atomic_load(&s_setup_gen);
+    snprintf(s_session_vm, sizeof(s_session_vm), "vm-1");
+    atomic_store(&s_vm_wake_vm, vm_wake_hash("vm-1"));
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
@@ -837,7 +902,7 @@ static void revoked_refresh_unpairs_and_forgets_wifi(void) {
     app_tick();
     CHECK(s_disconnects == 1 && s_finished_resets == 1 && s_restarts == 1,
           "deferred unpair did not reset and restart");
-    CHECK(s_owner_forgets == 1, "deferred unpair kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "deferred unpair kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 3 && s_wipe_after_disconnect, "deferred unpair kept the owner's apps and files");
     CHECK(s_wifi_copy_forgets == 3, "deferred unpair kept the Wi-Fi driver's or Muse's copy");
     expect_pairing_gone("deferred unpair");
@@ -870,6 +935,24 @@ static void revoked_refresh_unpairs_and_forgets_wifi(void) {
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"),
           "re-pair did not take");
     expect_wifi_kept("re-pair after revocation");
+}
+
+// An owner change's setup (its restart owed) whose sweep of what was written back since the wipe fails: no auth_ok. The
+// commit reports failure, so the caller fails the setup (the restart would sweep again, taking what the new owner's
+// phone wrote after its answer).
+static void a_setup_whose_last_sweep_fails_sends_no_auth_ok(void) {
+    paired_device();
+    reset_counters();
+    s_ble_connected = true;
+    CHECK(config_clear_setup_complete() && config_mark_setup_staged(), "a setup staged on the unset gadget");
+    CHECK(accept_pairing_credentials("access-new", "refresh-new", "user2"), "its pair");
+    s_files_closed = true;   // an owner change: the restart is owed
+    s_sweep_fails = true;
+    int oks = s_auth_oks;
+    CHECK(!complete_setup_and_stop_ble("provision", 7), "the last sweep failed: reported complete");
+    CHECK(s_auth_oks == oks, "auth_ok went out before the last sweep held");
+    s_sweep_fails = s_files_closed = false;
+    s_ble_connected = false;
 }
 
 // While a re-setup's prompt is open the stored token is still the committed pairing's: its refusal unpairs it as any
@@ -1502,6 +1585,74 @@ static void refused_refresh_keeps_everything_and_backs_off(void) {
     expect_wifi_kept("recovered");
 }
 
+// A refresh the token service may have used with no answer kept (VM_API_ERR_UNANSWERED): it takes that refresh
+// token once more, never twice, so the pair stays as it is, nothing unpairs, and the token goes again only after the
+// refusal backoff, even for a rejected access token (sent again at once, on the link that just lost an answer, a
+// second lost answer would end the pairing).
+static void an_unanswered_refresh_keeps_the_pair_and_goes_again_later(void) {
+    paired_device();
+    s_vm_auth_refusals = 0;
+    s_last_vm_auth_refusal_us = 0;
+    s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    vm_info_t vms[1];
+    int before = s_refreshes;
+    s_fetch_rc = VM_API_ERR_AUTH;
+    s_refresh_rc = VM_API_ERR_UNANSWERED;
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
+    CHECK(s_refreshes == before + 1, "refresh not attempted");
+    CHECK(!atomic_load(&s_token_rotation_in_flight), "the refresh still counts as under way");
+    expect_pairing_kept("unanswered refresh");
+    expect_wifi_kept("unanswered refresh");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending)
+          && !atomic_load(&s_setup_reset_pending), "an unanswered refresh asked for a reset");
+
+    // The heartbeat comes back within seconds: the same refresh token doesn't go again yet.
+    s_now += 5 * 1000000LL;
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
+    CHECK(s_refreshes == before + 1, "an unanswered refresh was sent again at once");
+    expect_pairing_kept("held");
+
+    // Past the backoff it goes once more, which the token service takes: the new pair is stored.
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    s_refresh_rc = 0;
+    s_issued_access = "access-u";
+    s_issued_refresh = "refresh-u";
+    CHECK(ensure_access_token_ready_with_gate_held(true, false), "the later refresh");
+    CHECK(s_refreshes == before + 2, "not sent after the backoff");
+    CHECK(!strcmp(value_of("refresh_token"), "refresh-u") && !strcmp(value_of("access_token"), "access-u"),
+          "the rotated pair wasn't stored");
+    CHECK(!atomic_load(&s_token_rotation_in_flight), "the stored refresh still counts as under way");
+    s_issued_access = "access-2";
+    s_issued_refresh = "refresh-2";
+    s_fetch_rc = s_refresh_rc = 0;
+}
+
+// The token service has taken the refresh token a refreshed pair replaces: a write of the new pair that fails never
+// erases what's stored. The refresh token goes first, so what's left is the old pair (its token taken once more), or
+// the new refresh token beside the old access token, which the next refresh replaces; never neither.
+static void a_refreshed_pair_that_cant_be_stored_keeps_what_still_works(void) {
+    for (int fail_refresh = 0; fail_refresh < 2; fail_refresh++) {
+        paired_device();
+        s_vm_auth_refusals = 0;
+        s_last_vm_auth_refusal_us = 0;
+        s_refresh_rc = 0;
+        s_issued_access = "access-n";
+        s_issued_refresh = "refresh-n";
+        s_nvs_fail_key = fail_refresh ? "refresh_token" : "access_token";
+        CHECK(!ensure_access_token_ready_with_gate_held(true, false), "a pair not stored reported stored");
+        s_nvs_fail_key = NULL;
+        CHECK(has("refresh_token") && has("access_token"), "%s refused: the stored pair was erased",
+              fail_refresh ? "refresh_token" : "access_token");
+        CHECK(!strcmp(value_of("refresh_token"), fail_refresh ? "refresh-1" : "refresh-n"),
+              "refresh token kept: %s", value_of("refresh_token"));
+        CHECK(!strcmp(value_of("access_token"), "access-1"), "access token kept: %s", value_of("access_token"));
+        CHECK(has("setup_complete") && !atomic_load(&s_unpair_pending), "a failed write unpaired");
+        expect_wifi_kept("refreshed pair not stored");
+    }
+    s_issued_access = "access-2";
+    s_issued_refresh = "refresh-2";
+}
+
 static void transient_failures_change_nothing(void) {
     paired_device();
     vm_info_t vms[1];
@@ -1861,7 +2012,7 @@ static void explicit_unpairs_forget_wifi(void) {
     paired_device();
     on_unpair();
     CHECK(s_disconnects == 1 && s_finished_resets == 1, "BLE unpair did not reset");
-    CHECK(s_owner_forgets == 1, "BLE unpair kept the bonds");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "BLE unpair kept the bonds or saved history");
     CHECK(s_wifi_copy_forgets == 2, "BLE unpair kept the Wi-Fi driver's or Muse's copy");
     // Nothing the last owner's settings left in RAM for a new one: a restart before one can set the gadget up.
     CHECK(s_restarts == 1 && s_windows_opened == 0, "BLE unpair took a new owner without a restart");
@@ -1891,7 +2042,7 @@ static void explicit_unpairs_forget_wifi(void) {
     paired_device();
     ws_unpaired_task(NULL);
     CHECK(s_restarts == 1, "node.unpaired did not restart");
-    CHECK(s_owner_forgets == 1, "node.unpaired kept the bonds");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "node.unpaired kept the bonds or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "node.unpaired kept the owner's apps and files");
     CHECK(s_wifi_copy_forgets == 2, "node.unpaired kept the Wi-Fi driver's or Muse's copy");
@@ -1959,7 +2110,7 @@ static void user_factory_reset_forgets_wifi(void) {
     paired_device();
     on_button_long_press();
     CHECK(s_restarts == 1 && s_finished_resets == 1, "5 s hold did not reset");
-    CHECK(s_owner_forgets == 1, "5 s hold kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "5 s hold kept the bonds, Muse settings or saved history");
     CHECK(s_wifi_copy_forgets == 2, "5 s hold kept Muse's Wi-Fi copy");
     CHECK(s_owner_wipes == 2 && s_wipe_asked_paired && s_wipe_after_disconnect,
           "5 s hold kept the owner's apps and files");
@@ -1969,7 +2120,7 @@ static void user_factory_reset_forgets_wifi(void) {
     paired_device();
     app_reset_setup_async();
     CHECK(s_restarts == 1, "Muse menu reset did not restart");
-    CHECK(s_owner_forgets == 1, "Muse menu reset kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "Muse menu reset kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_after_disconnect, "Muse menu reset kept the owner's apps and files");
     expect_pairing_gone("Muse menu reset");
     expect_wifi_gone("Muse menu reset");
@@ -1982,7 +2133,7 @@ static void user_factory_reset_forgets_wifi(void) {
     s_task_create_fails = false;
     app_tick();
     CHECK(s_restarts == 1, "deferred reset did not restart");
-    CHECK(s_owner_forgets == 1, "deferred reset kept the bonds and Muse settings");
+    CHECK(s_owner_forgets == 1 && !s_history_saved, "deferred reset kept the bonds, Muse settings or saved history");
     CHECK(s_owner_wipes == 2 && s_wipe_after_disconnect, "deferred reset kept the owner's apps and files");
     expect_pairing_gone("deferred Muse menu reset");
     expect_wifi_gone("deferred Muse menu reset");
@@ -2117,10 +2268,12 @@ static void reboot_handles_each_state(void) {
     paired_device();
     CHECK(config_clear_pairing(), "fixture");
     s_owner_wipes = s_passcode_forgets = s_owner_forgets = s_restarts = 0;
+    s_history_saved = true;
     boot();
     CHECK(!s_boot_setup_complete && !has("setup_complete"), "stuck paired without credentials");
     CHECK(s_owner_wipes == 1, "an unpair cut short kept the owner's apps and files");
-    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
+    CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1 && !s_history_saved,
+          "an unpair cut short kept the owner's passcode, bonds or saved history");
     CHECK(s_restarts == 1, "an unpair cut short didn't restart");
     CHECK(s_wifi_copy_forgets == 1, "an unpair cut short kept the Wi-Fi driver's or Muse's copy");
     expect_wifi_gone("interrupted unpair");
@@ -2376,6 +2529,8 @@ static void an_unreadable_marker_decides_nothing(void) {
                   && s_passcode_forgets == 0 && s_restarts == 0 && config_setup_held()
                   && config_credentials_withheld(), "an unreadable marker (%d, kind %d) was decided on", times, kind);
             CHECK(s_windows_opened == 0 && !logged("advertising"), "an unreadable marker opened a setup window");
+            CHECK(!logged("clearing") && !logged("could not be verified"),
+                  "a held boot (%d, kind %d) reported a clear of the setup it keeps", times, kind);
             CHECK(s_ble_starts == GADGET_PROOF, "a held boot's BLE: %d starts", s_ble_starts);
             // Held, whatever a later read says.
             CHECK(config_setup_state() == CONFIG_SETUP_UNKNOWN && !open_setup_window("test"), "held, then not");
@@ -3076,6 +3231,256 @@ static void a_setup_finishes_a_deferred_unpair(void) {
 }
 #endif
 
+// The current VM's wake hold, and when its next wake may go (the floor or its hold, the later).
+static vm_wake_hold_t *cur_hold(void) { return vm_wake_hold(atomic_load(&s_vm_wake_vm), s_now); }
+// The session moves to another VM (connect_vm_target()).
+static void session_on(const char *vm_id) {
+    snprintf(s_session_vm, sizeof(s_session_vm), "%s", vm_id);
+    atomic_store(&s_vm_wake_vm, vm_wake_hash(vm_id));
+}
+static int64_t wake_due(void) {
+    int64_t held = cur_hold()->due_us;
+    return held > s_vm_wake_due_us ? held : s_vm_wake_due_us;
+}
+
+// The edge couldn't reach the session's VM (on_vm_unreachable(), vm_wake_task()): the device asks the API to wake
+// it. The stored access token is refreshed only when a request is refused, so the first wake after a long session
+// often carries an expired one: fetch_vms then refreshes it and the wake goes once more. Only a token fetch_vms has
+// just accepted being refused holds the next wake off for the long interval.
+static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void) {
+    paired_device();
+    s_expired_access = "access-1";
+    int takes = s_gate_takes, gives = s_gate_gives;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && !strcmp(s_wake_tokens[0], "access-1") && !strcmp(s_wake_tokens[1], "access-2"),
+          "expired: %d wakes (%s, %s)", s_wakes, s_wake_tokens[0], s_wakes > 1 ? s_wake_tokens[1] : "-");
+    CHECK(s_refreshes == 1 && !strcmp(value_of("access_token"), "access-2"), "expired: the token wasn't refreshed");
+    // The first wake goes under no budget, so however slowly its refusal comes, the check after it (fetch_vms, a
+    // refresh, the second wake) has the whole budget, ended with it.
+    CHECK(s_wake_budgets_ms[0] == 0 && s_wake_budgets_ms[1] == VM_WAKE_BUDGET_MS
+          && s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0,
+          "expired: budgets %u, %u, fetch %u, after %u", (unsigned)s_wake_budgets_ms[0],
+          (unsigned)s_wake_budgets_ms[1], (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
+    CHECK(wake_due() == s_now + VM_WAKE_INTERVAL_US && !cur_hold()->refusal_logged
+          && !logged("refused to wake"), "expired: held off as a refusal");
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "expired: the operation gate kept");
+    CHECK(!atomic_load(&s_vm_wake_pending), "expired: the wake stays claimed");
+    on_vm_unreachable();   // the next unreachable connect, within the interval: nothing
+    CHECK(s_wakes == 2, "a wake within the interval");
+
+    // The fresh token refused too: a refusal.
+    paired_device();
+    s_expired_access = "access-1";
+    s_wake_rc = VM_API_ERR_AUTH;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && s_refreshes == 1, "fresh refused: %d wakes, %d refreshes", s_wakes, s_refreshes);
+    CHECK(wake_due() == s_now + VM_WAKE_REFUSED_INTERVAL_US && cur_hold()->refusal_logged
+          && logged("refused to wake"), "fresh refused: not held off");
+
+    // A working token refused: a refusal, without a refresh or a second wake. The fetch_vms the refusal runs is under
+    // the wake's vm_api budget from the refusal on, ended with it; the wake itself wasn't, so a slow refusal still
+    // gets its check, and its hold.
+    paired_device();
+    s_wake_rc = VM_API_ERR_AUTH;
+    s_fetch_budget_ms = 0;
+    on_vm_unreachable();
+    CHECK(s_wake_budgets_ms[0] == 0 && s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0,
+          "refused: budget %u for the wake, %u for its check, %u after", (unsigned)s_wake_budgets_ms[0],
+          (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
+    CHECK(s_wakes == 1 && s_fetches == 1 && s_refreshes == 0,
+          "working refused: %d wakes, %d fetches, %d refreshes", s_wakes, s_fetches, s_refreshes);
+    CHECK(wake_due() == s_now + VM_WAKE_REFUSED_INTERVAL_US && cur_hold()->refusal_logged,
+          "working refused: not held off");
+
+    // fetch_vms without an answer says nothing of the token: the usual interval.
+    paired_device();
+    s_wake_rc = VM_API_ERR_AUTH;
+    s_fetch_rc = VM_API_ERR_FAILED;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && wake_due() == s_now + VM_WAKE_INTERVAL_US && !cur_hold()->refusal_logged,
+          "no fetch answer: held off as a refusal");
+}
+
+// A wake the API limits (429) waits its Retry-After (at least the 30 s floor, at most an hour), else twice the
+// last such wait; a 404 holds the next off like a refusal, logged once. Neither runs fetch_vms or touches the
+// token, and any other answer starts the backoff over.
+static void a_limited_or_missing_wake_backs_off(void) {
+    static const struct { long retry_after_s; int64_t want_us; } limited[] = {
+        {120, 120 * 1000000LL}, {5, VM_WAKE_INTERVAL_US}, {0, VM_WAKE_INTERVAL_US},
+        {86400, VM_WAKE_LIMITED_MAX_US},
+    };
+    for (size_t i = 0; i < sizeof(limited) / sizeof(limited[0]); i++) {
+        paired_device();
+        s_wake_rc = VM_API_ERR_LIMITED;
+        s_wake_retry_after_s = limited[i].retry_after_s;
+        on_vm_unreachable();
+        CHECK(s_wakes == 1 && s_fetches == 0 && s_refreshes == 0, "limited %ld: %d wakes, %d fetches, %d refreshes",
+              limited[i].retry_after_s, s_wakes, s_fetches, s_refreshes);
+        CHECK(wake_due() == s_now + limited[i].want_us, "limited %ld: due in %lld us",
+              limited[i].retry_after_s, (long long)(wake_due() - s_now));
+        CHECK(!atomic_load(&s_vm_wake_pending) && !cur_hold()->refusal_logged, "limited %ld: claimed or a refusal",
+              limited[i].retry_after_s);
+    }
+
+    // Without a Retry-After: 60 s, 120 s, ... up to an hour; a working wake starts it over. The edge's unreachable
+    // connects meanwhile (one every few seconds behind a 502) send nothing until the wait is over.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    int64_t want = VM_WAKE_INTERVAL_US;
+    for (int i = 0; i < 9; i++) {
+        want = want * 2 > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : want * 2;
+        s_now = wake_due();
+        on_vm_unreachable();
+        CHECK(s_wakes == i + 1 && wake_due() == s_now + want, "backoff %d: due in %lld us, want %lld", i,
+              (long long)(wake_due() - s_now), (long long)want);
+        int64_t due = wake_due();
+        for (s_now += 2000000; s_now < due; s_now += 2000000) on_vm_unreachable();
+        CHECK(s_wakes == i + 1, "backoff %d: a wake before its time", i);
+    }
+    s_wake_rc = 0;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(wake_due() == s_now + VM_WAKE_INTERVAL_US, "after a working wake");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(wake_due() == s_now + 2 * VM_WAKE_INTERVAL_US, "the backoff didn't start over");
+    // No answer, or one that isn't a limit's or a refusal's (a 5xx: the API's own trouble, VM_API_ERR_FAILED), says
+    // nothing of the budget: the floor for it, and the backoff carries on from where it was.
+    s_wake_rc = VM_API_ERR_FAILED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(wake_due() == s_now + VM_WAKE_INTERVAL_US, "no answer: the floor");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(wake_due() == s_now + 4 * VM_WAKE_INTERVAL_US, "no answer reset the backoff");
+
+    // A 404: the refusal's hold, logged once, no fetch_vms.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_fetches == 0 && s_refreshes == 0, "404: %d wakes, %d fetches", s_wakes, s_fetches);
+    CHECK(wake_due() == s_now + VM_WAKE_REFUSED_INTERVAL_US && cur_hold()->missing_logged
+          && logged("has no wake for the VM"), "404: not held off");
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 1, "404 logged again");
+
+    // The floor and the holds are one pairing's: a new pairing (a setup, an unpair) wakes at once, and logs a 404
+    // again. Each hold is one VM's: another VM wakes once the floor allows, and going back to the first finds its
+    // hold still there.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && wake_due() == s_now + VM_WAKE_REFUSED_INTERVAL_US, "pairing: not held off");
+    atomic_fetch_add(&s_setup_gen, 1);
+    s_now += 1000000;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 2, "a new pairing held off by the last one's 404");
+    int64_t first_held = wake_due();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    session_on("vm-2");
+    s_now += 1000000;
+    on_vm_unreachable();   // the floor, whichever VM
+    CHECK(s_wakes == 2 && wake_due() == s_now - 1000000 + VM_WAKE_INTERVAL_US, "another VM inside the floor");
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(s_wakes == 3 && wake_due() == s_now + 3600 * 1000000LL, "another VM held off by the first one's hold");
+    session_on("vm-1");
+    s_now += VM_WAKE_INTERVAL_US;
+    s_wake_rc = 0;
+    on_vm_unreachable();
+    CHECK(s_wakes == 3 && wake_due() == first_held, "back on the first VM: its hold went");
+    session_on("vm-2");
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == 3, "back on the second VM: its limit went");
+
+    // A VM's backoff stays while the session is on another: 429, no answer, the other VM, then 429 again waits
+    // twice the first 429's wait.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    on_vm_unreachable();
+    s_wake_rc = VM_API_ERR_FAILED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    session_on("vm-2");
+    s_wake_rc = 0;
+    s_now = wake_due();
+    on_vm_unreachable();
+    session_on("vm-1");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(s_wakes == 4 && wake_due() == s_now + 4 * VM_WAKE_INTERVAL_US,
+          "the backoff went with the switch: due in %lld s", (long long)((wake_due() - s_now) / 1000000));
+
+    // A hold is kept for every VM a pairing lists; past them, a VM's wake waits for one to end, never taking a hold
+    // that hasn't.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    char id[16];
+    for (int i = 0; i < VM_WAKE_VMS; i++) {
+        snprintf(id, sizeof(id), "vm-%d", i + 1);
+        session_on(id);
+        s_now += VM_WAKE_INTERVAL_US;
+        on_vm_unreachable();
+    }
+    CHECK(s_wakes == VM_WAKE_VMS, "%d VMs: %d wakes", VM_WAKE_VMS, s_wakes);
+    session_on("vm-extra");
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS, "a VM past the table took a hold that hadn't ended");
+    session_on("vm-1");
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS, "vm-1's hold was dropped");
+    s_now += VM_WAKE_REFUSED_INTERVAL_US;   // every hold has ended
+    session_on("vm-extra");
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS + 1, "no room once the holds ended");
+
+    // The wake goes to the session's VM under the gate, and checks its hold there: a session that moved to a VM still
+    // held off sends nothing, and the answer is never charged to the VM it left.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    session_on("vm-2");
+    on_vm_unreachable();
+    CHECK(s_wakes == 1, "vm-2's wake");
+    session_on("vm-1");
+    snprintf(s_session_vm, sizeof(s_session_vm), "vm-2");   // the session moves back once the wake is on its way
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && !atomic_load(&s_vm_wake_pending), "a wake went to vm-2 inside its limit");
+    CHECK(cur_hold()->due_us == 0, "vm-1 charged with an answer it never got");
+
+    // An answer that comes back once the pairing has changed holds nothing off for the new one.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    s_wake_changes_pairing = true;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && wake_due() == s_now + VM_WAKE_INTERVAL_US && !cur_hold()->missing_logged,
+          "a late 404 held the new pairing off");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && wake_due() == s_now + VM_WAKE_INTERVAL_US && cur_hold()->backoff_us == 0,
+          "a late 429 held the new pairing off");
+
+    // A limit after the token's own refusal and refresh: the limit's wait, not the refusal's hold.
+    paired_device();
+    s_expired_access = "access-1";
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 300;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && s_refreshes == 1 && wake_due() == s_now + 300 * 1000000LL && !cur_hold()->refusal_logged,
+          "refresh then limit: %d wakes, due in %lld us", s_wakes, (long long)(wake_due() - s_now));
+}
+
 int main(void) {
     // Fakes only one build profile's code paths reach.
     (void)ble_server_stop_advertising;
@@ -3086,6 +3491,7 @@ int main(void) {
     (void)noise_ctrl_is_running;
     (void)muse_restart_soon_after;
     revoked_refresh_unpairs_and_forgets_wifi();
+    a_setup_whose_last_sweep_fails_sends_no_auth_ok();
     revoked_behind_a_resetup_prompt();
     revoked_while_a_wifi_write_is_under_way();
     a_revoked_tokens_unpair_is_tried_again();
@@ -3112,6 +3518,8 @@ int main(void) {
     revoked_mint_unpairs_and_forgets_wifi();
     refused_refresh_keeps_everything_and_backs_off();
     transient_failures_change_nothing();
+    an_unanswered_refresh_keeps_the_pair_and_goes_again_later();
+    a_refreshed_pair_that_cant_be_stored_keeps_what_still_works();
     refused_mint_keeps_its_token_and_backs_off();
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();
@@ -3119,6 +3527,8 @@ int main(void) {
     server_backoffs_are_spread();
     retries_wait_from_a_slow_attempts_end();
     list_vms_answers_off_the_session_task();
+    a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one();
+    a_limited_or_missing_wake_backs_off();
     explicit_unpairs_forget_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();

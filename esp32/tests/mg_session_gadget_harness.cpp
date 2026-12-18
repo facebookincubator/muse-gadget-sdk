@@ -63,6 +63,7 @@
 
 extern "C" {
 #include "cJSON.h"
+#include "link_events.h"   // LINK_EVENTS_RAM_ONLY, in a tunnel reset's reason (link_inbound.inc)
 }
 #include "mg_ble.h"
 #include "mg_session_gadget_ble.h"

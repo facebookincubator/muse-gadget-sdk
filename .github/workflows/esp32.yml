@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Free-Ink/freeink-sdk
-          ref: 2c047df7792cedece1191503793f18f5d8f1c695
+          ref: fe8d01fd4ceaa18fa60f9eed5d2577f25d7103d8
           path: freeink-host-source
           persist-credentials: false
 
@@ -316,6 +316,15 @@ jobs:
           - board: muse-aipi-voice-note-toggle
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi;devices/sdkconfig.muse-voice-note-toggle"
+          - board: muse-seeed-xiao-amoled-175
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-175"
+          - board: muse-seeed-xiao-amoled-205
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-205"
+          - board: muse-seeed-xiao-amoled-216
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-216"
           - board: muse-aipi
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi"
@@ -482,6 +491,9 @@ jobs:
           - board: muse-lilygo-t-embed-cc1101
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
+          - board: muse-m5stack-cardputer-v11
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11"
           # The opt-in CJK caption font (sdkconfig.muse-cjk and -cjk-noto): Unifont
           # on an LVGL board, Noto on an LVGL board, and the e-paper UI, which
           # keeps Unifont under the Noto overlay.
@@ -494,6 +506,15 @@ jobs:
           - board: muse-seeed-wio-tracker-l2-cjk-noto
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2;devices/sdkconfig.muse-cjk-noto"
+          - board: reterminal-e1002-daily
+            target: esp32s3
+            overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
+          - board: satellite1
+            target: esp32s3
+            overlays: ";devices/sdkconfig.satellite1"
+          - board: muse-waveshare-p4-lcd43
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd43"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
@@ -616,7 +637,7 @@ jobs:
 
   # The web flasher: a page on GitHub Pages that flashes the boards in
   # web-flasher/boards.json from Chrome or Edge over Web Serial (ESP Web Tools).
-  # PRs assemble it to check it; runs on main (a push or a dispatch) deploy it.
+  # PRs assemble it to check it; runs on main (a push or a dispatch) of the public repository deploy it.
   web-flasher:
     name: Assemble web flasher
     needs: build
@@ -656,7 +677,11 @@ jobs:
   deploy-web-flasher:
     name: Deploy web flasher
     needs: web-flasher
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    # Only the public repository publishes the flasher: a fork or a private copy of it never deploys its firmware
+    # to Pages (a private repository's site can still be public).
+    if: >-
+      github.repository == 'meta/muse-gadget-sdk' && !github.event.repository.private &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

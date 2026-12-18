@@ -387,7 +387,21 @@ class WasmAppsTest(unittest.TestCase):
         png = function(read("components/muse_apps/muse_apps_ui.c"), "static int32_t decode_png(")
         self.assertIn("unsigned depth = st.info_png.color.bitdepth;", png)
         self.assertIn("depth > 8", png)
-        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode32("))
+        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode("))
+
+    def test_png_inflate_stops_at_the_rows_its_header_declares(self):
+        """A 1x1 PNG whose image data inflated to 64 MB was inflated whole
+        before it was refused, outside the app's budget."""
+        png = function(read("components/muse_apps/muse_apps_ui.c"), "static int32_t decode_png(")
+        self.assertNotIn("lodepng_decode32(", png)
+        self.assertNotIn("lodepng_decode_memory(", png)
+        cap = png.index("st.decoder.zlibsettings.max_output_size = (size_t)rows;")
+        self.assertLess(png.index("(uint64_t)w * h > max_pixels"), cap)
+        self.assertLess(cap, png.index("lodepng_decode("))
+        self.assertIn("uint64_t rows = png_scanlines(w, h, bpp, adam7);", png)
+        self.assertIn("st.decoder.read_text_chunks = 0;", png)
+        self.assertIn("st.decoder.max_icc_size = 64 * 1024;", png)
+        self.assertIn("w != hw || h != hh", png)
 
     def test_an_unpairing_wipe_that_left_a_file_is_tried_again(self):
         forget = function(read("components/muse_apps/muse_apps_store.c"), "static bool forget_if_asked(")
@@ -607,6 +621,35 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn(".req_max_body = noise_ctrl_req_max_body", read("main/muse_glue.c"))
         self.assertIn("#define APP_MAX_BYTES (256 * 1024)", read("components/muse_apps/muse_apps.c"))
         self.assertEqual(capabilities()["limits"]["module_bytes"], 256 * 1024)
+
+    def test_every_ziglang_install_is_the_pinned_release(self):
+        # sdk/zig.txt pins the apps' compiler, one hash per wheel; every release the repository names, and every install
+        # it tells someone (or Muse) to run, is that one, so the same source makes the same app.
+        pin = (APPS / "zig.txt").read_text()
+        reqs = [l for l in pin.replace("\\\n", " ").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertEqual(len(reqs), 1, reqs)
+        m = re.match(r"ziglang==(\d+\.\d+\.\d+)((?:\s+--hash=sha256:[0-9a-f]{64})+)\s*$", reqs[0])
+        self.assertIsNotNone(m, reqs[0])
+        version = m.group(1)
+        hashes = re.findall(r"[0-9a-f]{64}", m.group(2))
+        self.assertEqual(len(hashes), len(set(hashes)))
+        tracked = subprocess.run(["git", "-C", str(ROOT.parent), "ls-files", "-z"], capture_output=True,
+                                 check=True).stdout.decode().split("\0")
+        named, installs = [], []
+        for f in tracked:
+            if not f.endswith((".md", ".py", ".sh", ".yml", ".yaml", ".txt")) or f.endswith("zig.txt"):
+                continue
+            for line in (ROOT.parent / f).read_text(errors="replace").splitlines():
+                named += [(f, v) for v in re.findall(r"\bziglang(?:==|\s+)v?(\d+(?:\.\d+)+)(?![\w.])", line)]
+                if re.search(r"pip3?\s+install\b", line) and re.search(r"\bziglang\b|\bzig\.txt\b", line):
+                    installs.append((f, line.strip()))
+        self.assertTrue(installs)
+        for f, v in named:
+            self.assertEqual(v, version, f)
+        for f, line in installs:
+            with self.subTest(f=f, line=line):
+                self.assertTrue(re.search(r"\bziglang==%s(?![\w.])" % re.escape(version), line)
+                                or re.search(r"-r\s+\S*zig\.txt\b", line), line)
 
     def test_muse_guide_is_current_and_fits_one_message(self):
         check = subprocess.run([sys.executable, str(APPS / "muse_brief.py"), "--check"],

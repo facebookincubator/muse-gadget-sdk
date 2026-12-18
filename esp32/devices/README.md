@@ -44,7 +44,7 @@ session to Muse. The rest depends on the hardware.
 | **Seeed reTerminal E1001** | ESP32-S3 | 7.5" 800×480 black and white e-paper | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1001/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-E1001-p-6534.html) |
 | **Seeed reTerminal E1002** | ESP32-S3 | 7.3" 800×480 six-colour e-paper (E Ink Spectra 6) | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/reterminal_e10xx_with_esphome/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-E1002-p-6533.html) |
 | **Seeed reTerminal E1003** | ESP32-S3 | 10.3" 1872×1404 e-paper (IT8951), black and white or 16 gray levels | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1003/) | — |
-| **Seeed reTerminal Sticky (experimental)** | ESP32-S3 | 3.97" SSD1677 e-paper (native 800×480; portrait 480×800, four gray levels for images/UI) | 32 MB / 8 MB | [Seeed hardware overview](https://www.seeedstudio.com/sticky/docs/en/device-guide/hardware-overview/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html) |
+| **Seeed reTerminal Sticky (experimental)** | ESP32-S3 | 3.97" SSD1677 or SSD2677 e-paper (native 800×480; portrait 480×800, four gray levels for images/UI) | 32 MB / 8 MB | [Seeed hardware overview](https://www.seeedstudio.com/sticky/docs/en/device-guide/hardware-overview/) | [Seeed Studio](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html) |
 | **Home Assistant Voice Preview Edition** | ESP32-S3 | None (12-LED ring) | 16 MB / 8 MB | [ESPHome repo](https://github.com/esphome/home-assistant-voice-pe) | [Home Assistant](https://www.home-assistant.io/voice-pe/) |
 | **Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental)** | ESP32-S3 | None (single RGB LED) | 8 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/xiao_respeaker/) | — |
 | **Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental)** | ESP32-S3 | 12-LED ring (vendor, over I2C) | 8 MB / 8 MB | [Setup](seeed-respeaker-xvf3800.md), [Seeed wiki](https://wiki.seeedstudio.com/respeaker_xvf3800_xiao_getting_started/) | — |
@@ -69,12 +69,16 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-C6-Touch-AMOLED-2.06** | ESP32-C6 | 2.06" 410×502 AMOLED, touch | 16 MB / none | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-C6-Touch-AMOLED-2.06) | [Waveshare](https://www.waveshare.com/esp32-c6-touch-amoled-2.06.htm) |
 | **Seeed SenseCAP Watcher** | ESP32-S3 | 1.45" 412×412 round LCD, touch | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/watcher/), [GitHub](https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware) | [Seeed Studio](https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html) |
 | **M5Stack Cardputer ADV (experimental)** | ESP32-S3 | 1.14" 240×135 LCD | 8 MB / none | [M5Stack docs](https://docs.m5stack.com/en/core/Cardputer-Adv) | — |
+| **M5Stack Cardputer v1.1 (experimental)** | ESP32-S3 | 1.14" 240×135 LCD | 8 MB / none | [M5Stack docs](https://docs.m5stack.com/en/core/Cardputer_v1.1) | — |
 | **M5Stack AtomS3 + Atomic Voice Base (experimental)** | ESP32-S3 | 0.85" 128×128 LCD, ES8311 mic/speaker | 8 MB / none | [AtomS3](https://docs.m5stack.com/en/core/AtomS3), [Atomic Voice Base](https://docs.m5stack.com/en/atom/Atomic_Voice_Base), [M5Unified](https://github.com/m5stack/M5Unified) | — |
 | **M5Stack StickS3** | ESP32-S3 | 1.14" 135×240 LCD | 8 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StickS3), [M5Unified](https://github.com/m5stack/M5Unified) | [M5Stack](https://shop.m5stack.com/products/m5sticks3-esp32s3-mini-iot-dev-kit) |
 | **M5Stack StopWatch** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StopWatch), [M5Unified](https://github.com/m5stack/M5Unified), [factory firmware](https://github.com/m5stack/M5StopWatch-UserDemo) | — |
 | **M5Stack TriviaPOD (experimental)** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 32 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/TriviaPOD) | — |
 | **Seeed Wio Tracker L2 (IPS, experimental)** | ESP32-S3 | 3.2" 320×240 IPS LCD, GT911 touch | 16 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/meshtastic_wio_tracker_l2_intro/), [board notes](seeed-wio-tracker-l2.md) | — |
 | **Seeed XIAO ESP32-S3 1.47 Touch Display** | ESP32-S3 (XIAO ESP32-S3 Plus) | 1.47" 172×320 IPS LCD (JD9853A), touch | 16 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/getting_started_1.47_inch_touch_display_esp32s3/), [setup](seeed-xiao-s3-147.md) | [Seeed Studio](https://www.seeedstudio.com/1-47-Inch-Touch-Display-Powered-by-XIAO-ESP32-S3-Plus-p-6996.html) |
+| **Seeed XIAO AMOLED Display, 2.05" module (experimental)** | ESP32-S3 (XIAO ESP32-S3 Plus) | 2.05" 368×448 AMOLED (CO5300), touch | 16 MB / 8 MB | — | — |
+| **Seeed XIAO AMOLED Display, 1.75" round module (experimental)** | ESP32-S3 (XIAO ESP32-S3 Plus) | 1.75" 466×466 round AMOLED (CO5300), touch | 16 MB / 8 MB | — | — |
+| **Seeed XIAO AMOLED Display, 2.16" square module (experimental)** | ESP32-S3 (XIAO ESP32-S3 Plus) | 2.16" 480×480 AMOLED (CO5300), touch | 16 MB / 8 MB | — | — |
 | **M5Stack CoreS3** | ESP32-S3 | 2" 320×240 LCD, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/CoreS3), [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_s3) | — |
 | **M5Stack CoreS3 Lite** | ESP32-S3 | 2" 320×240 LCD, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/CoreS3-Lite), [Espressif BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_s3) | — |
 | **M5Stack Stack-Chan** | ESP32-S3 | 2" 320×240 LCD, touch + 2x Servos | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/StackChan), [setup](m5stack-stackchan.md) | — |
@@ -85,6 +89,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-3.49 V2** | ESP32-S3 | 3.49" 172×640 IPS LCD, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.49), [GitHub](https://github.com/waveshareteam/ESP32-S3-Touch-LCD-3.49-V2) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.49.htm) |
 | **FoloToy AI Passport (experimental)** | ESP32-C3 | 240×320 LCD, rounded corners | 8 MB / none | [FoloToy repo](https://github.com/FoloToy/ai-passport) | [FoloToy](https://ai-passport.folotoy.cn/en/) |
 | **Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5** | ESP32-P4 + ESP32-C6 | 3.5" 320×480 LCD, touch | 16 MB / 32 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-3.5), [GitHub](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-3.5); [setup](waveshare-p4-lcd35.md) | [Waveshare](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-3.5.htm) |
+| **Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3** (experimental) | ESP32-P4 + ESP32-C6 | 4.3" 480×800 MIPI-DSI LCD (ST7701), touch | 32 MB / 32 MB | [GitHub](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-4.3); [setup](waveshare-p4-lcd43.md) | [Waveshare](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-4.3.htm) |
 | **M5Stack StickC Plus2** | ESP32 | 1.14" 135×240 LCD | 8 MB / 2 MB | [M5Stack docs](https://docs.m5stack.com/en/core/M5StickC%20PLUS2), [M5Unified](https://github.com/m5stack/M5Unified) | [M5Stack](https://shop.m5stack.com/products/m5stickc-plus2-esp32-mini-iot-development-kit) (end of life) |
 | **Elecrow CrowPanel Advance 4.3 V1.3** | ESP32-S3 | 4.3" 800×480 RGB LCD, GT911 touch | 16 MB / 8 MB | [Elecrow wiki](https://www.elecrow.com/wiki/CrowPanel_Advance_4.3-HMI_ESP32_AI_Display.html), [factory source](https://github.com/Elecrow-RD/CrowPanel-Advance-4.3-HMI-ESP32-S3-AI-Powered-IPS-Touch-Screen-800x480) | — |
 | **M5Stack Core2 (v1.0)** | ESP32 | 2.0" 320×240 touch LCD | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/Core2), [M5Unified](https://github.com/m5stack/M5Unified) | — |
@@ -182,20 +187,20 @@ a USB power-up then stays dark until a key, an unplug or the 2 h limit.
 
 ## Features
 
-|  | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | CYD (experimental) | C3 OLED 0.42 | CoreMatrix | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | Waveshare S3 ePaper 1.54G | reTerminal E1001 | reTerminal E1002 | reTerminal E1003 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | reSpeaker XVF3800 (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 1.46 | Waveshare S3 1.43 | Waveshare S3 1.43C | Waveshare S3 2.16 | Waveshare S3 2.06 | AIPI Lite | Waveshare C6 1.8 | Waveshare S3 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | AtomS3 (experimental) | BOX-3 | StopWatch | TriviaPOD* | XIAO S3 1.47 | CoreS3 | CoreS3 Lite (experimental) | Stack-Chan | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | Waveshare LCD 3.49 | AI Passport | EchoEar-2ST* | ESP-VoCat v1.2* | ATK BOX | ATK BOX2 | Waveshare P4 3.5 | RoRoLee | Waveshare S3 1.9 | SpotPear v1.0 (experimental) | SmartRing-Plus | Waveshare S3 1.85B | Waveshare S3 LCD 3.5 | UNIHIKER K10 | LilyGO 1.75 AMOLED | OLIGHKER 4.2 4C | WeatherXM WG1200 | OpenGND S1 | Wio Tracker L2 (IPS)* | Waveshare S3 RLCD 4.2 | LilyGO T-Embed CC1101 |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| Home-network tunnel | ✅ | — | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | Enabled (unverified) | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Enabled (unverified) | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | — | ✅ | Enabled (unverified) | Enabled | Enabled | Enabled (unverified) |
-| Shows status on | Light | Light | Screen | Screen | Screen | Text | LED matrix | Screen | E-paper | E-paper | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | Light ring | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | E-paper | Avatar | Avatar | IPS LCD | Avatar | Avatar |
-| Images from Muse | — | — | ✅ | ✅ | ✅ | — | 16×16, 1 bit | ✅ | Black and white | Four colours | Black and white | Six colours | Black and white | Four grays (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | Enabled (unverified) | — | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Enabled (unverified) | Unverified | Unverified | ✅ | ✅ | Enabled (unverified) | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | Four colours | ✅ | Enabled (unverified) | Enabled | Enabled (1-bit dithered) | Enabled (unverified) |
-| UI and settings | — | — | — | — | — | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental, no touch/menu key | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | No touch/menu key | ✅ | Enabled | ✅ | ✅ | ✅ | — | ✅ | ✅ | Enabled | Enabled, no touch/menu key | ✅, no touch |
-| Push-to-talk | — | — | — | — | — | — | — | — | — | BOOT | — | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | XIAO BOOT (checked) | ✅ | ✅ | ✅ | ✅ | — | Unverified | ✅ | ✅ | ✅ | Text replies | ✅ | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | Text replies (experimental) | ✅ | ✅ | ✅ | USR1 | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | With an added PDM or I2S mic | ✅ | — | — | ✅ | Text replies (experimental) | Screen mic | Screen microphone, front pad | ✅ | ✅ | ✅ | ✅ | ✅ | BOOT voice note checked | Screen mic (unverified) | BOOT (unverified) | ✅ | A (hold) | Text replies | — | Text replies | Knob | U/B | BOOT (unverified) | ✅ |
-| Speaker and mic | — | — | — | — | — | — | — | — | — | ES8311 | — | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | 16 kHz I2S (checked) | ✅ | ✅ | ✅ | ✅ | — | ES8311, ES7210 (mics unverified) | ✅ | ✅ | ✅ | ✅ | Mic ✅, speaker unverified | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | ES8311 mic (experimental) | ✅ | ✅ | ✅ | PDM mic, no speaker | ✅ | ✅ (unverified) | ✅ | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ✅ | ES8311 (experimental) | ES8311 / ES7210 | ES8311 and ES7210 (unverified) | ES8311, one mic | ES8389 | ES8311 | ES8311, ES7210 | MAX98357 amp, INMP441 mic | MAX98357A / NP0557 | ES8311, one mic | ES8311 / ES7210 (unverified) | ES8311 | NS4168 / ES7243E | — | — | Buzzer only | ES8311, ES7210 | ES8311 / ES7243E | ES8311 / ES7210 (unverified) | PDM mic, MAX98357A |
-| Air sensors | — | — | — | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | BMP390 + SX1262 LoRa (WS1001/WS1300) | — | — | — | — |
-| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | Built, not run | Not built | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| Touch | — | — | — | — | — | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Unverified | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | CST816S (unverified) | — | — | ✅ | — | ✅ | — | ✅ | CST816S | ✅ | — | ✅ | — | ✅ | CST226SE | GT911 | — | — |
-| Battery status | — | — | — | — | — | — | — | — | — | — | Voltage, estimated percent (unverified) | Voltage, estimated percent | Voltage, estimated percent (unverified) | BQ27220 %/mV and charging checked | — | — | — | ✅ | ✅ | ✅ | Voltage, estimated percent (unverified) | Voltage only (unverified) | Unverified | ✅ | Unverified | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | — | ✅ | Unverified | — | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | Voltage only | No charging state | Unverified | BQ27220 %/mV and charging (unverified) | — | Unverified | ✅ | ✅ | — | — | Unverified | BQ27220 percent, mV, charging | ✅ | — | Voltage and charging (SY6970) | — | — | Voltage, estimated percent, charging | — | — | — |
-| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | Off | On | On | On | On | On | On | On | On | On | On | On | On | On | On | On | Off | Off | On | On | On | Off | On | On (unverified) | On | On | On | Off | On | On | On | On | On | Off | On | On (unverified) | On | On | On | On | On | On (unverified) | On | On (unverified) | On | On | On | Off | Off (dual-boot `ota_1`) | On (unverified) | Off | On (unverified) | On (unverified) |
-| Buttons | BOOT | BOOT | BOOT | BOOT | BOOT | BOOT | BtnA | Top | BOOT | BOOT (talk/setup), PWR (tap: next page, hold: turn the screen) | Green | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | XIAO BOOT (talk/setup), hardware mute | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | Hold face (talk), BOOT, PWR | BOOT | BOOT (talk), hold face (talk) | BOOT, PWR (talk), KEY (talk) on top | BOOT (talk), PWR | Two | BOOT (talk), PWR | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (hold to talk, click to sleep/wake, turn to review) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | Front (talk/pairing) | BOOT/CONFIG (talk) | Blue top-right (talk), yellow top-left (speaker), red bottom-left (power); yellow talks and blue is the speaker with live calls and on the BLE gadget builds | Top-right (talk), top-left (speaker), power; swapped with live calls and on the BLE gadget builds | USR1 (talk/setup), USR2 (screen) | PWR (talk), RST | PWR (talk), RST | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT or on-screen mic (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | BOOT (talk), PWR | OK (talk), UP/DOWN (menu) | Touch; bottom power button | Front pad (talk), recessed BOOT (recovery) | K0 (talk), K1 (menu) | M (talk), R (menu), L (speaker), Q (power) | BOOT (talk), PWR | BOOT (talk), VOL- and VOL+ (menu) | BOOT (talk) | BOOT (talk/pairing) | Screen mic (talk); BOOT inside the case | BOOT (talk), PWR (hardware) | BOOT (talk) | A (talk), B (menu), BOOT (wake from power off) | BOOT (confirm/wake) | BOOT | Top (sleep/BLE/5s reset/10s WeatherXM), BOOT | Knob (talk), dial (volume), Settings, Return | U/B, WAKE | BOOT (talk), PWR (hardware) | Knob (talk), side, dial (menu) |
+| Feature | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | CYD (experimental) | C3 OLED 0.42 | CoreMatrix | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | Waveshare S3 ePaper 1.54G | reTerminal E1001 | reTerminal E1002 | reTerminal E1003 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | reSpeaker XVF3800 (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 1.46 | Waveshare S3 1.43 | Waveshare S3 1.43C | Waveshare S3 2.16 | Waveshare S3 2.06 | AIPI Lite | Waveshare C6 1.8 | Waveshare S3 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | Cardputer v1.1 | AtomS3 (experimental) | BOX-3 | StopWatch | TriviaPOD* | XIAO S3 1.47 | XIAO AMOLED 2.05* | XIAO AMOLED 1.75* | XIAO AMOLED 2.16* | CoreS3 | CoreS3 Lite (experimental) | Stack-Chan | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | Waveshare LCD 3.49 | AI Passport | EchoEar-2ST* | ESP-VoCat v1.2* | ATK BOX | ATK BOX2 | Waveshare P4 3.5 | Waveshare P4 4.3 (experimental) | RoRoLee | Waveshare S3 1.9 | SpotPear v1.0 (experimental) | SmartRing-Plus | Waveshare S3 1.85B | Waveshare S3 LCD 3.5 | UNIHIKER K10 | LilyGO 1.75 AMOLED | Satellite1 (experimental) | OLIGHKER 4.2 4C | WeatherXM WG1200 | OpenGND S1 | Wio Tracker L2 (IPS)* | Waveshare S3 RLCD 4.2 | LilyGO T-Embed CC1101 |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Home-network tunnel | ✅ | — | — | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | Enabled (unverified) | ✅ | ✅ | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | Enabled | Enabled | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Enabled (unverified) | ✅ | Enabled (unverified) | Enabled | Enabled | ✅ | ✅ | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | Enabled (unverified) | — | ✅ | Enabled (unverified) | Enabled | Enabled | Enabled (unverified) |
+| Shows status on | Light | Light | Screen | Screen | Screen | Text | LED matrix | Screen | E-paper | E-paper | E-paper | E-paper | E-paper | E-paper | Light ring | RGB LED | Light ring | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Avatar | Light ring | E-paper | Avatar | Avatar | IPS LCD | Avatar | Avatar |
+| Images from Muse | — | — | ✅ | ✅ | ✅ | — | 16×16, 1 bit | ✅ | Black and white | Four colours | Black and white | Six colours | Black and white | Four grays (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Enabled (unverified) | ✅ | Enabled (unverified) | ✅ | — | Enabled (unverified) | — | ✅ | ✅ | ✅ | — | — | — | ✅ | ✅ | Enabled (unverified) | Enabled | Enabled | Enabled | Enabled | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | — | Enabled | Enabled (unverified) | Unverified | Unverified | ✅ | ✅ (unverified) | ✅ | Enabled (unverified) | Enabled | Enabled (unverified) | Enabled | ✅ | Enabled (unverified) | Enabled (unverified) | — | Four colours | ✅ | Enabled (unverified) | Enabled | Enabled (1-bit dithered) | Enabled (unverified) |
+| UI and settings | — | — | — | — | — | — | — | — | — | — | — | — | — | Basic navigation checked | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | Experimental, no touch/menu key | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | Experimental | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | ✅ | Experimental | Experimental | Enabled (unverified) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | No touch/menu key | ✅ | Enabled | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | Enabled | Enabled, no touch/menu key | ✅, no touch |
+| Push-to-talk | — | — | — | — | — | — | — | — | — | BOOT | — | — | — | AI voice note checked; screen mic unverified | ✅ | XIAO BOOT | XIAO BOOT (checked) | ✅ | ✅ | ✅ | ✅ | — | Unverified | ✅ | ✅ | ✅ | Text replies | ✅ | Text replies | ✅ | ✅ | ✅ | Text replies (experimental) | Text replies (experimental) | Text replies (experimental) | ✅ | ✅ | ✅ | USR1 | ENTER | ENTER | ENTER | ✅ | ✅ (unverified) | ✅ | ✅ | ✅ | — | With an added PDM or I2S mic | ✅ | — | — | ✅ | Text replies (experimental) | Screen mic | Screen microphone, front pad | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | BOOT voice note checked | Screen mic (unverified) | BOOT (unverified) | ✅ | A (hold) | Text replies | Action button | — | Text replies | Knob | U/B | BOOT (unverified) | ✅ |
+| Speaker and mic | — | — | — | — | — | — | — | — | — | ES8311 | — | — | — | PDM voice note checked, no speaker | ✅ | 16 kHz I2S | 16 kHz I2S (checked) | ✅ | ✅ | ✅ | ✅ | — | ES8311, ES7210 (mics unverified) | ✅ | ✅ | ✅ | ✅ | Mic ✅, speaker unverified | ✅ | ✅ | ✅ | Buzzer and mic | ES8311 (experimental) | PDM mic, NS4168 (experimental) | ES8311 mic (experimental) | ✅ | ✅ | ✅ | PDM mic, no speaker | ES8311 / ES7243E | ES8311 / ES7243E | ES8311 / ES7243E | ✅ | ✅ (unverified) | ✅ | ✅ | ES8311 | — | Speaker (NS4168), no mic | ES8311, ES7210 | — | — | ✅ | ES8311 (experimental) | ES8311 / ES7210 | ES8311 and ES7210 (unverified) | ES8311, one mic | ES8389 | ES8311 | ES8311, ES7210 | ES8311, ES7210 | MAX98357 amp, INMP441 mic | MAX98357A / NP0557 | ES8311, one mic | ES8311 / ES7210 (unverified) | ES8311 | NS4168 / ES7243E | — | 48 kHz I2S | — | Buzzer only | ES8311, ES7210 | ES8311 / ES7243E | ES8311 / ES7210 (unverified) | PDM mic, MAX98357A |
+| Air sensors | — | — | — | — | — | — | — | D1S, D1Pro | — | Temperature, humidity | Temperature, humidity | Temperature, humidity | — | Temperature, humidity | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | BMP390 + SX1262 LoRa (WS1001/WS1300) | — | — | — | — |
+| Video from a phone (`MUSE_VIDEO=1`) | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | ✅ | Built, not run | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | Built, not run | Not built | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| Touch | — | — | — | — | — | — | — | — | — | — | — | — | — | GT911 (checked on one unit) | — | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Unverified | ✅ | ✅ | — | ✅ | ✅ | ✅ | ✅ | — | — | — | — | — | ✅ | ✅ | ✅ | ✅ | CST820 | CST820B | CST9220 | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | ✅ | ✅ | ✅ | — | ✅ | CST816S (unverified) | — | — | ✅ | ✅ | — | ✅ | — | ✅ | CST816S | ✅ | — | ✅ | — | — | ✅ | CST226SE | GT911 | — | — |
+| Battery status | — | — | — | — | — | — | — | — | — | — | Voltage, estimated percent (unverified) | Voltage, estimated percent | Voltage, estimated percent (unverified) | BQ27220 %/mV and charging checked | — | — | — | ✅ | ✅ | ✅ | Voltage, estimated percent (unverified) | Voltage only (unverified) | Unverified | ✅ | Unverified | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | — | — | ✅ | Unverified | — | Voltage and percent (unverified) | Voltage and percent (unverified) | Voltage and percent (unverified) | ✅ | ✅ | ✅ | ✅ | Voltage only | — | — | Percent only | — | Voltage only (unverified) | Voltage only | No charging state | Unverified | BQ27220 %/mV and charging (unverified) | — | Unverified | ✅ | Voltage, estimated percent (unverified) | ✅ | — | — | Unverified | BQ27220 percent, mV, charging | ✅ | — | Voltage and charging (SY6970) | — | — | — | Voltage, estimated percent, charging | — | — | — |
+| Over-the-air updates | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | Off | On (checked on one unit) | Off | Off | Off | On | On | On | On | On | On | On | On | On | On | On | On | On | On | On | Off | Off | Off | On | On | On | Off | On (unverified) | On (unverified) | On (unverified) | On | On (unverified) | On | On | On | Off | On | On | On | On | On | Off | On | On (unverified) | On | On | On | On (unverified) | On | On | On (unverified) | On | On (unverified) | On | On | On | Off | Off | Off (dual-boot `ota_1`) | On (unverified) | Off | On (unverified) | On (unverified) |
+| Buttons | BOOT | BOOT | BOOT | BOOT | BOOT | BOOT | BtnA | Top | BOOT | BOOT (talk/setup), PWR (tap: next page, hold: turn the screen) | Green | Green | Green | AI (talk/setup); Up/Down wake | Centre (talk), dial | XIAO BOOT (talk/setup) | XIAO BOOT (talk/setup), hardware mute | PWR (talk), BOOT | BOOT (talk), PWR | Hold face (talk), BOOT | Hold face (talk), BOOT, PWR | BOOT | BOOT (talk), hold face (talk) | BOOT, PWR (talk), KEY (talk) on top | BOOT (talk), PWR | Two | BOOT (talk), PWR | BOOT (talk), PWR | BOOT (talk), PWR | Wheel (hold to talk, click to sleep/wake, turn to review) | Front (talk), side (menu), PWR | Front (talk), side (menu), PWR | GO/Space (talk), Esc/Enter/arrows (menu) | GO/Space (talk), Esc/Enter/arrows (menu) | Front (talk/pairing) | BOOT/CONFIG (talk) | Blue top-right (talk), yellow top-left (speaker), red bottom-left (power); yellow talks and blue is the speaker with live calls and on the BLE gadget builds | Top-right (talk), top-left (speaker), power; swapped with live calls and on the BLE gadget builds | USR1 (talk/setup), USR2 (screen) | ENTER (talk), BACK (sleep; hold: power off), XIAO BOOT | ENTER (talk), BACK (sleep; hold: power off), XIAO BOOT | ENTER (talk), BACK (sleep; hold: power off), XIAO BOOT | PWR (talk), RST | PWR (talk), RST | PWR (talk), RST | Touch BtnB (talk), PWR | BOOT (talk) | BOOT | BOOT or on-screen mic (talk) | BOOT (talk), Vol+/Vol- (menu) | BOOT (flash only) | Screen only | BOOT (talk), PWR | OK (talk), UP/DOWN (menu) | Touch; bottom power button | Front pad (talk), recessed BOOT (recovery) | K0 (talk), K1 (menu) | M (talk), R (menu), L (speaker), Q (power) | BOOT (talk), PWR | BOOT (talk), screen microphone | BOOT (talk), VOL- and VOL+ (menu) | BOOT (talk) | BOOT (talk/pairing) | Screen mic (talk); BOOT inside the case | BOOT (talk), PWR (hardware) | BOOT (talk) | A (talk), B (menu), BOOT (wake from power off) | BOOT (confirm/wake) | Action (talk/setup), Vol±, hardware mute | BOOT | Top (sleep/BLE/5s reset/10s WeatherXM), BOOT | Knob (talk), dial (volume), Settings, Return | U/B, WAKE | BOOT (talk), PWR (hardware) | Knob (talk), side, dial (menu) |
 
 *ESP-VoCat v1.2 entries describe the experimental firmware profile. See the [validation notes](echoear-setup.md#vocat-v12-validation).
 
@@ -207,6 +212,10 @@ BQ27220 readings and charging indicator were checked. The contributor also
 confirms FAT SD hotplug, battery-only Power off/wake, Muse OTA and a standby
 current measurement. The measured value and conditions will be added when
 provided; factory-equivalent low-power behaviour is not claimed.
+
+*XIAO AMOLED entries: on one unit of each module, boot, the display's
+orientation, touch, Chinese captions and the mic's self-test checked; voice
+turns, sleep and battery readings not yet.
 
 *EchoEar-2ST entries describe the one measured unit, tested on hardware for
 pairing, touch, recording and playback, sleep and wake, and reconnect. See
@@ -235,7 +244,7 @@ overlay
 checks, ATT MTU 247 and first-boot volume 50) to try it (of them, only the
 Voice PE has been built with it, and none run). Offline clips need
 `partitions_muse.csv`, so the StickS3, StickC Plus2 and Voice PE don't offer
-them. The Cardputer ADV has no PSRAM.
+them. The Cardputer ADV and v1.1 have no PSRAM.
 
 The Waveshare C6 has no PSRAM, so it can't run BLE audio beside Wi-Fi and the
 Muse session. Its BLE-only build (`tools/muse/board.sh build c6ble`, the
@@ -261,9 +270,9 @@ slot, so it has no OTA. Its contributor reports a band of noise along the
 bottom of the screen that isn't diagnosed yet, so the bottom status bar and the
 bottom of large images may not show.
 
-Boards without PSRAM (the ideaspark, the C3 OLED, the CYD, the C6 boards, the Cardputer ADV, AtomS3 and the AI Passport) don't have room for
+Boards without PSRAM (the ideaspark, the C3 OLED, the CYD, the C6 boards, the Cardputer ADV and v1.1, AtomS3 and the AI Passport) don't have room for
 the home-network tunnel. Muse can still reach and control them once the
-control session is up. The Waveshare C6, Cardputer ADV, AtomS3 and AI Passport also can't hold their own voice
+control session is up. The Waveshare C6, Cardputer ADV and v1.1, AtomS3 and AI Passport also can't hold their own voice
 session, so push-to-talk sends your voice note over its control session to the
 Muse it's paired with, and the reply scrolls past as text. It can't show images either: the UI holds a whole image in
 PSRAM, where the ideaspark draws one straight to its screen.
@@ -293,6 +302,12 @@ readings to the ESP32-S3. The D1S and D1Pro have CO2 and tVOC sensors built
 in, and temperature and humidity come from the Grove AHT20 in the box (plug it
 in). Muse reads them all at once with `sensors.read`. This needs Seeed's stock
 RP2040 firmware.
+
+The Indicator's RGB panel reads its PSRAM frame buffer through two 20-line
+DMA bounce buffers in internal RAM (38,400 bytes in all), which keep the
+panel fed while Wi-Fi and other tasks share PSRAM. Checked on one Indicator
+D1: a static 480×480 page with thin coloured lines stays steady while Wi-Fi
+is busy.
 
 The reTerminal E1001 uses black and white for its status screen and standard
 image commands. The panel keeps its picture without power. It shows a still
@@ -388,7 +403,8 @@ current. The numeric current value and measurement conditions will be
 recorded when supplied.
 Back up factory firmware and any device-specific data before flashing.
 
-The optional `reterminal-sticky-link` profile uses the same SSD1677 and SHT40
+The optional `reterminal-sticky-link` profile uses the same panel (an SSD1677,
+or an SSD2677 on newer units, told apart at boot) and SHT40
 for a Link-only status screen with four-level grayscale images. It has no Muse
 settings, touch, microphone, battery gauge or SD mounting. Its separate build
 directory and overlay must not be reused for the full UI. On one unit, the
@@ -408,7 +424,7 @@ selected page while automatic reply playback finishes. The latest reply stays
 in RAM until the next turn's reply replaces it or the board restarts; up to
 32 KB of reply text is retained. Automatic captions still show the first 1 KB
 of each message, as on other boards. Sleeping closes the review. With Muse's
-own voice session turned off (`CONFIG_MUSE_HATCH`), replies come over Home
+own voice session turned off (`CONFIG_MUSE_VOICE_SESSION`), replies come over Home
 Link's session and review keeps the first 1 KB of each. With live calls
 (`CONFIG_MUSE_REALTIME_VOICE`), letting go within 300 ms of push-to-talk
 starting starts a call, as a tap does on other boards.
@@ -521,11 +537,17 @@ can't do this for you: it stops while the S3 is in download mode (M5PM1
 datasheet). Settings are one
 swipe left from Muse. Icon-only physical hints (microphone, speaker/mute and
 power) stay beside the rim on the face, reply and pairing views, but are hidden
-in settings so they don't cover controls. Speaker/mute follows the saved
-speaker setting; the microphone brightens while recording. The green PMIC
-power LED is off on battery and on with USB power, updated at boot and with
-the normal battery readings (including while the screen sleeps). This changes
-only M5PM1 `PWR_CFG` (`0x06`) bit 4, preserving charging and the power rails.
+in settings so they don't cover controls, and under a heard reply's lines.
+Settings > Display > Rotation sets the screen up for a watch turned 90°
+clockwise, upside down or 90° counterclockwise (the panel turns its own
+addressing, so video follows, but only an upright screen is timed against the
+panel's tearing-effect line). Touch, those hints and the keys' names in
+Settings turn with it, and the watch restarts to apply it. Speaker/mute
+follows the saved speaker setting; the microphone brightens while
+recording. The green PMIC power LED is off on battery and on with USB
+power, updated at boot and with the normal battery readings (including
+while the screen sleeps). This changes only M5PM1 `PWR_CFG` (`0x06`) bit 4,
+preserving charging and the power rails.
 M5's IO expander (M5IOE1) switches the panel and touch resets, audio power
 and the amp; its power chip (M5PM1) reads the battery, charger and red key's
 live state (register `0x48`, bit 0). Asleep on battery, the OLED's rail
@@ -557,6 +579,30 @@ sleeps and wakes the screen.** It has a microphone and no speaker, so replies
 are read on screen. The IMU, MicroSD slot and battery input aren't used, and
 OTA is off. Pairing, push-to-talk, touch settings, screen sleep and power off
 were checked on one unit. Its [setup guide](seeed-xiao-s3-147.md) has the pins.
+
+The Seeed XIAO AMOLED Display carries a XIAO ESP32-S3 Plus and takes one of
+several CO5300 AMOLED modules on the same FPC, all driven by one board file:
+`xiao-amoled-205` is for the 2.05" 368×448 module and `xiao-amoled-175` for
+the 1.75" 466×466 round one, both with CST820 touch, and `xiao-amoled-216`
+for the 2.16" 480×480 square one with CST9220 touch. **ENTER is push-to-talk and pairing
+confirmation, BACK sleeps the screen (held, powers off)**; both are on the carrier's PCA9535, whose
+interrupt wakes the chip from light sleep while the screen is off on battery
+(the panel's VCI and VBAT rails are off then). An ES8311 drives the NS4150B
+amp and an ES7243E records the mic. The battery is read through a divider the
+expander switches in; the XIAO's charger reports nothing, so USB is only known
+when a host enumerates the chip's own USB port. There's no power latch: Power
+off sleeps until ENTER or BACK is pressed, and the slide switch cuts the battery. The RTC, IMU,
+magnetometer and SD slot aren't used. The Chinese/Japanese caption font
+is opt-in (`CONFIG_MUSE_CJK_FONT=y` in an overlay; add
+`CONFIG_MUSE_CJK_FONT_NOTO=y` for the smaller Noto variant). The 2.05"'s CO5300 init and 16-column offset
+come from Waveshare's 368×448 CO5300 example, the 1.75"'s from the StopWatch
+(the same 466 px panel, offset 6), the 2.16"'s from Waveshare's 2.16 BSP
+(the same panel and touch). Each module sits its own way in the
+enclosure: the 2.05" is drawn turned 180°, the 2.16" 90° clockwise, the 1.75"
+as it is. A stray line along the
+left or right edge means a module's offset differs. It enumerates as the chip's own USB serial port:
+`tools/muse/board.sh flash xiao-amoled-205` (or `xiao-amoled-175`,
+`xiao-amoled-216`).
 
 The M5Stack CoreS3 runs on Espressif's
 [BSP](https://github.com/espressif/esp-bsp/tree/master/bsp/m5stack_core_s3),
@@ -591,7 +637,7 @@ WS2812C RGB LEDs driven by a PY32L020 I2C base expander, and an integrated
 550 mAh battery. The firmware features expressive pan/tilt micro-movements
 synced with Muse's conversational states (listening, thinking, speaking) with
 pitch stall protection, and an on-screen mic for touch-to-talk. To preserve battery life and prevent overheating, servo holding torque
-is automatically released after ~1.4 s in idle, and the LEDs power down.
+is automatically released after ~1.4 s in idle, and the LEDs go dark.
 The base battery powers the system via the M-Bus connector; ensure the base is firmly
 seated and its physical power switch is ON. See [Stack-Chan setup](m5stack-stackchan.md) for detailed hardware setup, kinematics, and serial configuration. Build with `tools/muse/board.sh build stackchan`, then flash with `tools/muse/board.sh flash stackchan`.
 
@@ -717,8 +763,8 @@ tools/muse/board.sh build c6-206
 tools/muse/board.sh flash c6-206 /dev/cu.usbmodemXXXX
 ```
 
-Set your SDK token in `build-muse-waveshare-c6-206/sdkconfig` before building
-(see the main README). The board has 16 MB flash and no PSRAM, so it uses
+Put your SDK token in its own file before building (the main README's
+Build). The board has 16 MB flash and no PSRAM, so it uses
 Link's session for voice notes with text replies. Images, the home-network
 tunnel, and spoken replies are not supported by this profile. The IMU and RTC
 are not exposed by this port. Battery life and suspend behavior need on-device
@@ -771,6 +817,42 @@ Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/s3lcd35-MAC.bin`
 sequence follow xiaozhi-esp32's esp32-s3-touch-lcd-3.5 board and Waveshare's
 schematic.
 
+## Cardputer v1.1 port
+
+Experimental v1.1-only port (K132-V11), tested on a unit with ESP-IDF 6.0.3.
+Supports the display, keyboard, BLE/Wi-Fi pairing, voice notes and text
+replies. It has the ADV's chip, flash, screen and GO button, but a 74HC138
+key matrix instead of the TCA8418 and an NS4168 speaker amp and SPM1423 PDM
+mic instead of the ES8311. The speaker's word select and the mic's clock share
+GPIO43, so the board hands the pin to the mic while you talk and back to the
+speaker after.
+
+- Hold **Space/GO** to talk. **Esc** (`` ` ``) opens/closes the menu or goes
+  back; **Enter** selects and confirms pairing.
+- **Up/Down** (`;`/`.`) navigate; **Left/Right** (`,`/`/`) change values,
+  with or without Fn. Typing chat messages is not supported.
+- Menu power-off enters deep sleep; **GO** wakes it. Use the side switch
+  for physical power-off.
+
+Replies may be shortened; use the Muse app for the full conversation.
+Spoken replies, images, the home-network tunnel, battery telemetry and
+extra peripherals (SD, IR, expansion) are not supported.
+
+Put your SDK token in its own file (the main README's Build). Build with
+`tools/muse/board.sh build cardputer-v11` and flash with
+`tools/muse/board.sh flash cardputer-v11 PORT`. To enter download mode,
+switch off, hold GO while connecting USB, then release GO.
+
+Back up the original 8 MB firmware before flashing; keep it outside Git:
+
+```sh
+tools/flash_backup.py cardputer-v11 --chip esp32s3 -p PORT 0 0x800000
+```
+
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/cardputer-v11-MAC.bin`. In Muse, turn on
+**Allow community devices** (Settings > Devices > Developer mode), add the
+device, then press Enter.
+
 ## Cardputer ADV port
 
 Experimental ADV-only port, tested with ESP-IDF 6.0.1. Supports the display,
@@ -787,8 +869,8 @@ Replies may be shortened; use the Muse app for the full conversation.
 Spoken replies, images, the home-network tunnel, battery telemetry and
 extra peripherals (SD, IMU, IR, expansion) are not supported.
 
-Set your SDK token in `build-muse-m5stack-cardputer-adv/sdkconfig` (ignored
-by Git). Build with `tools/muse/board.sh build cardputer-adv` and flash with
+Put your SDK token in its own file (the main README's Build). Build with
+`tools/muse/board.sh build cardputer-adv` and flash with
 `tools/muse/board.sh flash cardputer-adv PORT`. To enter download mode,
 switch off, hold GO while connecting USB, then release GO.
 
@@ -950,7 +1032,7 @@ reconnects. Replies may be shortened; use the Muse app for the full
 conversation. Spoken replies,
 images, the home-network tunnel, OTA and the charging state are not supported.
 
-Set your SDK token in `build-muse-ai-passport/sdkconfig` (ignored by Git).
+Put your SDK token in its own file (the main README's Build).
 Build with `tools/muse/board.sh build ai-passport` and flash with
 `tools/muse/board.sh flash ai-passport PORT`. The stock firmware's NVS layout
 differs, so erase the flash first
@@ -1047,6 +1129,7 @@ board's overlays, in order:
 | Waveshare S3 e-Paper 1.54G | `esp32s3` | [`devices/sdkconfig.waveshare-s3-epaper-154g`](sdkconfig.waveshare-s3-epaper-154g) | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | `esp32s3` | [`devices/sdkconfig.reterminal-e1001`](sdkconfig.reterminal-e1001) | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | `esp32s3` | [`devices/sdkconfig.reterminal-e1002`](sdkconfig.reterminal-e1002) | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1002, daily wake | `esp32s3` | [`devices/sdkconfig.reterminal-e1002`](sdkconfig.reterminal-e1002), then [`devices/sdkconfig.reterminal-e1002-daily`](sdkconfig.reterminal-e1002-daily) | `tools/board.sh reterminal-e1002-daily build` |
 | Seeed reTerminal E1003 | `esp32s3` | [`devices/sdkconfig.reterminal-e1003`](sdkconfig.reterminal-e1003) | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.reterminal-sticky`](sdkconfig.reterminal-sticky) | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | `esp32s3` | [`devices/sdkconfig.reterminal-sticky-link`](sdkconfig.reterminal-sticky-link) | `tools/board.sh reterminal-sticky-link build` |
@@ -1079,6 +1162,7 @@ board's overlays, in order:
 | SenseCAP Watcher | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-sensecap-watcher`](sdkconfig.muse-sensecap-watcher) | by hand |
 | SenseCAP Watcher, Muse Gadget (SCW1) | `esp32s3` | the Watcher's, then [`devices/sdkconfig.muse-sensecap-watcher-gadget`](sdkconfig.muse-sensecap-watcher-gadget) | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-sticks3`](sdkconfig.muse-m5stack-sticks3) | by hand |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-crowpanel-advance-43`](sdkconfig.muse-crowpanel-advance-43) | `tools/muse/board.sh build crowpanel-43` |
@@ -1086,6 +1170,9 @@ board's overlays, in order:
 | M5Stack TriviaPOD (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-triviapod`](sdkconfig.muse-m5stack-triviapod) | `tools/muse/board.sh build triviapod` |
 | Seeed Wio Tracker L2 (IPS) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-wio-tracker-l2`](sdkconfig.muse-seeed-wio-tracker-l2) | `tools/muse/board.sh build l2` |
 | Seeed XIAO ESP32-S3 1.47 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-xiao-s3-147`](sdkconfig.muse-seeed-xiao-s3-147) | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED 2.05 (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-xiao-amoled-205`](sdkconfig.muse-seeed-xiao-amoled-205) | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED 1.75 (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-xiao-amoled-175`](sdkconfig.muse-seeed-xiao-amoled-175) | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED 2.16 (experimental) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-seeed-xiao-amoled-216`](sdkconfig.muse-seeed-xiao-amoled-216) | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-cores3`](sdkconfig.muse-m5stack-cores3) | `tools/muse/board.sh build cores3` |
 | M5Stack CoreS3 Lite | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-cores3lite`](sdkconfig.muse-m5stack-cores3lite) | `tools/muse/board.sh build cores3lite` |
 | M5Stack Stack-Chan | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-stackchan`](sdkconfig.muse-m5stack-stackchan) | `tools/muse/board.sh build stackchan` |
@@ -1094,6 +1181,7 @@ board's overlays, in order:
 | Waveshare ESP32-S3-Touch-LCD-1.28 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd128`](sdkconfig.muse-waveshare-s3-lcd128) | `tools/muse/board.sh build lcd128` |
 | Waveshare ESP32-S3-Touch-LCD-3.49 V2 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd349`](sdkconfig.muse-waveshare-s3-lcd349) | `tools/muse/board.sh build lcd349` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `esp32p4` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-p4-lcd35`](sdkconfig.muse-waveshare-p4-lcd35) | `tools/muse/board.sh build p4lcd35` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | `esp32p4` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-p4-lcd43`](sdkconfig.muse-waveshare-p4-lcd43) | `tools/muse/board.sh build p4lcd43` |
 | SpotPear ESP32-AI-1.28 v1.0 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-spotpear-esp32-ai-128`](sdkconfig.muse-spotpear-esp32-ai-128) | `tools/muse/board.sh build spotpear` |
 | Waveshare S3 LCD 3.5 status screen | `esp32s3` | [`devices/sdkconfig.waveshare-s3-lcd-35`](sdkconfig.waveshare-s3-lcd-35) | `tools/board.sh waveshare-s3-lcd-35 build` |
 | Waveshare S3 LCD 3.5 (UI) | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-waveshare-s3-lcd-35`](sdkconfig.muse-waveshare-s3-lcd-35) | `tools/muse/board.sh build s3lcd35` |
@@ -1128,7 +1216,7 @@ for its experimental phone clips (ESP32-S3 and S31). See
 [avatar sources](../docs/avatar-sources.md).
 
 To flash, add `-p PORT flash` with the same arguments. Boards with the full UI need 16 MB
-of flash or more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Passport and Waveshare 1.43C, whose overlays switch
+of flash or more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passport and Waveshare 1.43C, whose overlays switch
 to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
@@ -1215,8 +1303,8 @@ mics; the speaker amp is on GPIO46 and the codecs' LDO on GPIO18.
 Battery is the vendor demo's divider on GPIO4 with the charge pin on
 GPIO7; no PMU, so Settings' power off deep-sleeps and BOOT wakes it.
 
-Set your SDK token in `build-muse-waveshare-s3-143c/sdkconfig` before
-building (see the main README). Build and flash with
+Put your SDK token in its own file before
+building (the main README's Build). Build and flash with
 `tools/muse/board.sh build|flash 143c`.
 
 Flashed on hardware (2026-10-17): Link heartbeats with BLE advertising,

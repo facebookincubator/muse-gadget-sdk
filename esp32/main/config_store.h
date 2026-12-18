@@ -76,6 +76,11 @@ bool config_store_encrypted(void);
 
 bool config_get_str(const char *key, char *out, size_t buf_size);
 bool config_set_str(const char *key, const char *value);
+
+// What frees NVS for a setting that doesn't fit (ESP_ERR_NVS_NOT_ENOUGH_SPACE): diagnostics, never a
+// setting. True: it freed something, so the write goes again, once. NULL (the default): nothing does.
+typedef bool (*config_make_room_t)(void);
+void config_store_set_make_room(config_make_room_t make_room);
 bool config_erase_key(const char *key);
 config_key_lookup_t config_key_lookup(const char *key);
 
@@ -284,7 +289,9 @@ bool config_mark_setup_committing(void);
 // Until then rollback copies the old values back, and so does recover at
 // boot after a power loss, so the device is never left with parts of two
 // setups. Wi-Fi networks are not part of it. config_clear_pairing() and
-// config_clear_setup() erase the journal first.
+// config_clear_setup() erase the journal first. begin refuses while an earlier
+// owner change's marks (app.c's owner_wipe and mg_q_forget) are still there or
+// can't be read: that cleanup is owed first (boot does it).
 bool config_reprovision_begin(void);
 bool config_reprovision_open(void);
 // The journal as one read tells it (a read that fails is tried once more):
@@ -296,7 +303,10 @@ typedef enum {
 } config_journal_t;
 config_journal_t config_reprovision_state(void);
 bool config_reprovision_commit(void);
-// true once no journal is open (the old values are back, or none was open).
+// true once no journal is open (the old values are back, or none was open). The marks a re-setup's commit wrote
+// before the commit point (app.c's owner_wipe and mg_q_forget) are erased too, verified, before the journal goes;
+// recover clears them the same way. A token update's journal leaves them, at once or at boot (config_set_token_pair()).
+// A journal whose kind (rp_token) can't be read stays open: false, the marks left as they are.
 bool config_reprovision_rollback(void);
 typedef enum {
     CONFIG_RECOVER_NONE = 0,       // no journal was open
@@ -305,3 +315,8 @@ typedef enum {
 } config_recover_t;
 // At boot, before anything reads the setup.
 config_recover_t config_reprovision_recover(void);
+// After boot's recovery: whether the owner change's marks beside the journal (app.c's owner_wipe and mg_q_forget)
+// count now. True once it found no journal open, or put back a token update's (which leaves an earlier owner change's
+// marks); false before it ran, while a journal is still open or unread, and once it put a re-setup back (its rollback
+// erased that setup's marks, verified, and none begins beside owed ones).
+bool config_reprovision_marks_count(void);

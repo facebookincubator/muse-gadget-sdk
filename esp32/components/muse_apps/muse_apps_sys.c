@@ -162,6 +162,9 @@ int32_t gadget_muse_caption(wasm_exec_env_t env, void *buf, uint32_t buf_size)
     uint32_t version = 0;
     muse_state_caption(caption, sizeof(caption), &version);
     size_t n = strlen(caption);
+    if (n && buf_size > 1) {
+        muse_state_caption_shown();   /* the app received its text to present: a pending hint's stay runs */
+    }
     if (buf_size) {
         size_t k = n < buf_size - 1 ? n : buf_size - 1;
         memcpy(buf, caption, k);

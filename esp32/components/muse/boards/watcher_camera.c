@@ -37,7 +37,7 @@
 #include "muse_board.h"
 #include "muse_state.h"
 #include "muse_ui.h"
-#include "rom/tjpgd.h"
+#include "rom/tjpgd.h"   /* the ROM's decoder: the only global jd_* an image links (cmake/rom_tjpgd.cmake) */
 
 /*
  * The Watcher's camera.capture and live preview, on the board's camera

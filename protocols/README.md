@@ -266,9 +266,10 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
     before the flag stored either form, so the board erases it: every board
     set up before version 2 is set up again once.
 
-  A record that's missing its id or can't be read fails closed into a new
-  setup, never a token used under an id it wasn't issued for. Apps pass the id
-  through. A credentials-only gadget registers no
+  A record that reads but names no id fails closed into a new setup, never a
+  token used under an id it wasn't issued for. One that can't be read is not
+  that: it erases nothing and sends no device token until it reads, as above.
+  Apps pass the id through. A credentials-only gadget registers no
   node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new
@@ -283,17 +284,26 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   made with the old K on a live musegadgets connection no longer counts. A
   setup that fails or is abandoned before the commit (a refused
   `provision_v2`, a storage error, a timeout, a disconnect, a power loss)
-  leaves the old token pair and K, and the gadget stays set up. Nothing has
+  leaves the old token pair and K, and the gadget stays set up. On an ESP32
+  gadget, one that commits but can't finish erasing what the last owner left
+  beside the setup answers `error_storage` too: their pair is gone by then, so
+  the gadget unpairs rather than keep a setup the app was told wasn't stored
+  (if even the unpair can't be stored yet, it's held and finished before
+  anything else is saved). Nothing has
   to be forgotten, reset or cleared first; hold-to-reset and clear (the
   token proof's, or the sealed session's on a device that declares
   `mg_session_cap_sealed_clear`) still work. ESP32 gadgets keep the old
   setup aside in a journal until the commit (`config_store.h`), Zephyr
-  gadgets in a second slot. A session whose `provision_v2`
+  gadgets in a second slot. A Zephyr gadget whose commit holds but can't
+  finish erasing the last owner's settings answers `error_storage` and
+  unpairs, ending that session; while their settings, or the set itself,
+  can't be erased it keeps the new set with that erase owed, and saves
+  neither settings nor the clock until it's done. A session whose `provision_v2`
   committed (`auth_ok` went out) is used up: another `provision_v2` on it
   gets `error_pairing_confirm_required` and changes nothing, so every setup,
   first or again, takes a new `pairing_client_hello` and a new confirmation. An
-  attempt that failed committed nothing, and its session may try again where
-  the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
+  attempt that failed keeps nothing of itself, and its session may try again
+  where the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
 - **The press.** `pairing_policy` is always `confirm_press`. Setup and
   re-setup are confirmed by one press on the unit: one press of the confirm
   key named on the screen or in the docs ("Press <key> to pair"), or on
@@ -372,7 +382,9 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
 Automated tests have nobody to press the button. Bench builds take the
 press on their USB serial console, which asks for the same physical access:
 they print `@pair.pending` when a confirmation starts waiting and confirm on
-the line `>pair.confirm` (answering `@pair.confirm confirmed`, or `none`).
+the line `>pair.confirm` (answering `@pair.confirm confirmed`, or `none`;
+`consumed` when the press was taken but confirmed nothing, such as one made
+before the prompt was on show or while a takeover's hello is answered).
 ESP32 boards with the Muse UI built with `MUSE_BENCH=1` and the Zephyr
 bench build have it, so rigs flash ESP32 boards with
 `MUSE_BENCH=1 tools/muse/board.sh flash <board>`; other builds answer

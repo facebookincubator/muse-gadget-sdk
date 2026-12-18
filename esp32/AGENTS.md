@@ -59,12 +59,14 @@ before adding a feature to one.
 | Seeed SenseCAP Indicator | `esp32s3` | `devices/sdkconfig.sensecap-indicator` | `tools/board.sh sensecap-indicator` |
 | Seeed reTerminal E1001 | `esp32s3` | `devices/sdkconfig.reterminal-e1001` | `tools/board.sh reterminal-e1001` |
 | Seeed reTerminal E1002 | `esp32s3` | `devices/sdkconfig.reterminal-e1002` | `tools/board.sh reterminal-e1002` |
+| Seeed reTerminal E1002, daily wake (battery) | `esp32s3` | `devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily` | `tools/board.sh reterminal-e1002-daily` |
 | Seeed reTerminal E1003 | `esp32s3` | `devices/sdkconfig.reterminal-e1003` | `tools/board.sh reterminal-e1003` |
 | Seeed reTerminal Sticky (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.reterminal-sticky` | `tools/board.sh reterminal-sticky` |
 | Seeed reTerminal Sticky Link status (experimental) | `esp32s3` | `devices/sdkconfig.reterminal-sticky-link` | `tools/board.sh reterminal-sticky-link` |
 | Home Assistant Voice Preview Edition | `esp32s3` | `devices/sdkconfig.home-assistant-voice` | `tools/board.sh home-assistant-voice` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-lite` | `tools/board.sh seeed-respeaker-lite` |
 | Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-xvf3800` | `tools/board.sh seeed-respeaker-xvf3800` |
+| FutureProofHomes Satellite1 (experimental) | `esp32s3` | `devices/sdkconfig.satellite1` | `tools/board.sh satellite1` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c` | manual (below) |
 | Waveshare S3 1.75C, Muse Gadget (W175: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the 1.75C's, then `devices/sdkconfig.muse-waveshare-s3-175c-gadget` | `tools/muse/board.sh build s3-gadget` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175` | manual (below) |
@@ -88,6 +90,7 @@ before adding a feature to one.
 | Seeed SenseCAP Watcher | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher` | manual |
 | SenseCAP Watcher, Muse Gadget (SCW1: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the Watcher's, then `devices/sdkconfig.muse-sensecap-watcher-gadget` | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3` | manual |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-crowpanel-advance-43` | `tools/muse/board.sh build crowpanel-43` |
@@ -95,6 +98,9 @@ before adding a feature to one.
 | M5Stack TriviaPOD (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-triviapod` | `tools/muse/board.sh build triviapod` |
 | Seeed Wio Tracker L2 (IPS, experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2` | `tools/muse/board.sh build l2` |
 | Seeed XIAO ESP32-S3 1.47 Touch Display | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-s3-147` | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED Display, 2.05" module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-205` | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED Display, 1.75" round module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-175` | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED Display, 2.16" square module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-216` | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3` | `tools/muse/board.sh build cores3` |
 | M5Stack CoreS3 Lite | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3lite` | `tools/muse/board.sh build cores3lite` |
 | M5Stack Stack-Chan | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan` | `tools/muse/board.sh build stackchan` |
@@ -109,6 +115,7 @@ before adding a feature to one.
 | LilyGO T-Embed CC1101 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101` | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-S3-Touch-LCD-3.49 V2 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd349` | `tools/muse/board.sh build lcd349` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd35` | `tools/muse/board.sh build p4lcd35` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd43` | `tools/muse/board.sh build p4lcd43` |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-spotpear-esp32-ai-128` | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus` | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2` | manual |
@@ -131,15 +138,26 @@ like most WS2812s: turn the option off in `idf.py menuconfig`, or in
 
 ## Build
 
-Every application build needs the user's SDK token (`mgst_…`, from gadgets.muse.ai >
-Account > SDK tokens). Ask for it, then set `CONFIG_GADGET_SDK_TOKEN="mgst_…"`
-in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
-building. Without it the build warns, and the gadget will stop pairing once
-Muse requires tokens. Never commit the token or print it in full. The firmware
+Every application build needs the owner's SDK token (`mgst_…`, from
+gadgets.muse.ai > Account > SDK tokens). It lives in its own file outside the
+repository, `~/.config/muse-gadgets/sdkconfig.sdk_token`, readable only by
+its owner, holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`.
+`tools/board.sh` and `tools/muse/board.sh` add it to every build when it's
+there (`MUSE_SDK_TOKEN_FRAGMENT` names another file; empty, none) and mask it
+in their output; a build by hand adds it last to `SDKCONFIG_DEFAULTS`
+(`README.md`, Build). If you don't have it, ask the person for the path to
+that file, never for the token itself: one pasted into chat stays in the
+transcript. Never put it in a build directory's `sdkconfig`, in
+`idf.py menuconfig`, in a tracked file, a commit, a log or chat. An image
+built with it holds the token: don't upload or share the image or its build
+directory. Without it the build warns, and the gadget will stop pairing once
+Muse requires tokens. Never print the token in full. The firmware
 logs no token characters, only whether it has one, its length and a SHA-256
 prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
 record and every line of a gadget's console or log through `tools/redact.py`,
-which masks secrets the same way.
+which masks secrets the same way. Scanners and scrubbers find tokens by their
+prefixes, so no code or file name starts with `mga_`, `mgr_` or `mgst_`: spell
+it out (`mg_access_`, `manager_`, `sdk_token_`; `../CONTRIBUTING.md`, Names).
 
 The opt-in `CONFIG_MUSE_POWER_TEST` image is an isolated board-load
 characterization harness, not a pairing application, and needs no SDK token or
@@ -174,8 +192,8 @@ Without a port it uses the only matching serial port, and fails if it finds
 none or more than one. If `idf.py` is not on `PATH`, it sources `export.sh`
 from `$IDF_PATH`, `~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf`.
 The Sticky's Muse and Link status profiles build in `build-reterminal-sticky/`
-and `build-reterminal-sticky-link/`. Set the SDK token in the chosen build
-directory through `idf.py -B <dir> menuconfig`.
+and `build-reterminal-sticky-link/`. The SDK token comes from its own file
+(Build, above).
 
 ### Home Assistant Voice Preview Edition
 
@@ -204,7 +222,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -257,7 +275,7 @@ arguments, except on the SenseCAP Watcher: `idf.py flash` runs plain esptool,
 which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
-more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
+more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
 `partitions_muse_8mb.csv`.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
@@ -336,7 +354,7 @@ flash size and status backend.
    | CH340 (`1a86:7522`) | Elecrow CrowPanel Advance 4.3 V1.3 |
    | CH9102 | M5Stack StickC Plus2, or an M5Stack Core2 |
    | CP2104 (`10c4:ea60`) | M5Stack Core2 (it shipped with either bridge) |
-   | CH343 (`1a86:55d3`), "USB Single Serial" | Seeed reTerminal Sticky, Waveshare ESP32-S3-Touch-LCD-7, ESP32-S3-Touch-LCD-1.28 or ESP32-P4-WIFI6-Touch-LCD-3.5: `chip-id` and `flash-id` tell them apart (the P4 is an `esp32p4`; 8 MB of PSRAM on the Sticky and the 7-inch, 2 MB on the 1.28-inch; 32 MB of flash on the Sticky, which `flash-id` shows) |
+   | CH343 (`1a86:55d3`), "USB Single Serial" | Seeed reTerminal Sticky, Waveshare ESP32-S3-Touch-LCD-7, ESP32-S3-Touch-LCD-1.28, ESP32-P4-WIFI6-Touch-LCD-3.5 or ESP32-P4-WIFI6-Touch-LCD-4.3: `chip-id` and `flash-id` tell them apart (the P4s are `esp32p4`, 16 MB of flash on the 3.5 and 32 MB on the 4.3; 8 MB of PSRAM on the Sticky and the 7-inch, 2 MB on the 1.28-inch; 32 MB of flash on the Sticky, which `flash-id` shows) |
    | CH342, two `usbmodem` ports | SenseCAP Watcher: the S3 console is the one ending in `3`, the other is the Himax camera |
 
 3. **Ask the chip.** When you can write to the port (this resets the board):
@@ -359,6 +377,7 @@ flash size and status backend.
    | Hint | Board |
    |---|---|
    | `yellow top-left` (with live calls and on the Muse Gadgets BLE builds) or `blue top-right` (the Wi-Fi build; `top-right` or `yellow` on older firmware) | M5Stack StopWatch or TriviaPOD — tell them apart by the `muse: board:` line a reset logs |
+   | `enter` | Seeed XIAO AMOLED 2.05, 1.75 or 2.16: the `muse: board:` line a reset logs tells them apart |
    | `USR1` | Seeed XIAO ESP32-S3 1.47 Touch Display |
    | `power` | M5Stack CoreS3, CoreS3 Lite |
    | `M`, `R`, `L` or `Q` | ALIENTEK ATK-DNESP32S3-BOX2 |
@@ -369,7 +388,7 @@ flash size and status backend.
    | `wheel` | Seeed SenseCAP Watcher |
    | `knob` | LilyGO T-Embed CC1101 or OpenGND S1 — tell them apart by the `muse: board:` line a reset logs |
    | `boot` (`BOOT` on the C6 1.8 since the v1.0 UI) | Waveshare ESP32-C6-Touch-AMOLED-1.8 or 2.06, the ESP32-S3-Touch-AMOLED-1.75, 1.8, 2.06, 1.43C or 1.43, the LilyGO T-Display-S3 AMOLED 1.75, the Elecrow CrowPanel Advance 4.3, the Guition JC3248W535, the Waveshare ESP32-S3-Touch-LCD-1.85B or 3.49, the VN ESP32-S3 1.83-inch NV3023, the Deotaland RoRoLee, the Waveshare ESP32-S3-Touch-LCD-1.9, the Waveshare ESP32-S3-Touch-LCD-3.5, the Espressif ESP32-S3-BOX-3, the Freenove FNK0104B or the SpotPear ESP32-AI-1.28 v1.0 — tell the C6 boards by their target (`esp32c6`), and each board by the `muse: board:` line a reset logs |
-   | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 — tell the P4 by its target (`esp32p4`), and the S3 boards by the `muse: board:` line a reset logs |
+   | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 or 4.3 — tell the P4s by their target (`esp32p4`) and each other by `flash-id` (16 MB on the 3.5, 32 MB on the 4.3), and the S3 boards by the `muse: board:` line a reset logs |
    | `screen` | Waveshare ESP32-S3-Touch-LCD-7 or ESP32-S3-Touch-LCD-1.28 — tell them apart by the `muse: board:` line a reset logs |
    | `screen microphone` | OSTB EchoEar-2ST, Espressif ESP-VoCat v1.2, or VIEWE SmartRing-Plus — tell them apart by the `muse: board:` line a reset logs |
    | `middle` | M5Stack Core2 |
@@ -377,7 +396,7 @@ flash size and status backend.
    | `AI` | Espressif ESP-Mosaico |
    | `K0` | ALIENTEK ATK-DNESP32S3-BOX |
    | `A` | DFRobot UNIHIKER K10 |
-   | `GO/space` | M5Stack Cardputer ADV |
+   | `GO/space` | M5Stack Cardputer ADV and v1.1 |
    | `AI button` | Seeed reTerminal Sticky |
 
 Ask the user only when these come up empty or contradict each other, and say
@@ -592,7 +611,8 @@ physical talk/setup button, so the GPIO button reset gesture does not apply.
 The VIEWE SmartRing-Plus works the same way; its BOOT button is inside the case.
 ESP-VoCat v1.2 confirms with the on-screen Confirm control, and records
 from the screen microphone or the front pad. A wake from either logs
-`screen microphone`.
+`screen microphone`. Its capacitive pads never confirm a pairing: a pad's
+press keeps no up evidence.
 
 On boards with the full UI, a test rig confirms a pairing over the serial
 console instead of a finger on the button: see Automated setup tests under
@@ -692,7 +712,11 @@ stays down: `muse_ui.c` stops LVGL's clicks and long presses at the indev for
 every control (Speaker, list rows, settings controls, buttons), and the
 controls that time their own holds ask `muse_ui_touch_swiped()` (the home's
 Call button, and its hold region: a drag before 250 ms never becomes a talk
-press). Once a talk turn has begun, movement doesn't end it and swipes are off
+press), and so do the boards that time a hold on the face themselves, from
+their input task (`muse_ui_swiping()`: the Waveshare S3 1.43C, 1.46 and 1.85C,
+whose 500 ms hold talks and confirms a first setup, so a slow swipe, the
+pairing prompt's back gesture, never does; nor does a finger held on a card
+over the face, `muse_ui_card_shown()`). Once a talk turn has begun, movement doesn't end it and swipes are off
 until the lift, which ends it (once talking, drift is fine). The call's
 own touch path (`muse_call.c`, the video's polls too) takes the same slop: a
 press past it is no tap.
@@ -805,8 +829,10 @@ owner change drops beside the records goes in one place on every path
 (`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
 the bonded phones, Muse's hand-set account and session, the voice notes saved to
 send later, the latest reply, the clock's offset, the BLE gadget's HID keymap
-and settings, and a crash report waiting to be sent (retained RAM, which the
-restart keeps); the VM session and
+and settings, a crash report waiting to be sent (retained RAM, which the
+restart keeps), and the connectivity history saved while offline (NVS, and an
+earlier boot's events in RAM, `link_events_forget_owner()`, which a failed
+erase makes report false); the VM session and
 what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
 Another hand-set token, server or VM (Settings, phone setup) or no token drops
 the saved voice notes and the latest reply too, before the new one can be read
@@ -814,7 +840,9 @@ the saved voice notes and the latest reply too, before the new one can be read
 `device.reset_vm` leave nothing of the last VM's session to resume after a nap.
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
-(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+(`owner_data_sweep_before_answer()`; a sweep that doesn't finish sends no
+`auth_ok`: the setup fails and unpairs, as a commit whose cleanup didn't),
+and a boot that finishes an owner change a
 power cut stopped with the gadget unpaired sweeps what was written back before
 the cut, the Wi-Fi copies included (`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
@@ -839,6 +867,32 @@ after its own window ends the session the same way (`setup_fail_for_session()`).
 (`test_link_pairing_handshake`). The status is sealed as the session's keys are cleared
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
+
+The device token refreshes when Muse refuses the access token, and every
+`CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS` of uptime. The token service
+takes a refresh token as its request arrives, and takes it once more, never
+twice: a refresh whose answer the gadget doesn't keep uses up that slack, and
+a second one in a row unpairs it (`main/app.c`,
+`ensure_access_token_ready_with_gate_held()`). So:
+- A refresh is never sent again within a call once it may have been used
+  (`vm_api.c`, `request_unused()`). Only a failure that proves it unused goes
+  again: connecting, the TLS handshake, a proxy or writing the request
+  failed, or a 408, 429 or 503.
+- With no answer kept (`VM_API_ERR_UNANSWERED`: none came, it was cut short,
+  any 5xx but a 503, a 2xx without a pair), the stored pair stays as it is,
+  nothing unpairs, and the next refresh waits out the refusal backoff (60 s,
+  doubling), even for a rejected access token.
+- The answer's pair is stored before anything else. A gadget build stores it
+  through the re-provisioning journal (`config_set_token_pair()`); others
+  write the refresh token first, and a write that fails never erases what's
+  there.
+- A planned restart (`muse_restart()`: an update, a setup, the console) waits
+  for a refresh under way, at most 8 s (`token_rotation_drain()`,
+  `muse_restart_set_drain()`). Past that it restarts anyway with the stored
+  pair whole. A restart out of a failure, a watchdog reset or a power cut
+  can't wait: there the token service's one-behind allowance is what's left
+  (`tests/test_token_rotation_restart.py`, `tests/test_link_vm_api.py`,
+  `tests/test_link_token_refusal.py`).
 
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
@@ -870,17 +924,54 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   not from a request header, and refuses calls without one. With the option
   on, this applies to everything on that connection, voice notes and typed
   turns included.
-- The voice session never sends `link.register`: Link's own control
-  connection keeps the device's registration.
+- Muse takes the device that registered on a call's own connection as the
+  calling device: it reads that registration once, when it admits the call,
+  to list the device's commands for the call, and its commands during the
+  call go there. So where the platform owns Link's commands
+  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`,
+  built with `CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER`; off by default, as on
+  every board here, when none of it is built and calls don't register), the
+  voice session opens `POST /api/gadget/control` on its connection before
+  the call and sends Link's own `link.register` (same node, commands and
+  metadata; the platform gives it only when Link is registered with the
+  session's own server and VM, both passed to `message()`), waits up to 1.5 s from that first `link.register` for the answer
+  (a connection dropped meanwhile: registered again on the next, within the
+  same 1.5 s), then places the call whatever it was; it answers the
+  `link.invoke` frames that come there during the call. Muse keeps the newest
+  registration and tells the connection it took the node from nothing, so
+  Link's own session does nothing when a call takes it. When the call ends
+  Link's session registers again (asked up to 3 times, 1 s apart, while
+  unanswered), and once it has, 0.5 s later, the voice session closes its
+  control stream (Muse drops the node with the stream or connection that
+  holds it). A call that starts meanwhile registers at once on the same
+  stream, and again if Link's registration is answered after it. A control
+  stream or connection that goes first has Link register again at once, the
+  same way. An answer none of which went on the stream goes through Link's
+  session; one whose send failed part way goes nowhere else (Muse may have
+  part of it), the stream closes, and a failed send drops the connection as
+  any other does. The ESP32 boards here set no platform: their calls don't
+  register, and Link's control connection keeps the registration.
 - The admission record names no device class, on any board: Muse's wearable
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
-  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`).
+  send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`). A platform
+  whose calls should join as another kind of Muse client sets the kind and
+  the caller's time zone once, before its first call, with
+  `muse_vc_set_admission_kind()`; unset, as on every ESP32 board, the record
+  names neither (the fields: `../protocols/DEVICE.md`, A voice call's
+  admission).
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
   XVF3800, adds `"screen": false` to the admission record. A build with a
   screen leaves the key out; nothing sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
+  With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
+  the quiet and length limits below, for each call
+  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`): it defines all
+  three, in any of its files, and an image without them fails to link (no
+  defaults). It also decides whether a push-to-talk press starts its call
+  hands-free (`muse_voice_call_handsfree()`, `muse_voice.h`), defined the same
+  way, with no default.
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the
@@ -893,13 +984,31 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   new call starts (which waits for one try, at most 10 s), up to 3 tries and
   for at most 10 minutes; a refused (4xx) end-call isn't retried. It names the old call's id, so it can't end a new
   call, and nothing else of the old call is sent again. A new call's admission
-  replaces the old one at Muse, which also ends the cleanup. The pending
-  cleanup is in RAM only: if the gadget loses power or restarts first, the
-  call stays until Muse's disconnect grace runs out. If Muse doesn't confirm the end-call
+  replaces the old one at Muse, which also ends the cleanup. On the
+  ESP32 the pending cleanup is in RAM only: if the gadget loses power or
+  restarts first, the call stays until Muse's disconnect grace runs out. A
+  platform with storage can keep it from the call's start until its end is
+  confirmed, and the next start ends it the same way: with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL` it defines `muse_voice_call_save`
+  and `_load` in any of its files (an image without them fails to link; off,
+  as on every board here, they're weak no-ops). A later call coming up
+  replaces the earlier call's record in one write. The record holds one call: an earlier call
+  still to be ended keeps it until a later call is up (its admission
+  replaced the earlier one at Muse), and keeps it if the later call goes
+  before that, so a power loss before then leaves the later call to Muse's
+  disconnect grace, never the earlier one.
+  `muse_voice_call_quit()` ends an open
+  call, and a start not placed yet, on the way out, and places no other;
+  from then on none of the call's mic is taken, and no append is sent but
+  one already going out as it's called;
+  it's true only once every end-call is confirmed (one refused, given up
+  after its tries, or an earlier call's that a later call never came up to
+  replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
-  `CONFIG_MUSE_REALTIME_VOICE_MAX_S`. Held input, a caller mid-sentence (until
+  `CONFIG_MUSE_REALTIME_VOICE_MAX_S` (with the hooks, that call's limits,
+  within the same ranges). Held input, a caller mid-sentence (until
   that speech item's own stop) and a turn Muse is still working on aren't idle;
   silent keepalive audio is. Turns are tracked by `submission_message_id` and
   input `item_id`: a `turn_settled` retires its submission and the earlier ones
@@ -911,7 +1020,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   with captions. The audio of a reply you cut off with a press never comes
   back, and older work arriving while a newer reply is still going is
   dropped. Approvals work by voice: Muse asks in the call and you hold to
-  answer; the gadget has no approval card.
+  answer; the gadget has no approval card. When Muse drops your latest
+  hold's input unanswered (`hatch.voice.input_suppressed` for its item:
+  side speech, or committed input a lost provider session held), the call
+  goes back to READY and the caption asks you to say it again until your
+  next press, or for a few seconds (`muse_vc_reply_gate_take_dropped`);
+  hands-free calls stay silent, since suppressing side speech is normal
+  there. On any call the suppression retires that input's own caller turn,
+  never another item's or a delayed alias.
 - On boards with the full LVGL UI (the e-paper UI keeps THINKING), a call
   shows WORKING (the thinking avatar's working variant) when nothing is
   playing, the caller isn't holding or talking, and Muse still has a caller
@@ -943,9 +1059,57 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   call. Before that, an `error` event fails it too; after, only `session_dead`
   does.
 - Caller and reply text go to captions only, never the log.
+- A `MUSE_PTT_CALL` input event (`muse_input.h`, of the current
+  `muse_input_call_epoch()`) starts a hands-free call at once, whatever the
+  board's press gestures, the StopWatch's push-to-talk ones included: for a
+  device's own wake word, say. Ask for one with `muse_input_call()` (any
+  task), which also wakes the screen and a voice task resting on battery.
+  A locked gadget starts no call: the keypad opens with "Unlock to call", as
+  for a call press. The call takes the speaker from a client's playback. One that comes while
+  the voice task is busy (a voice-note reply, which stops for it as for a
+  press once the note is with Muse, a recording, a call's tail) is kept and
+  starts once that's done. One asked for while Wi-Fi is down but can come
+  back (a nap on battery; not Wi-Fi off, no network saved or given up on)
+  waits for Muse to be in reach, "Connecting" on screen, Wi-Fi asked to rejoin
+  once and kept
+  at full power, with the mic shut, for at most 10 s from the ask; the lock,
+  the ask's input epoch, a phone's call and shutdown are checked again before
+  it starts (another ask meanwhile is the same call, and a release with no
+  turn is left over). A talk press meanwhile drops it (the press goes next),
+  and so does
+  the 10 s running out (with "No Wi-Fi" or "Can't reach Muse" as for a press,
+  nothing if Muse came back only after that). During a call, asked during a
+  phone's live call or 3 s after it, or in a build without live calls, it
+  changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
-  outputs at start-up.
+  outputs at start-up. A full-UI board whose own audio path cancels the echo
+  says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
+  hands-free calls run full duplex, so the caller can talk over a reply and
+  Muse's voice detection barges in. The mic is shut only for the first second
+  of a reply that starts after 3 s of quiet (a shorter reply: until it has
+  played), while the canceller converges (a barge-in's flush opens it at
+  once; with the speaker off there's no echo, so it stays open), and the
+  call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  attenuates the uplink by 30 dB while Muse talks unless a talker stands
+  6 dB clear of the residue predicted from what played
+  (`muse_vc_talk_frame`): for echo paths that keep a talker that clear. A
+  barge-in's flush lifts it at once, through what's still audible of the
+  reply. It can be set from any task.
+- On a hands-free call the device can barge in itself, where Muse's voice
+  detection can't hear the caller over its reply (a wake word over it, say):
+  `muse_voice_call_barge_in()` (any task) flushes as Muse's own barge-in
+  does: what's queued for the speaker goes (`muse_voice_call_read` reports
+  the flush), the reply's late audio never plays and its captions clear, on
+  the screen too; then it sends `response.cancel` for the open response (its
+  `response.created` id). That reply's late packets and words can't always
+  be told from the next reply's (the older stream's audio names no response,
+  and a reply cut off before it spoke has no audio to retire), so no reply
+  audio or words come through until a new response starts or the caller's
+  own speech ends (a stop for an older item doesn't count; a server hold of
+  the input doesn't end it, though that speech's own stop or turn after the
+  hold does); a reply first heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
+  there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,
@@ -1009,7 +1173,7 @@ Keep within the session's bounds:
 
 - Up to 3 requests at once; another is refused (its callback gets -1).
 - Send a body in pieces of at most 8 KB (4 KB on Muse boards without PSRAM
-  and the CYD, 2 KB on the Cardputer ADV, AtomS3 and AI Passport): a larger piece ends
+  and the CYD, 2 KB on the Cardputer ADV and v1.1, AtomS3 and AI Passport): a larger piece ends
   that request.
   Queued body bytes are capped at 16 KB with PSRAM and 4 KB without, and
   `noise_ctrl_req_send()` waits up to `wait_ms` for room.
@@ -1021,6 +1185,26 @@ Keep within the session's bounds:
 - The callback runs on the session task: copy what you need and return. Do
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.
+
+## Dictation into a text field
+
+`CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
+`CONFIG_MUSE_VOICE_SESSION`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+(`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
+microphone key on a device with a text field. Speech streams to
+`POST /api/voice/dictation` on Muse's own session — never to the chat — and the
+cumulative transcript is read back with `muse_dictation_text()`. Nothing in
+this repository calls it; the integrating app does.
+
+The begin carries the gates every other way of talking to Muse has: it refuses
+on a locked gadget (`muse_passcode_locked()`) and while a pairing confirmation
+waits for its press (`MUSE_LINK_CONFIRM`), and locking destroys the kept
+transcript — a read while locked gets nothing and unlocking brings nothing
+back. The mic itself is the caller's (`muse_chat_turn_audio()`): a board with
+a mute switch keeps a muted mic's audio out, as the wake-word path does with
+`voice_board_muted()`, and feeds Muse nothing the user hasn't offered it.
+`tests/test_muse_dictation.py` runs the turn, the gates and the transcript
+rules on the host.
 
 ## Slow replies
 
@@ -1034,11 +1218,43 @@ reSpeaker builds, whose voice task doesn't play late replies, wait as before
 too. Streamed pieces name no request, so the late reply is known by its
 finished `message.assistant` row, whose `reply_to_message_id` names the
 request. With no turn running, that row is held until the voice task is idle
-(`muse_hatch_incoming()`), then played as a turn of its own that wakes the
+(`muse_chat_incoming()`), then played as a turn of its own that wakes the
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
-replies during a turn and late replies.
+replies during a turn and late replies. An empty `display_text` or transcript
+(the message's own entry with no reply text, or `""`) is Muse emptying the
+message's public view on purpose (it reads unmarked commentary back with an
+empty `display_text`): its text goes from the caption, the speech not yet
+started, the console reader (a `final` after its `message_done` replaces the
+message), a picker's question and the review page, also when a later row of
+the message says so, and no other field stands in for it. A held late reply
+it empties never plays; replies to an emptied message are still the
+request's. Rows are upserted by message id: a later row giving it text again,
+or its first text when its done event carried none, finishes it with that
+text. Once a message is done, a live done event or a late piece changes
+nothing of it, nor of a picker taken from it: only its row empties or
+restores it. A row with
+`display_text_ready: false` says nothing yet. Only an absent `display_text`
+falls through: to the transcript, then `content`, only when the transcript
+has no row for the message (an empty `content` says nothing). Of two rows of
+the message in one transcript, the last counts. A message's id and its
+canonical rows' `assistant-msg-<id>` name one message, for finding,
+finishing, emptying, review and a picker's question
+(`muse_chat_message_key()`); the prefix alone names none, and a picker's
+answer still names the message as its row did. A piece naming its own message
+as its parent continues a message already taken, and is otherwise skipped:
+the message's later events decide whose it is. The Home Link chat
+(`muse_chat_link.c`) follows the same rules, transcript included, as does the
+Linux client: `../protocols/test-vectors/reply-text-v1.json` holds the cases
+all three replay. Home Link takes back any of the latest eight replies it
+showed (a ninth takes the oldest's text off the caption with it), shows a
+row's other text where the reply's first text was, and goes back to read a
+correction it had read past. Where they still differ: in a spoken turn the
+full chat keeps the text it streamed over a final with other text, and a row
+with other text for a message it finished with text (a typed turn's reader
+gets the final). Latest Reply (`muse_latest_reply.c`) reloads a reply it
+shows when a row empties it, however many turns came since.
 Messages the turn already played aren't announced again, and rows that
 arrive together play in one turn. The request is forgotten once its reply
 plays, 10 s after Muse stops saying it's working, or 30 minutes after it was
@@ -1462,10 +1678,108 @@ its constants.
   Enter on a keyboard) or, for a first setup, the talk key (the Link button
   on boards without the full UI, taken at its down edge,
   `button_set_confirm()`): no hold and no minimum or maximum press time, but
-  a key or touch that went down before the prompt showed (armed at its first
-  frame on a screen; on the reTerminal Sticky, after the last of the five
-  short pulses that draw it) never confirms it, not even at its release; the next
-  press does (an order check with no timing, `muse_link_prompt_seq()`). A
+  a key or touch last seen up before the prompt showed (armed once the frame
+  that shows it is on the panel; on the reTerminal Sticky's SSD1677 panel,
+  after the last of the five short pulses that draw it, and on its SSD2677
+  panel once that refresh finishes) never confirms it, not even at its
+  release, however late it's reported; the next press does (an order check
+  with no timing: a press counts from where its key was last seen up,
+  `muse_link_prompt_seq()`; as the prompt arms its keys and touch are read
+  in that same step, so one up then counts as seen up and its first press
+  confirms however late the input task polls next). A press of a second talk
+  control while another holds talk (the Cardputer ADV's GO and Space, the S3
+  2.16's KEY3 and PWR, a key and the screen's microphone) hands talk to it:
+  the held press is let go (its talk turn ends) and the new press counts from
+  its own key, so a hold never hides a fresh press; nor does a held talk key
+  or a voice note hide a fresh Enter or Escape on the prompt. Each source
+  arms on its own, never on a timeout: the prompt takes a key's press once the keys have
+  been read under it, each key counted from its own last sample read up with
+  its debounced state up (a key released while the polls stalled, still
+  debounced down, has its release debounced first; another key still
+  debouncing never holds a press back), and a tap once the touch has been
+  read under it. Each read runs at once or, when it can't run
+  yet (a poll under way holds the keys, a touch panel polled on a task of its
+  own hasn't read since, the Link button's read is under way), at that
+  source's next real read; a press before then confirms nothing and the next
+  one does. A touch panel that fails or sleeps never holds a key
+  press back, a poll of the keys under way never holds a tap back, and a
+  failed touch read, or one with its point off the panel (the Core2's touch
+  strip) or a gesture frame with a finger (the Guition JC3248W535), is no lift
+  (and on the FNK0104B, OpenGND S1, StopWatch, S3 1.43C, EchoEar-2ST,
+  S3 LCD-3.5, S3 LCD-7, reTerminal Sticky, Seeed XIAO AMOLED, every board whose touch
+  esp_lvgl_adapter reads and every board whose BSP adds its touch through
+  esp_lvgl_port (Core2, CoreS3, Stack-chan, C6 2.06, ESP32-S3-BOX-3), no
+  release either: three
+  failed reads in a row end a held press as lost, or the first where the
+  adapter or the port reads only after the panel's interrupt, and the state
+  the adapter repeats until the panel's next interrupt is no lift either; a
+  read with no new report (the GT911's and TT21100's empty reads, the
+  ESP-Mosaico's CST9220 ACK-only frame), the arming's own read included, is
+  neither a failed read nor one that worked: the last report stands, so a
+  finger held from before the prompt stays held and a panel last read up
+  stays up, but after a read that failed (which may have taken the report
+  that came since) it is no read for pairing until a new report; a frame the
+  controller can't have sent (more points than it has, a TT21100 report
+  counting more records than its length holds, a CST9220 header without its
+  marker, the Seeed XIAO AMOLED's CST9220 frame without its ACK) is a failed
+  read, on every touch board; a finger slid onto the Core2's strip ends the screen's
+  press as lost too; a lost press's finger, read down again before a read that
+  works has shown it up, is that press, never a new one: no press for LVGL,
+  so its lift clicks nothing, and no read for pairing (and on the AI Passport
+  a key a dead ADC ended, read down again before it is read up, is no new
+  press); on
+  the Sticky a held mic press keeps its talk turn until then, and ends with
+  no tap; the S3 LCD-3.49 and the Guition JC3248W535, whose AXS15231B
+  reports while a finger is on the glass, answers 0xD3 in every byte when it
+  has nothing new and marks a lift in a finger's record, keep the last
+  report until the reports' gap (80 ms) has passed with nothing new, then
+  the finger is up, and end a press past it, as lost if a read failed in it, and after a failed read take nothing new as a lift
+  only once reads that worked have shown nothing new for that gap; on the S3
+  1.46 and the Watcher, whose touch is polled on a task of its own, a finger
+  lifts only once polls that worked have come back empty for the lift time,
+  counted from the first of them, none more than half the lift time after the
+  one before, so a gap in the polls is no empty time, and from boot or after
+  the screen was off only that way too, never at the first empty poll; the
+  SPD2010's statuses before its touch firmware runs are no poll at all). A
+  debounced key's
+  press starts at its debounced edge and counts from the last sample that
+  read the key up: one down at the arming's read needs a release first,
+  debounced yet or not (a key held through a gap in the polls too), and one
+  that began before the prompt counts only if its contact bounce opened it
+  again at or after that read (the accepted tolerance: within one debounce
+  interval plus contact bounce of the prompt). Each key's press counts from
+  its own key's reads: a press of another key in the same poll, from before the
+  prompt (a PMU's latched edge read late), never holds a fresh one back. If
+  the panel's adapter gives up a transfer of that frame, the prompt arms
+  only on a later frame; a direct RGB panel's arms once two VSYNCs have
+  passed since the frame was rendered. A Home Link status display (the
+  light, the OLED, the LED matrix, an e-paper screen) arms it once the cue
+  shows (the light's first step of the blue breathing that's lit and
+  written, on a status screen's bars the first that isn't black as the
+  panel encodes it, on the SenseCAP Indicator's direct RGB panel two
+  VSYNCs after that, the words written, the "!" lit, the refresh done; any
+  refresh over an e-paper prompt's card hides it as it starts, the card
+  redrawn with a new title or Bench mark too; the
+  reTerminal E1002, whose refresh takes about 30 s, draws nothing for a
+  setup connection, so its prompt's refresh starts at once; known limit: a
+  retry that starts while another card's refresh runs, such as the "Ready to
+  pair" card after a failed attempt, waits for it, and its 60 s press window
+  is then the time that refresh had already run, less about 1.5 s: none in
+  its first 1.5 s, up to about 28 s near its end, so it may time out; the
+  next retry works because the panel is idle) and
+  keeps it on while it waits, over an image or a status that came in meanwhile; a
+  voice or volume frame over the light hides it until the cue is back, and so
+  does a write of the cue that fails (the light, a status screen's bars, the
+  LED matrix), since it may leave the cue dark. A
+  display or light that can't show the prompt never arms it: a status
+  display whose writes keep failing, or that fails to start, leaves that
+  unit unable to confirm a setup, or an update over Bluetooth, by its button
+  (a known limit). Showing counts skip 0 and can't wrap
+  in a device's life. The Core2's power key reports only a finished click
+  and has no level to read, so the first click after the prompt is on show
+  never confirms it and the next one does: from a dark screen that's three
+  clicks (the one that wakes it, one that confirms nothing, the confirm);
+  its touch buttons and the Confirm disc take one press. A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a
   release build a scripted or bench touch on the Confirm control never does,
@@ -1473,7 +1787,19 @@ its constants.
   `key=`: during a setup or re-setup prompt it answers `real press needed`. **The talk key never confirms a
   re-setup** on a set-up gadget's release build: its press while the prompt is up only
   dismisses it ("Not now", no talk turn; `app_confirm_pairing_press()`'s
-  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`).
+  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`),
+  and only a press that began under the prompt, as for a confirm; while a
+  takeover's hello holds the prompt with nothing armed (its confirm_required
+  still going out included), the talk key still dismisses it, if it was seen
+  up since the prompt's last arming (`link_pairing_dismiss_session()`), and
+  the prompt never arms for that session again. Hellos never hold it unarmed
+  past the first takeover's 60 s for `client_finished`; a session that runs
+  out before its prompt is armed ends with `pairing_confirm_timeout` and the
+  drop. Through such a hello a network status leaves the prompt on Muse's
+  screen (`app_pairing_prompt_up()`): a press is the prompt's exactly while
+  it is up. One whose `client_finished` never comes takes the prompt with
+  it as it runs out: the next status leaves it, and the next press is no
+  longer its (the talk key talks) and drops the link (`prompt_shown()`).
   A board whose only key is its talk key (no touch screen, no menu keys, no
   aux key: `muse_glue_talk_key_only()`; every gadget build without the Muse
   UI) takes a re-setup only in **setup mode**: the key pressed at power-on
@@ -1486,10 +1812,13 @@ its constants.
   `error_pairing_unavailable` in plaintext and nothing shows. Test and bench
   builds are always in setup mode. The prompt has no timer on a gadget
   build: it stays until the press, a dismiss, or the phone giving up
-  (`link_pairing.c` `CONFIRM_ONE_PRESS`; Home Link keeps its press window).
+  (`link_pairing.c` `CONFIRM_NO_TIMER`; Home Link keeps its press window).
   While it is up the key belongs to it (no talk turn starts). A tap
   anywhere but Confirm does nothing; the back gesture (a swipe on a touch
-  board, Escape on a keyboard) ends it, "Not now"
+  board, Escape on a keyboard) ends it, "Not now" (only if it went down
+  after the prompt showed: Escape as a confirm key, a swipe's finger as a
+  tap; one from before, however late it's read, or one on a dark screen,
+  which it wakes, does nothing else)
   (`app_dismiss_pairing_prompt()`: `pairing_confirm_timeout`, then the
   session's disconnect; the phone can start it again). **The re-setup
   prompt's rate**, per connection (`resetup_hello()`): a hello on the
@@ -1520,10 +1849,30 @@ its constants.
   `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
-  verified (`owner_wipe_retire()`); until then the next boot does the
-  cleanup again, every bond included, before Wi-Fi, BLE or SAFE mode let
-  anyone use the gadget. A failed setup erases the mark with
-  its rollback: the owner who keeps the gadget keeps all of it. The session that committed is used up (`s_consumed_session`):
+  verified (`commit_setup()`), and `auth_ok` waits for it and for the
+  clips' `mg_q_forget`: a commit whose cleanup doesn't finish answers
+  `error_storage` and unpairs, the last owner's things going as at any
+  unpair (the old setup is gone by then; the marks carry what's left of its
+  cleanup to the next boot; an unpair that can't be stored is queued with
+  the setup marker erased). A power cut before the cleanup
+  leaves the mark, and the next boot does the cleanup again, every bond
+  included, before Wi-Fi, BLE or SAFE mode let anyone use the gadget. A
+  failed setup's rollback, at once or at boot, erases both marks before it
+  closes the journal (`config_reprovision_rollback()`; one it can't erase
+  leaves the journal open): the owner who keeps the gadget keeps all of it.
+  So no re-setup begins beside marks an earlier owner change still owes (or
+  can't be read): it answers `error_storage` until boot has done that
+  cleanup (`config_reprovision_begin()`). A token update's journal says it is
+  one (`rp_token`), so its rollback, at once or at boot, leaves the marks an
+  earlier owner change still owes, and that boot does the cleanup they owe
+  (boot reads them after the journal's recovery, owed when it found none
+  open or put a token update back, never after it put a re-setup back:
+  `config_reprovision_marks_count()`); a boot that can't read the tag leaves
+  the journal open (a rollback in the run that opened it knows its kind). A first setup's
+  `auth_ok` waits for both marks too, and for its late part (the passcode
+  and face records, the passcode's save), unpairing the same way; a
+  setup that ends unpaired ends the last setup's VM session and token proof
+  at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up
@@ -2296,7 +2645,11 @@ its constants.
   10 s per connection (`MUSE_UPDATE_REARM_MS`); the client retries, and the
   first write after a physical press of the gadget's own key, the talk key
   included (a touch board's Confirm; the status light's confirm pattern on a
-  screenless board), gets rc 0 (`muse_local_press.h`; a press at any other
+  screenless board, "Press <key> to update" on the C3 OLED, a flashing arrow
+  on the CoreMatrix, from its first lit frame; a setup prompt and an update's
+  share that light, OLED or matrix one at a time: the one up first keeps it
+  until it's over while the other waits unshown, and both at once go to the
+  update), gets rc 0 (`muse_local_press.h`; a press at any other
   time, or injected input, never counts). Such an upload's first chunk must
   name its length and whole-image SHA-256: one that names none gets rc 11
   (EACCESSDENIED) and no prompt, and so does a chunk with no upload started
@@ -2311,7 +2664,9 @@ its constants.
   erase, a reset or a state write started covers only that request (the same
   body) on its link, for 600 s. Forget ends the binding, what a press covered
   and the link's proof (the wired console's arm stays). The timeout or a
-  cancel answers rc 11 once and ends the prompt, binding nothing: the next
+  cancel (a touch elsewhere on the update card, only one whose finger went
+  down after the card was on show) answers rc 11 once and ends the prompt,
+  binding nothing: the next
   attempt asks again (within the 10 s re-arm limit). Known
   limit: on a release gadget with a token, a nearby device
   can start a firmware update without the token proof, and the owner's next
@@ -3110,17 +3465,33 @@ its constants.
   - Boards with the full UI (`components/muse`, the BLE-only C6 build
     included) print `@pair.pending` when a confirmation starts waiting. Bench
     builds (`MUSE_BENCH=1`, which turns on `CONFIG_MUSE_PAIR_CONFIRM_CONSOLE`)
-    take the console line `>pair.confirm`: the talk button's setup press
-    (`muse_link_talk_press()`), never push-to-talk. They answer
-    `@pair.confirm confirmed`, or `@pair.confirm none` when nothing waits.
+    take the console line `>pair.confirm`: a setup press made now, under the
+    showing on screen (`muse_link_bench_confirm()`), never push-to-talk.
+    They answer `@pair.confirm confirmed`, `@pair.confirm consumed` when the
+    press was taken but confirmed nothing (the prompt not on show yet, a
+    dark screen it woke), or `@pair.confirm none` when nothing waits.
     Other builds answer `@pair.confirm disabled`: the Muse Gadget setup
     contract allows a simulated press only in test builds, so a shipping
     build is confirmed with the button alone. Flash rig boards with
     `MUSE_BENCH=1 tools/muse/board.sh flash <board>`.
     The `d` / `u` keys are push-to-talk only and never confirm. The Zephyr
-    gadget takes the same line in every build: bench builds confirm on it,
+    gadget takes the same line in every build: bench builds confirm on it
+    (answering `consumed` too, while a takeover's hello is answered),
     release builds answer `@pair.confirm disabled` (`zephyr/AGENTS.md`, Bench
     console).
+  - Boards without the Muse UI take the same words in a dev build with
+    `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE`, which an overlay of the rig's own
+    turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
+    short press (`app_console_pair_confirm()`), answered
+    `@pair.confirm confirmed`, `@pair.confirm consumed` when a setup waits
+    but its prompt isn't on show yet, or `@pair.confirm none` (the log says
+    why).
+    `>crash` is a deliberate panic, for the crash-report path. It's off by
+    default and in every board profile, a product build
+    (`CONFIG_HOMEHUB_DEV_BUILD` off) can't select it, and a build with it
+    warns at configure time and boot; a build without it doesn't answer. A
+    rig's overlay is one line, `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE=y`, loaded
+    last in `SDKCONFIG_DEFAULTS`.
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and
     answers it (`--count 0 --secs N` keeps answering, `--log FILE` saves the
     console, `--now` confirms what waits now); start it, then run the Muse
@@ -3132,8 +3503,8 @@ its constants.
     board, and reopen it if the board restarts.
   - The console is the USB cable, so this asks for the same physical access
     as the button, like the console's other setup commands. Light and
-    status-screen boards have no console input: their button stays the only
-    way to confirm.
+    status-screen boards confirm with their button alone, unless a rig's dev
+    build turns on `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE` (above).
 - **With live voice calls too** (`CONFIG_MUSE_REALTIME_VOICE`, above): each
   press is routed first (`mg_voice_route()`, by the routing policy). To the
   phone over BLE, or into its queue, it's a musegadgets utterance, and no
@@ -3259,7 +3630,9 @@ For app authoring and the guide to send Muse, see
   `components/muse_restart/muse_crashrec.c`'s, after the crash record). Anything added to the report
   must stay within that document's "What it must never carry". It needs the
   stock panic handler, so it is unavailable with
-  `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
+  `CONFIG_ESP_PANIC_HANDLER_IRAM`. An enclosing project can name its own
+  implementation of `main/error_report.h` in `PRODUCT_ERROR_REPORT_COMPONENT`
+  (`docs/product-integration.md`). A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
 - The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
   take their lines from one ESP log hook, `components/log_tee`: it formats
@@ -3448,6 +3821,23 @@ For app authoring and the guide to send Muse, see
   release has the fix (then drop the file) or re-derive the edit and the hash
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
+- LVGL 9.6.0's `src/draw/lv_draw_image.c` (`lv_image_buf_get_transformed_area`)
+  transforms an image's last pixel's own corner where 9.5 took its outer
+  corner. 9.6 changed its pivot (a percentage of `w - 1`) and pixel-centre
+  sampling with it, which suit turned and shrunk images, but an image enlarged
+  without turning ends a source pixel short of its far edge and nothing under
+  its last column and row is drawn (an 8 px picture stretched over 232 px drew
+  203). `cmake/lvgl_transform_fix.cmake` compiles a copy that takes the outer
+  corner on each axis an unturned image is enlarged along, and 9.6.0's corners
+  otherwise, beside the row walks (`muse_lvgl_fixes_target` swaps both copies
+  into a target: the firmware's LVGL component and the simulator's).
+  Configure stops unless the corners match once and the copy has its pinned
+  sha256. LVGL's master still has the last-pixel corners. **On an LVGL version
+  bump**, check whether the release fixed it (then drop the edit) or re-derive
+  the edit and the hash (`tests/test_lvgl_transform_fix.py` runs it on
+  `tests/vectors/lvgl/image_area_9.6.0.c`; the simulator's
+  `muse_image_transform` draws an enlarged, a turned and a shrunk image and
+  reads the frame back).
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much
@@ -3477,7 +3867,7 @@ For app authoring and the guide to send Muse, see
   whether the release has the fix (then drop the file) or re-derive the edits
   and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
-- Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
+- The LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
   component of any other name, alone or beside it (a tree at a registered
@@ -3523,8 +3913,10 @@ For app authoring and the guide to send Muse, see
   compares the numbers; with equal numbers any other string counts as newer,
   and a device on the old `999.0.0` placeholder takes any version
   (`tests/test_version.py`).
-- BLE is shut down and its memory released once setup completes, except on
-  boards with the full UI. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
+- BLE is shut down and its memory released once setup completes (as soon as the
+  phone leaves after `auth_ok`, 1 s at most), except on boards with the full UI;
+  only then does the setup's VM session start (`noise_ctrl_hold_start()`), since
+  NimBLE and the session's TLS don't fit in internal RAM together. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
   beside Wi-Fi with a basic GATT service (`main/ble_basic.c`) advertised
   slowly; it costs roughly 40 KB of internal RAM for as long as the device
   runs (`tools/coexist/sdkconfig.ble-mem` wins most of it back on the C5).
@@ -3571,7 +3963,11 @@ For app authoring and the guide to send Muse, see
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays unmarked: `esp_restart()` where the test allows it, or
-  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
+  `muse_restart_failure_soon()` off a small stack. Settings' Restart and
+  About's "Last reset" are `muse_restart_soon()` and the chip's reset reason,
+  or, with `CONFIG_MUSE_SETTINGS_RESTART_HOOKS`, the firmware's own
+  `muse_settings_ui_restart()` and `muse_settings_ui_last_reset()` (in any of
+  its files: no defaults then). Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the
@@ -3784,9 +4180,28 @@ Users never see the name Hatch.
   - the bug report fields
   - the setup commands (`hatch.token` and the rest) and the `"hatch"` key
     in the status JSON, which the app and older tools use
-- Some older identifiers still carry the name (`muse_hatch_*`,
-  `MUSE_HATCH_*`, `CONFIG_MUSE_HATCH`). Leave them unless you're asked to
-  rename them. Don't copy the name into new code.
+- Outside those, no name of the firmware's own carries it any more. The
+  Kconfig options `CONFIG_MUSE_HATCH` and `CONFIG_MUSE_HATCH_COMPACT_BUFFERS`
+  are now `CONFIG_MUSE_VOICE_SESSION` and
+  `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS`;
+  `components/muse/sdkconfig.rename` maps the old names, so an sdkconfig or
+  overlay that still sets them keeps working. Don't bring the name back in new
+  code.
+- A product built out of tree with `cmake/project.cmake` that calls the
+  settings, chat or Link interfaces renames its calls: they were renamed with
+  no aliases, by design (they are the firmware's own component interfaces, not
+  the app API):
+
+  | Old | New |
+  |---|---|
+  | `muse_settings_hatch_host`, `muse_settings_set_hatch_host` | `muse_settings_server_host`, `muse_settings_set_server_host` |
+  | `muse_settings_hatch_vm`, `muse_settings_set_hatch_vm` | `muse_settings_vm_id`, `muse_settings_set_vm_id` |
+  | `muse_settings_hatch_token`, `muse_settings_hatch_token_len`, `muse_settings_set_hatch_token` | `muse_settings_device_token`, `muse_settings_device_token_len`, `muse_settings_set_device_token` |
+  | `MUSE_SETTING_HATCH` | `MUSE_SETTING_SERVER` |
+  | `muse_hatch_*`, `MUSE_HATCH_*` (`muse_chat.h`, `muse_chat_priv.h`) | `muse_chat_*`, `MUSE_CHAT_*`; `muse_hatch_chat_connect`, `muse_hatch_chat_forget`: `muse_chat_connect`, `muse_chat_forget` |
+  | `muse_hatch_api_find_vm`, `muse_hatch_vm_t`, `MUSE_HATCH_API_*` | `muse_account_api_find_vm`, `muse_account_vm_t`, `MUSE_ACCOUNT_API_*` |
+  | `muse_link_hatch_linked`, `muse_link_hatch_vm`; `muse_link_ops_t`'s `hatch_linked`, `hatch_vm` | `muse_link_vm_linked`, `muse_link_vm_credentials`; `vm_linked`, `vm_credentials` |
+  | `CONFIG_MUSE_HATCH`, `CONFIG_MUSE_HATCH_COMPACT_BUFFERS` | `CONFIG_MUSE_VOICE_SESSION`, `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS` (the old names still work in an sdkconfig and, through `sdkconfig.h`, in code) |
 
 ## Firmware behavior notes
 
@@ -3856,6 +4271,41 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   line). Boards with no battery reading or no USB sense (StickC Plus2, AI
   Passport, S3-Touch-LCD-1.28, and those without `read_power`) hide the
   setting and time out normally.
+- **Stack-Chan's body 5 V** (`board_m5stack_stackchan.c` `body_power_on()`): the
+  body's 12 LEDs run on the CoreS3's 5 V bus (the SY7088 boost on AW9523 P1_7,
+  switched onto the M-Bus 5 V by P0_1). The BSP's AW9523 driver resets the
+  expander on first use with every output low and raises only the pins of
+  the features it is asked for, so the board switches the bus on itself at
+  boot, before the PY32: the boost, a 50 ms settle, eight short pulses of
+  the switch to precharge the body, then the switch closed, with the
+  AXP2101's DCDC under-voltage power-off (REG 23H bits 4:0) held off for
+  the switch-on and put back on after (to its power-on value, not the value
+  read; bits an interrupted switch-on or another firmware left clear go
+  back first, before anything else). The hold-off, the restore, the boost
+  and the switch's close and open are read back (REG 23H, and the AW9523's
+  own output latch for each pin), since a write that reports a failure may
+  still have landed; the pulses go straight to P0 on the board's own handle
+  with a short timeout and by their writes' status (a failed edge opens at
+  once), so the driver's copy holds the switch closed only from the close.
+  Pins are otherwise written through the driver's own register writer from
+  its copy of the outputs, never the other level, and every write but the
+  switch's closing one opens the switch. A failed roll-back or restore is
+  asked again for about a second (plus the writes' own timeouts), the
+  protection first. On ON or OFF the boot goes on as before (the LEDs dark
+  on OFF, and on a battery that is low or not yet read; no body answering
+  switches the bus off again, asked again the same way); on UNKNOWN (the
+  bus not confirmed off, the AXP2101 unreadable, or the protection not
+  confirmed on) nothing that boot drives the body, but the servos are told
+  to let go (the PY32 keeps an earlier boot's servo power across a CoreS3
+  restart). The protection is read and put back before the BSP's expander
+  reset (whose error check can stop the firmware). SAFE mode tells the
+  servos to let go first (UART only), then, before its backlight, switches
+  the bus off (the boost only once the switch reads open) and puts the
+  protection back, logging what it can't reach. The motion task darkens the
+  LEDs at idle's settle whether or not torque was on.
+  `tests/test_stackchan_body_power.py` runs it
+  against fake chips and a fake of the driver, with write and read faults
+  injected and lost writes taking their timeouts.
 
 ## Tests
 

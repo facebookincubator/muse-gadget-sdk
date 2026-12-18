@@ -73,7 +73,7 @@ CONFIG_LV_COLOR_MIX_ROUND_OFS=128
 # LVGL's software renderer, only the colour formats the UI uses: RGB565
 # panels (byte-swapped on some), RGB565, RGB565A8 and A8 images and icons,
 # and LVGL's own ARGB8888 layers. 1-bit, greyscale, RGB888 and premultiplied
-# blenders would add about 80 KB (RGB888 stays for LVGL's JPEG decoder in
+# blenders would add about 80 KB (RGB888 stays for apps' RGB888 images in
 # sdkconfig.muse-apps and the PPA fallback on the P4 and S31 boards).
 CONFIG_LV_DRAW_SW_SUPPORT_I1=n
 CONFIG_LV_DRAW_SW_SUPPORT_L8=n

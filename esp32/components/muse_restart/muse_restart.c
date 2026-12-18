@@ -164,6 +164,18 @@ esp_err_t esp_iris_mark_planned_restart(void) __attribute__((weak));
 
 static void (*s_pre[2])(void);   /* mg_ble's link close, then the owner wipe's last sweep (main/owner_data.c) */
 static volatile bool s_pre_ran;
+static void (*volatile s_drain)(void);   /* main/app.c's wait for a device token refresh under way */
+
+void muse_restart_set_drain(void (*fn)(void))
+{
+    s_drain = fn;
+}
+
+static void run_drain(void)
+{
+    void (*fn)(void) = s_drain;
+    if (fn) fn();   /* bounded by itself; before the links close, as the refresh may still be on the network */
+}
 
 void muse_restart_set_pre(void (*fn)(void))
 {
@@ -215,6 +227,7 @@ static void run_pre(void)
 
 void muse_restart(muse_restart_why_t why)
 {
+    run_drain();
     run_pre();
     if (esp_iris_mark_planned_restart) {
         (void)esp_iris_mark_planned_restart();   /* ESP-Iris's own record (ESP-Mosaico) */

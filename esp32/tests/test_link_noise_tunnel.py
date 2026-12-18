@@ -176,6 +176,8 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                 (dict(base, snd=65535), False),
                 (dict(base, wnd=65535), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, tunnel=False, psram=False), True),
+                (dict(base, snd=5760, wnd=5760, cardputer_v11=True, tunnel=False, psram=False), True),
+                (dict(base, snd=5760, wnd=5760, cardputer_v11=True, psram=False), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, psram=False), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, tunnel=False), False),
                 (dict(base, snd=5760, wnd=5760, tunnel=False, psram=False), False),
@@ -213,6 +215,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                         f"set(CONFIG_LWIP_TCP_SND_BUF_DEFAULT {cfg['snd']})\n"
                         f"set(CONFIG_LWIP_TCP_WND_DEFAULT {cfg['wnd']})\n"
                         f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV {on(cfg['cardputer'])})\n"
+                        f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 {on(cfg.get('cardputer_v11'))})\n"
                         f"set(CONFIG_HOMEHUB_TUNNEL {on(cfg['tunnel'])})\n"
                         f"set(CONFIG_SPIRAM {on(cfg['psram'])})\n"
                         f"set(CONFIG_IDF_TARGET_ESP32C5 {on(cfg['c5'])})\n"

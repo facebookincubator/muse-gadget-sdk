@@ -35,9 +35,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_audio_dma.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_settings.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
@@ -160,6 +162,7 @@ static void flush_wait(lv_display_t *disp)
      * adapter lock, with input behind it on one core) for good. A late done
      * is discarded by flush_start. */
     if (xSemaphoreTake(s_flush_done, pdMS_TO_TICKS(FLUSH_WAIT_MS)) != pdTRUE) {
+        muse_display_fault();   /* LVGL goes on, but the flush may not be on the panel */
         static bool logged;
         if (!logged) {
             logged = true;
@@ -216,7 +219,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     s_disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!s_disp) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw_cbs = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!s_disp || esp_lv_adapter_set_draw_bitmap_callbacks(s_disp, &draw_cbs, NULL) != ESP_OK) {
         return NULL;
     }
     const esp_lcd_panel_io_callbacks_t cbs = { .on_color_trans_done = flush_done };
@@ -230,7 +234,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
 
     esp_lcd_touch_handle_t tp = NULL;
     if (bsp_touch_new(NULL, &tp) == ESP_OK) {
-        const esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(s_disp, tp);
+        esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(s_disp, tp);
+        tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
         *touch = esp_lv_adapter_register_touch(&tp_cfg);
 #if CONFIG_MUSE_PERF
         watch_touch_irq(tp);
@@ -393,11 +398,11 @@ fail:
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
-    unsigned ev = muse_gpio_button_poll(&s_boot);
-    if (tick++ % PMU_KEY_EVERY == 0) {
+    unsigned ev = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot));   /* each key's press its own */
+    if (muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
-        ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
-              (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);
+        ev |= muse_input_press_seen_for((key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
+                                        (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0));
     }
     return ev;
 }
