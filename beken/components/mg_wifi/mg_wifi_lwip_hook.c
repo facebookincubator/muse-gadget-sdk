@@ -20,7 +20,9 @@
  *
  * In every build, a packet's IPv4 header must be whole in its first buffer, with the lengths it claims within what
  * came (header_whole): ip4_input has only looked at the version by then, and the SDK's lwIP walks a header's options
- * (LWIP_RIPPLE20) before it checks that the header, or even its first 20 bytes, are in the buffer.
+ * (LWIP_RIPPLE20) before it checks that the header, or even its first 20 bytes, are in the buffer. A UDP packet's
+ * first 4 bytes must be there too: ip4_input reads the destination port of one that isn't for lwIP (its DHCP
+ * exception), a later fragment's included, with no check that the packet holds it.
  *
  * And every packet that came in on the station that lwIP may quote must carry at least 8 bytes after its
  * IP header (a TCP one its 20): one to the station's own address, and every whole packet or first fragment whatever its
@@ -49,9 +51,10 @@
 
 /* Whether all that ip4_input reads of a packet before its own length check is in the packet's first buffer: the
  * header's first 20 bytes, and of a header with options the options and the byte after them (ip4_parse_opt reads a
- * Record Route option's pointer whatever is left of the header). ip4_input trims the buffer to the header's total
- * length before it walks the options, so a total under the header's own length is short too, and one over what came
- * is no packet. */
+ * Record Route option's pointer whatever is left of the header), and of a UDP packet the 4 bytes after the header
+ * (the destination port ip4_input reads of one no netif takes, whatever its fragment offset). ip4_input trims the
+ * buffer to the header's total length before it walks the options, so a total under the header's own length is short
+ * too, and one over what came is no packet. */
 static bool header_whole(const struct pbuf *p)
 {
 	const uint8_t *pkt = (const uint8_t *)p->payload;
@@ -61,7 +64,8 @@ static bool header_whole(const struct pbuf *p)
 	size_t ihl = (size_t)(pkt[0] & 0x0f) * 4;
 	size_t total = (size_t)pkt[2] << 8 | pkt[3];
 	size_t held = p->len < total ? p->len : total;   /* the first buffer, once trimmed to the total */
-	return ihl >= 20 && total <= p->tot_len && (ihl > 20 ? ihl + 1 : ihl) <= held;
+	size_t need = pkt[9] == 17 ? ihl + 4 : ihl > 20 ? ihl + 1 : ihl;
+	return ihl >= 20 && total <= p->tot_len && need <= held;
 }
 
 /* 1: dropped (freed). */

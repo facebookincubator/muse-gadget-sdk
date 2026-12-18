@@ -18,7 +18,8 @@
  * test_hook: mg_wifi_lwip_hook.c, lwIP's input hook, built as the board builds it with the home-network tunnel
  * (IP_NAPT 1) and without it (IP_NAPT 0). In both, a packet whose IPv4 header isn't whole in its first buffer, or
  * claims a length it doesn't have, is dropped whatever its address (lwIP walks a header's options before its own
- * length check), and a packet lwIP may quote in an ICMP error with fewer than 8 bytes
+ * length check), and so is a UDP packet, a later fragment included, without the 4 bytes after its header (lwIP reads
+ * the destination port of one that isn't its own), and a packet lwIP may quote in an ICMP error with fewer than 8 bytes
  * after its IP header (a TCP one with fewer than 20) is dropped: one to the station's own address, and a whole packet
  * or first fragment to a broadcast or multicast address (reassembly quotes a first fragment that times out, broadcast
  * or not). One with its 8 bytes goes on, and so does a later fragment, which lwIP never quotes. With the tunnel, a LAN
@@ -131,7 +132,7 @@ int main(void)
 	CHECK(input(pktf(6, 4, own, 2), &sta) == 1, "a later fragment to the station's own address: NAPT reads it, dropped");
 	/* the header whole in the first buffer and its lengths within what came, for any address: later fragments to
 	 * another address here, which no other check of the hook takes */
-	struct pbuf later = pktf(17, 8, other, 2);
+	struct pbuf later = pktf(47, 8, other, 2);
 	CHECK(input(claims(later, 20, 28, 19, 19), &sta) == 1 && input(claims(later, 20, 28, 1, 1), &sta) == 1,
 	      "19 bytes, or 1, of a header: dropped");
 	CHECK(input(claims(later, 60, 28, 28, 28), &sta) == 1, "a 60-byte header in a 28-byte packet: dropped");
@@ -147,6 +148,22 @@ int main(void)
 	      "a whole 20-byte header, padded or not: on to lwIP");
 	CHECK(input(claims(pkt(17, 12, own), 24, 32, 32, 32), &sta) == 0,
 	      "to the station, options and its 8 bytes: on to lwIP");
+	/* UDP: ip4_input reads the destination port (the 4 bytes after the header hold it) of a packet no netif takes,
+	 * before reassembly: a later fragment to another address, to a group the station hasn't joined, or to anything
+	 * while the station has no address */
+	struct netif none;
+	memset(&none, 0, sizeof(none));
+	struct pbuf udp = pktf(17, 8, other, 2);
+	CHECK(input(claims(udp, 20, 20, 20, 20), &sta) == 1 && input(claims(udp, 20, 23, 23, 23), &sta) == 1 &&
+	      input(claims(udp, 20, 20, 28, 28), &sta) == 1 && input(claims(udp, 20, 28, 23, 28), &sta) == 1,
+	      "a UDP later fragment with 0 or 3 bytes after its header, in the packet or in the first buffer: dropped");
+	CHECK(input(claims(udp, 24, 25, 25, 25), &sta) == 1 && input(claims(udp, 60, 63, 63, 63), &sta) == 1,
+	      "with options and 1 or 3 bytes after them: dropped");
+	CHECK(input(claims(udp, 20, 24, 24, 24), &sta) == 0 && input(claims(udp, 60, 64, 64, 64), &sta) == 0,
+	      "with its 4: on to lwIP");
+	CHECK(input(pktf(17, 3, a4(224, 0, 0, 251), 2), &sta) == 1 && input(pktf(17, 3, own, 2), &none) == 1 &&
+	      input(pktf(17, 3, other, 2), NULL) == 1,
+	      "to a multicast group, to a station with no address, with no netif named: dropped");
 #if IP_NAPT
 	struct netif tun;
 	memset(&tun, 0, sizeof(tun));
@@ -156,6 +173,8 @@ int main(void)
 	sta.next = &tun;
 	CHECK(input(pkt(17, 8, a4(10, 42, 0, 2)), &sta) == 1, "a LAN packet for the tunnel's subnet: dropped");
 	CHECK(input(pkt(47, 0, own), &tun) == 0, "the tunnel's own input: its check is before lwIP");
+	CHECK(input(pkt(17, 3, other), &tun) == 1 && input(pkt(17, 4, other), &tun) == 0,
+	      "but a header's own rules hold there too: a UDP packet without its 4 bytes is dropped");
 	CHECK(input(pkt(47, 0, own), &sta) == 1, "and the station's floor holds beside the tunnel");
 	printf("%s lwIP's input hook, with the tunnel: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
 #else

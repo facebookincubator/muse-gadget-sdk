@@ -351,7 +351,11 @@ Wi-Fi is gone.
    anything addressed to its subnet. The hook also drops, whatever its
    address, a packet whose IPv4 header isn't whole in its first buffer or
    claims a length the packet doesn't have: this lwIP walks a header's
-   options before it checks either. The SDK's lwIP is patched too
+   options before it checks either. And a UDP packet with fewer than 4 bytes
+   after its IP header, a later fragment included: this lwIP reads the
+   destination port of a UDP packet that isn't for it (DHCP is taken whatever
+   its address) without checking the packet holds one. The SDK's lwIP is
+   patched too
    (`tools/sdk_lwip_icmp_quote.patch`): its ICMP errors quote no more than the
    packet holds, so a short packet that got past the floor would have only its
    own bytes sent back. The tunnel is bound to the owner its
