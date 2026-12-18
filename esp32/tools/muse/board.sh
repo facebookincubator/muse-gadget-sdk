@@ -146,6 +146,12 @@ elif ! command -v idf.py >/dev/null 2>&1; then
     done
 fi
 [ "$cmd" = dir ] || command -v idf.py >/dev/null 2>&1 || { echo "idf.py not found; activate ESP-IDF v6.0.3 first" >&2; exit 1; }
+# The SDK token's own file (README.md, Build; MUSE_SDK_TOKEN_FRAGMENT names
+# another, from where this runs; empty for none), added last to a build.
+token_file=${MUSE_SDK_TOKEN_FRAGMENT-$HOME/.config/muse-gadgets/sdkconfig.sdk_token}
+case $token_file in ""|/*) ;; *) token_file=$PWD/$token_file ;; esac
+[ -f "$token_file" ] || token_file=
+case $token_file in *";"*) echo "a ';' in $token_file would split SDKCONFIG_DEFAULTS" >&2; exit 1 ;; esac
 cd "$root"
 if [ -n "${extra:-}" ]; then
     B=build-muse-$profile-ble
@@ -250,9 +256,20 @@ if [ "$cmd" = build ]; then
     clean() { for _ in 1 2 3; do rm -rf managed_components dependencies.lock 2>/dev/null && return; sleep 1; done; }
     clean
     mkdir -p $B
+    [ -n "$token_file" ] && { defaults="$defaults;$token_file"; echo ">> SDK token from $token_file"; }
+    # A build directory keeps the token it was configured with: drop one that
+    # isn't the file's (with the "# default:" mark ESP-IDF writes above a
+    # default), so a changed or removed file is what this build takes.
+    want=$(grep -hm1 '^CONFIG_GADGET_SDK_TOKEN=' ${token_file:+"$token_file"} /dev/null || echo 'CONFIG_GADGET_SDK_TOKEN=""')
+    if [ -f "$B/sdkconfig" ] && [ "$(grep -m1 '^CONFIG_GADGET_SDK_TOKEN=' "$B/sdkconfig")" != "$want" ]; then
+        awk '/^# default:$/ { if (h) print h; h = $0; next } /^CONFIG_GADGET_SDK_TOKEN=/ { h = ""; next }
+             { if (h) print h; h = ""; print } END { if (h) print h }' "$B/sdkconfig" > "$B/sdkconfig.tmp" &&
+            mv "$B/sdkconfig.tmp" "$B/sdkconfig"
+    fi
+    # The log (and the lines printed from it) has any token masked.
     idf.py ${preview:-} -B $B -DIDF_TARGET=$target ${iris:-} -DSDKCONFIG=$B/sdkconfig \
         -DSDKCONFIG_DEFAULTS="$defaults" \
-        build > "$log" 2>&1; rc=$?
+        build 2>&1 | sed -E 's/mgst_[A-Za-z0-9_-]{6,}/mgst_<masked>/g' > "$log"; rc=${PIPESTATUS[0]}
     [ $rc -eq 0 ] && [ -n "${iris:-}" ] && { mosaico_fits && mosaico_bundle || rc=1; }
     # BLE builds that take updates over BLE (MCUmgr SMP): the same image in an
     # MCUboot envelope, for the Muse app or tools/mg_ble_client.py dfu.

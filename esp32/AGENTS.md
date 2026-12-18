@@ -137,11 +137,20 @@ like most WS2812s: turn the option off in `idf.py menuconfig`, or in
 
 ## Build
 
-Every application build needs the user's SDK token (`mgst_…`, from gadgets.muse.ai >
-Account > SDK tokens). Ask for it, then set `CONFIG_GADGET_SDK_TOKEN="mgst_…"`
-in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
-building. Without it the build warns, and the gadget will stop pairing once
-Muse requires tokens. Never commit the token or print it in full. The firmware
+Every application build needs the owner's SDK token (`mgst_…`, from
+gadgets.muse.ai > Account > SDK tokens). It lives in its own file outside the
+repository, `~/.config/muse-gadgets/sdkconfig.sdk_token`, readable only by
+its owner, holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`.
+`tools/board.sh` and `tools/muse/board.sh` add it to every build when it's
+there (`MUSE_SDK_TOKEN_FRAGMENT` names another file; empty, none) and mask it
+in their output; a build by hand adds it last to `SDKCONFIG_DEFAULTS`
+(`README.md`, Build). If you don't have it, ask the person for the path to
+that file, never for the token itself: one pasted into chat stays in the
+transcript. Never put it in a build directory's `sdkconfig`, in
+`idf.py menuconfig`, in a tracked file, a commit, a log or chat. An image
+built with it holds the token: don't upload or share the image or its build
+directory. Without it the build warns, and the gadget will stop pairing once
+Muse requires tokens. Never print the token in full. The firmware
 logs no token characters, only whether it has one, its length and a SHA-256
 prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
 record and every line of a gadget's console or log through `tools/redact.py`,
@@ -182,8 +191,8 @@ Without a port it uses the only matching serial port, and fails if it finds
 none or more than one. If `idf.py` is not on `PATH`, it sources `export.sh`
 from `$IDF_PATH`, `~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf`.
 The Sticky's Muse and Link status profiles build in `build-reterminal-sticky/`
-and `build-reterminal-sticky-link/`. Set the SDK token in the chosen build
-directory through `idf.py -B <dir> menuconfig`.
+and `build-reterminal-sticky-link/`. The SDK token comes from its own file
+(Build, above).
 
 ### Home Assistant Voice Preview Edition
 

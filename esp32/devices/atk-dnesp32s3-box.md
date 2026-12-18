@@ -32,8 +32,8 @@ and K1 and K2 were found on a unit.
 
 ## Build and flash
 
-After activating ESP-IDF v6.0.3, set your SDK token in the build directory's
-`sdkconfig` (see [`../AGENTS.md`](../AGENTS.md)), then:
+After activating ESP-IDF v6.0.3, put your SDK token in its own file (see
+[`../AGENTS.md`](../AGENTS.md), Build), then:
 
 ```sh
 tools/muse/board.sh build atk-box

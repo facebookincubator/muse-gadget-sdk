@@ -64,12 +64,8 @@ References: [vendor source and firmware](https://github.com/respeaker/reSpeaker_
 
 Use ESP-IDF v6.0.3. From `esp32/`:
 
-```sh
-tools/board.sh seeed-respeaker-xvf3800 build
-```
-
-Set your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) under ESP32
-Device SDK, then rebuild and flash:
+With your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in its own
+file (`../README.md`, Build), build and flash:
 
 ```sh
 tools/board.sh seeed-respeaker-xvf3800 build

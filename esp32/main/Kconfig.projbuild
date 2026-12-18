@@ -64,7 +64,10 @@ menu "ESP32 Device SDK"
             app inside the encrypted pairing session and includes it when it
             refreshes its device token. A token set over serial
             (">sdk_token=mgst_..." on the console, as the web flasher does)
-            is stored in NVS and takes precedence over this one.
+            is stored in NVS and takes precedence over this one. Put it in
+            ~/.config/muse-gadgets/sdkconfig.sdk_token (README.md, Build),
+            not here: tools/board.sh and tools/muse/board.sh replace this
+            value with that file's.
 
     config GADGET_SDK_TOKEN_WARN
         bool "Warn on every build when no SDK token is set"
