@@ -2468,7 +2468,8 @@ static void passport_second_outage(void) {
 
 /* The AI Passport's ladder reads only the lowest button held: UP (0 ohm) hides DOWN and OK, DOWN hides OK. A key held
  * under one below it was never read up, so let out from under it after the prompt showed, it confirms nothing; a key
- * read up (no key read, or one above it) still confirms. */
+ * read up (no key read, or one above it) still confirms. DOWN is the aux key (aux_run's polls take its press); OK is
+ * the talk key, so its cases poll as the input task does (run: the talk key's path). */
 static void passport_masked(void) {
     passport_reset();
     ap_mv = 0; aux_run(50, 1000);                  /* UP and DOWN held from before: the ladder reads UP */
@@ -2481,11 +2482,14 @@ static void passport_masked(void) {
     assert(confirms == 1 && !pending);
 
     passport_reset();
-    ap_mv = 300; aux_run(50, 1000);                /* DOWN and OK held from before: the ladder reads DOWN */
+    ap_mv = 300; run(50, 1000);                    /* DOWN and OK held from before: the ladder reads DOWN */
     prompt(1000);
-    aux_run(1000, 1100);
-    ap_mv = 595; aux_run(1100, 1200);              /* DOWN let go: OK reads, held all along */
+    run(1000, 1100);
+    ap_mv = 595; run(1100, 1200);                  /* DOWN let go: OK (talk) reads, held all along */
     assert(!confirms && pending);
+    ap_mv = 3300; run(1200, 1300);                 /* read up */
+    ap_mv = 595; run(1300, 1400);                  /* OK pressed after the prompt */
+    assert(confirms == 1 && !pending);
 
     passport_reset();
     ap_mv = 595; aux_run(50, 1000);                /* OK held from before: UP and DOWN read up above it */
