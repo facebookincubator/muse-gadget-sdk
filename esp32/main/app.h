@@ -105,6 +105,9 @@ void app_ble_companion_set(bool advertise);
 // seen up after the prompt was armed (up_seq: link_pairing_confirm_seq() as read then). talk_key: the talk key,
 // which never confirms a re-setup outside setup mode: it only dismisses the prompt.
 bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key);
+// The pairing prompt is up, so Muse shows it (muse_glue.c), whatever status comes meanwhile: from its arming until it's
+// confirmed or its link ends, through a takeover's hello, never past its session's end. Any task, never waiting.
+bool app_pairing_prompt_up(void);
 // Full setup reset and reboot, from a worker task.
 void app_reset_setup_async(void);
 #endif

@@ -1795,7 +1795,11 @@ its constants.
   the prompt never arms for that session again. Hellos never hold it unarmed
   past the first takeover's 60 s for `client_finished`; a session that runs
   out before its prompt is armed ends with `pairing_confirm_timeout` and the
-  drop.
+  drop. Through such a hello a network status leaves the prompt on Muse's
+  screen (`app_pairing_prompt_up()`): a press is the prompt's exactly while
+  it is up. One whose `client_finished` never comes takes the prompt with
+  it as it runs out: the next status leaves it, and the next press is no
+  longer its (the talk key talks) and drops the link (`prompt_shown()`).
   A board whose only key is its talk key (no touch screen, no menu keys, no
   aux key: `muse_glue_talk_key_only()`; every gadget build without the Muse
   UI) takes a re-setup only in **setup mode**: the key pressed at power-on

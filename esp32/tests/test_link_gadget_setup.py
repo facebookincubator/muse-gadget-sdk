@@ -1390,6 +1390,7 @@ int main(void) {
 
 GHOST = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1411,6 +1412,10 @@ enum { IDLE, WAIT, CONFIRM, READY } state;
 static uint32_t gen = 1;
 static bool armed;
 static bool takeover;   /* a hello took the armed prompt over and nothing has armed it again */
+/* The session ran out with its link up (its deadline passed, or a dismiss before its arm: run_out_locked, its token
+ * kept); any reset or hello ends that. */
+static bool ran_out;
+static uint32_t link_arms;   /* the prompt's armings (link_pairing_confirm_seq) */
 enum { HELLO_OK, HELLO_BAD_KEY, HELLO_FAILS_AFTER_WIPE } hello_kind;
 static uint32_t link_pairing_session_generation(void) { return state != IDLE ? gen : 0; }
 /* after_current: another task's step, run just after a session check passes, before the caller acts on it. */
@@ -1425,7 +1430,7 @@ static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
     (void)root; *reply = NULL;
     if (hello_kind == HELLO_BAD_KEY) return "error_pairing_invalid_hello";
     takeover = takeover || (state == CONFIRM && armed);
-    gen++; armed = false; state = IDLE;
+    gen++; armed = false; state = IDLE; ran_out = false;
     if (hello_kind == HELLO_FAILS_AFTER_WIPE) { takeover = false; return "error_pairing_unavailable"; }   /* a draw */
     state = WAIT;
     *reply = calloc(1, 1);   /* pairing_ready (ble_server.c frees it) */
@@ -1437,8 +1442,11 @@ static bool link_pairing_arm_confirmation(uint32_t g) {
     if (g != gen || state != CONFIRM) return false;
     armed = true;
     takeover = false;
+    link_arms++;
     return true;
 }
+static uint32_t link_pairing_confirm_seq(void) { return link_arms; }
+static uint32_t link_pairing_ran_out_session(void) { return state == IDLE && ran_out ? gen : 0; }
 static void link_pairing_disarm_confirmation(uint32_t g) { if (g == gen) armed = false; }
 static uint32_t link_pairing_confirm_active_session(uint32_t up_seq) {
     (void)up_seq;
@@ -1462,14 +1470,14 @@ static uint32_t link_pairing_dismiss_session(uint32_t up_seq) {
 }
 static bool link_pairing_reset_session(uint32_t g) {
     if (!g || g != gen) return false;
-    gen++; state = IDLE; armed = false; takeover = false;
+    gen++; state = IDLE; armed = false; takeover = false; ran_out = false;
     return true;
 }
 /* A dismiss while confirm_required goes out, nothing armed: the session runs out now (its token kept, its timeout
  * sealed after confirm_required), as at its deadline. */
 static bool link_pairing_dismiss_unarmed(uint32_t g) {
     if (!g || g != gen || state != CONFIRM || armed) return false;
-    state = IDLE;
+    state = IDLE; ran_out = true;
     return true;
 }
 static bool link_pairing_mgcommands(void) { return true; }
@@ -1511,7 +1519,7 @@ static void (*during_confirm_required)(void);
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
     (void)g;
     ble_server_send_status(s);
-    if (expire_on_send && !strcmp(s, "confirm_required")) { expire_on_send = false; state = IDLE; armed = false; }
+    if (expire_on_send && !strcmp(s, "confirm_required")) { expire_on_send = false; state = IDLE; armed = false; ran_out = true; }
     void (*during)(void) = !strcmp(s, "confirm_required") ? during_confirm_required : NULL;
     during_confirm_required = NULL;
     if (during) during();
@@ -1521,6 +1529,13 @@ static void ble_server_disconnect_pairing_session(uint32_t g) { if (link_pairing
 static bool ble_server_end_pairing_session(uint32_t g, uint32_t ms) {
     (void)ms;
     if (!link_pairing_reset_session(g)) return false;
+    disconnects++;
+    return true;
+}
+/* The same drop, the session left as it is until the disconnect resets it. */
+static bool ble_server_drop_pairing_link(uint32_t g, uint32_t ms) {
+    (void)ms;
+    if (!g || g != gen) return false;
     disconnects++;
     return true;
 }
@@ -1535,7 +1550,8 @@ static void hello(int kind) {
 }
 /* app.c */
 static const char *s_setup_stage = "done";
-static void setup_stage_set(const char *s) { s_setup_stage = s; }
+static atomic_bool s_stage_confirm;   /* the stage is "confirm", read without the setup lock */
+static void setup_stage_set(const char *s) { s_setup_stage = s; atomic_store(&s_stage_confirm, !strcmp(s, "confirm")); }
 /* The setup lock, which one task holds at a time: before_lock, another task's step, runs just before a take; a step
  * that needs the lock while it's held waits for the give (deferred_notify: a confirm's own step). */
 static bool setup_locked;
@@ -1605,9 +1621,9 @@ static bool prompt_up(void) { return !strcmp(s_setup_stage, "confirm") && led ==
  * connects again: a new connection. */
 static void reconnect(void) {
     resetup_gap_ended(&s_prompt_gap, false, now_us);
-    gen++; state = IDLE; armed = false; takeover = false;
+    gen++; state = IDLE; armed = false; takeover = false; ran_out = false;
     s_plaintext_status_blocked = false;
-    s_setup_stage = "done"; led = 0;
+    setup_stage_set("done"); led = 0;
     s_conn_seq++;
     disconnects = timeout_tasks = confirms = 0;
     idle_timer = false;
@@ -1728,7 +1744,7 @@ int main(void) {
             prompt();
             hello(HELLO_OK);
             uint32_t g = client_finished();
-            if (late) state = IDLE;
+            if (late) { state = IDLE; ran_out = true; }
             else expire_on_send = true;
             on_pairing_client_finished(g);
             assert(!strcmp(status, "pairing_confirm_timeout") && !strcmp(ui, "pairing_confirm_timeout"));
@@ -1783,6 +1799,117 @@ int main(void) {
 @TAKEOVER_STEPS@
     assert(confirms == 1);
     printf("PASS a takeover hello that fails validation ends the prompt, answered encrypted, the link dropped\n");
+    return 0;
+}
+"""
+
+SCREEN = r"""
+/* ---- Muse's screen (muse_glue.c's status mapping, muse_link.c's showings and press, real) over the hello branch,
+ * the prompt and the press above; link_pairing modelled as there, its dismiss with its order check ---- */
+@STATES@
+void muse_link_prompt_hidden(void);
+void muse_link_prompt_read(uint32_t seq);
+void muse_link_prompt_touch_read(uint32_t seq);
+uint32_t muse_link_prompt_seq(void);
+typedef struct {
+    bool (*talk_press)(uint32_t confirm_seq, bool talk_key);
+    uint32_t (*confirm_seq)(void);
+    bool (*session_confirmed)(void);
+    bool (*confirm_dismiss)(uint32_t confirm_seq);
+} link_ops_t;
+static bool op_talk_press(uint32_t confirm_seq, bool talk_key) { return app_confirm_pairing_press(confirm_seq, talk_key); }
+static const link_ops_t ops = { .talk_press = op_talk_press, .confirm_seq = link_pairing_confirm_seq,
+                                .session_confirmed = link_pairing_session_confirmed,
+                                .confirm_dismiss = app_dismiss_pairing_prompt }, *s_ops = &ops;
+static volatile muse_link_state_t s_state = MUSE_LINK_BOOT;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+static bool muse_state_asleep(void) { return false; }
+static void muse_state_set_asleep(bool on) { (void)on; }
+static void muse_state_poke(void) {}
+/* muse_input.c's reads as a showing arms: the keys and the touch at once (no screen draws it: armed as it comes). */
+static void muse_input_prompt_armed(void) {
+    muse_link_prompt_read(muse_link_prompt_seq());
+    muse_link_prompt_touch_read(muse_link_prompt_seq());
+}
+@LINK@
+#define KEEP_RELOAD 8
+static void keeper_kick(unsigned bits) { (void)bits; }
+@GLUE@
+/* A gadget without the Muse UI: its button's press on the prompt. */
+static bool on_button_confirm(uint32_t up_seq) {
+@CONFIRM@
+}
+static bool on_screen(void) { return muse_link_state() == MUSE_LINK_CONFIRM; }
+/* A talk press whose key was seen up under the showing up now: true if the prompt took it, false if it talks. */
+static bool talk_press(void) { return muse_link_talk_press(muse_link_prompt_seq()); }
+/* The link drops and comes back (ble_server.c, then on_client_disconnected()): the set-up status again. */
+static void link_again(void) {
+    reconnect();
+    led_status_set_state(LED_STATE_WS_CONNECTED);
+    assert(muse_link_state() == MUSE_LINK_ONLINE);
+}
+/* A re-setup prompt on Muse's screen, then a takeover's hello on its link (the phone sets it up again). */
+static void takeover_hello_answered(void) {
+    link_again();
+    prompt();
+    assert(on_screen());
+    hello(HELLO_OK);
+    assert(state == WAIT && takeover);
+}
+/* link_pairing.c: that hello's 60 s for its client_finished pass (run_out_locked; the link stays up). */
+static void runs_out(void) { state = IDLE; armed = false; ran_out = true; }
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    for (int mode = 0; mode < 2; mode++) {
+        setup_mode = mode;   /* outside setup mode the talk key dismisses a re-setup; in it, it confirms */
+        if (!strcmp(argv[1], "takeover")) {
+            /* A network status while the takeover's hello is answered (the control WebSocket drops before its
+             * client_finished): the prompt stays on the screen, and a talk press seen up under it is the prompt's,
+             * never a talk turn: outside setup mode it dismisses it (the link drops); in setup mode it confirms
+             * nothing until that hello's prompt arms, still on the screen, and then the next one confirms it. */
+            takeover_hello_answered();
+            led_status_set_state(LED_STATE_WS_DISCONNECTED);
+            assert(on_screen());
+            assert(talk_press() && !confirms);
+            if (!mode) {
+                assert(state == IDLE && disconnects == 1);
+            } else {
+                assert(state == WAIT && !disconnects && on_screen());
+                led_status_set_state(LED_STATE_WS_CONNECTED);
+                assert(on_screen());
+                on_pairing_client_finished(client_finished());
+                assert(on_screen() && armed);
+                assert(talk_press() && confirms == 1);
+            }
+        } else if (!strcmp(argv[1], "runs_out")) {
+            /* That hello's client_finished never comes: its session runs out with the link up, and the prompt goes
+             * with it. With no status since (still drawn), the next talk press is a talk turn, not the prompt's, and
+             * drops the link, whose disconnect then takes the prompt off the screen. */
+            takeover_hello_answered();
+            runs_out();
+            assert(!talk_press() && !confirms && disconnects == 1);
+            link_again();
+            /* A gadget without the Muse UI: its button's press after the run-out is its own again. */
+            takeover_hello_answered();
+            runs_out();
+            assert(!on_button_confirm(link_arms) && !confirms && disconnects == 1);
+            /* A status through the takeover kept the prompt on the screen; the first one after the run-out takes the
+             * screen, and the talk press is a talk turn there too. */
+            takeover_hello_answered();
+            led_status_set_state(LED_STATE_WS_DISCONNECTED);
+            assert(on_screen());
+            runs_out();
+            led_status_set_state(LED_STATE_WS_CONNECTED);
+            assert(muse_link_state() == MUSE_LINK_ONLINE);
+            assert(!talk_press() && !confirms && disconnects == 1);
+        } else {
+            return 2;
+        }
+    }
+    printf("PASS screen %s\n", argv[1]);
     return 0;
 }
 """
@@ -2030,7 +2157,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
         app = (ROOT / "main/app.c").read_text()
         funcs = []
-        for sig in ("static bool talk_press_dismisses(bool talk_key) {", "static bool prompt_shown(void) {",
+        for sig in ("static bool talk_press_dismisses(bool talk_key) {",
+                    "static bool pairing_prompt_up(uint32_t *ran_out) {", "static bool prompt_shown(void) {",
                     "static bool dismiss_pairing_prompt(uint32_t press_session) {",
                     "bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {",
                     "static void end_unarmed_session(uint32_t session_generation) {",
@@ -2089,7 +2217,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
         app = (ROOT / "main/app.c").read_text()
         funcs = []
-        for sig in ("static bool talk_press_dismisses(bool talk_key) {", "static bool prompt_shown(void) {",
+        for sig in ("static bool talk_press_dismisses(bool talk_key) {",
+                    "static bool pairing_prompt_up(uint32_t *ran_out) {", "static bool prompt_shown(void) {",
                     "static bool dismiss_pairing_prompt(uint32_t press_session) {",
                     "bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {",
                     "static void end_unarmed_session(uint32_t session_generation) {",
@@ -2117,6 +2246,75 @@ class LinkGadgetSetupTest(unittest.TestCase):
                                  (ROOT / "components/muse_restart/include",))
         self.assertIn("PASS a takeover hello that fails validation ends the prompt, answered encrypted, the link "
                       "dropped", out)
+
+    def test_the_re_setup_prompt_and_its_press_agree_through_a_takeover(self) -> None:
+        # A takeover's hello on the re-setup prompt's link, then a network status before its client_finished (the
+        # control WebSocket drops), on a Wi-Fi + BLE Muse gadget: the prompt stays on Muse's screen and a talk press
+        # is the prompt's (a dismiss outside setup mode); and once that hello's session runs out with the link up,
+        # the prompt goes with it: the press is a talk turn (never swallowed with no prompt on the screen) and the
+        # link drops. The real hello branch, prompt, press, Muse's status mapping and muse_link's press.
+        ble = (ROOT / "main/ble_server.c").read_text()
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
+                          '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
+        gap = (ROOT / "main/resetup_gap.h").read_text()
+        gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
+        app = (ROOT / "main/app.c").read_text()
+        funcs = []
+        for sig in ("static bool talk_press_dismisses(bool talk_key) {",
+                    "static bool pairing_prompt_up(uint32_t *ran_out) {", "static bool prompt_shown(void) {",
+                    "bool app_pairing_prompt_up(void) {",
+                    "static bool dismiss_pairing_prompt(uint32_t press_session) {",
+                    "bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {",
+                    "static void end_unarmed_session(uint32_t session_generation) {",
+                    "static void on_pairing_client_finished("):
+            if sig in app:
+                body = app[app.index(sig):]
+                funcs.append(body[:body.index("\n}\n") + 3])
+        ghost = GHOST[:GHOST.index("int main(void) {")]
+        # Every status goes to Muse's screen (led_status.c's Muse backend: muse_glue_led_state()).
+        leds = re.search(r"^typedef enum \{\n    LED_STATE_BOOT,.*?^\} led_state_t;$",
+                         (ROOT / "main/led_status.h").read_text(), re.M | re.S).group(0)
+        old = ("typedef enum { LED_STATE_PAIRING_CONFIRM_REQUIRED = 1 } led_state_t;\nstatic int led;\n"
+               "static void led_status_set_state(led_state_t s) { led = s; }\n")
+        self.assertIn(old, ghost)
+        ghost = ghost.replace(old, leds + "\nstatic int led;\nvoid muse_glue_led_state(led_state_t state);\n"
+                              "static void led_status_set_state(led_state_t s) { led = s; muse_glue_led_state(s); }\n")
+        # link_pairing.c's dismiss with its order check: a press seen up under the prompt's last arming, with it armed
+        # or no showing armed since (a takeover's hello answered, or its session run out with the link up).
+        start = ghost.index("static uint32_t link_pairing_dismiss_session(uint32_t up_seq) {")
+        end = ghost.index("\n}\n", start) + 3
+        ghost = ghost[:start] + (
+            "static uint32_t link_pairing_dismiss_session(uint32_t up_seq) {\n"
+            "    (void)after_fresh;   /* no race step here */\n"
+            "    bool held = (state == CONFIRM && (armed || takeover)) || state == WAIT || (state == IDLE && ran_out);\n"
+            "    return held && up_seq == link_arms ? gen : 0;\n"
+            "}\n") + ghost[end:]
+        link = (ROOT / "components/muse/muse_link.c").read_text()
+        states = re.search(r"^typedef enum \{\n    MUSE_LINK_BOOT,.*?^\} muse_link_state_t;$",
+                           (ROOT / "components/muse/muse_link.h").read_text(), re.M | re.S).group(0)
+        glue = (ROOT / "main/muse_glue.c").read_text()
+        glue = glue[glue.index("void muse_glue_led_state(led_state_t state) {"):]
+        glue = glue[:glue.index("\n}\n") + 3]
+        source = ((ghost + SCREEN).replace("@BRANCH@", branch).replace("@GAP@", gap).replace("@APP@", "\n".join(funcs))
+                  .replace("@TALK@", _function_body(app, "bool app_confirm_pairing_press("))
+                  .replace("@CONFIRM@", _function_body(app, "static bool on_button_confirm("))
+                  .replace("@LINK@", _between(link, "/* The prompt's showings", "\nconst char *muse_link_state_name(")
+                           + _between(link, "/* up_seq: the showing read before", "\nvoid muse_link_reset_setup("))
+                  .replace("@GLUE@", glue).replace("@STATES@", states))
+        with tempfile.TemporaryDirectory(prefix="link-gadget-screen-") as directory:
+            path = Path(directory) / "harness.c"
+            path.write_text(source)
+            (Path(directory) / "sdkconfig.h").write_text("#pragma once\n")
+            binary = Path(directory) / "harness"
+            r = subprocess.run([*self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                "-I", directory, "-I", str(ROOT / "main"), "-I", str(ROOT / "components/muse"),
+                                str(path), "-o", str(binary)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for case in ("takeover", "runs_out"):
+                with self.subTest(case=case):
+                    r = subprocess.run([str(binary), case], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"PASS screen {case}", r.stdout)
 
     def test_abandoned_setup_leaves_a_set_up_gadget_as_it_was(self) -> None:
         app = (ROOT / "main/app.c").read_text()

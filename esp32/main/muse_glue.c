@@ -1216,9 +1216,9 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
     }
-    // A network status that comes in while a setup prompt waits for its press (a reconnect, the tunnel) leaves the
-    // prompt on the screen: Muse confirms only a prompt it shows (muse_link.c).
-    if (st != MUSE_LINK_CONFIRM && link_pairing_confirmation_armed()) st = MUSE_LINK_CONFIRM;
+    // A network status that comes in while the setup prompt is up (a reconnect, the tunnel), its press armed or a
+    // takeover's hello answered, leaves it on the screen: a press is the prompt's exactly while Muse shows it.
+    if (st != MUSE_LINK_CONFIRM && app_pairing_prompt_up()) st = MUSE_LINK_CONFIRM;
     muse_link_set_state(st);
 #if CONFIG_MUSE_AVATAR_SYNC
     if (state == LED_STATE_UNPAIRED) muse_avatar_clear();

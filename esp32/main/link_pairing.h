@@ -65,6 +65,10 @@ void link_pairing_disarm_confirmation(uint32_t generation);
 bool link_pairing_confirmation_armed(void);
 // The prompt's armings, counted: read it as a control is sampled up. Lock-free, any task.
 uint32_t link_pairing_confirm_seq(void);
+// The session that ran out with its link up (its deadline passed, or it was dismissed before its prompt armed: its
+// token kept until a reset or the next hello), else 0. A prompt it held ended with it (app.c). Any task: it never waits
+// on the pairing lock, as link_pairing_confirmation_armed().
+uint32_t link_pairing_ran_out_session(void);
 // Before BLE starts, from a status display whose refresh takes longer than a
 // press (e-paper): each prompt it shows takes a press only once it reports
 // the prompt on its panel (link_pairing_prompt_presented), which counts as a

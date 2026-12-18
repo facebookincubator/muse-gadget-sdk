@@ -598,6 +598,52 @@ static void a_dismiss_after_the_links_end_takes_nothing(void) {
     assert(!link_pairing_dismiss_session(seen));             // ended: nothing left to dismiss
 }
 
+// The session a takeover's hello started runs out with its link up (its client_finished never came): from then
+// link_pairing_ran_out_session() names it (app.c's prompt is gone with it, and the press that finds it drops its link
+// with that session left as it is), also while another task holds the lock, until a reset (the drop's disconnect) or
+// the next hello, whose session keeps the takeover's deadline and so is over at once. A live session, armed or held by
+// a takeover's hello, is never named; a dismiss before a takeover's prompt is armed runs that session out the same way.
+static uint32_t ran_out_while_held(void) {
+    fake_lock_elsewhere = 1;
+    uint32_t ran_out = link_pairing_ran_out_session();
+    fake_lock_elsewhere = 0;
+    return ran_out;
+}
+static void a_takeover_that_runs_out_is_named(void) {
+    (void)armed_prompt();
+    assert(!link_pairing_ran_out_session() && !ran_out_while_held());
+    accept(true);                                            // B takes the prompt over
+    assert(!link_pairing_ran_out_session() && !ran_out_while_held());
+    test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US + 1;      // B's 60 s pass, nothing asked since
+    uint32_t b = s_generation;
+    assert(link_pairing_ran_out_session() == b && s_state == PAIRING_IDLE && ran_out_while_held() == b);
+    assert(link_pairing_session_is_current(b) && link_pairing_ran_out_session() == b);   // the drop's check keeps it
+    link_pairing_reset();                                    // the drop's disconnect
+    assert(!link_pairing_ran_out_session() && !ran_out_while_held());
+    (void)armed_prompt();
+    accept(true);                                            // B
+    test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US + 1;
+    assert(link_pairing_ran_out_session());
+    cJSON *d = hello(5, PAIRING_COMMUNITY_AUTH);             // D, past B's 60 s: answered, its session over at once
+    char *reply = NULL;
+    assert(!link_pairing_handle_client_hello(d, &reply) && reply);
+    cJSON_Delete(d); free(reply);
+    assert(s_state == PAIRING_WAIT_CLIENT_FINISHED && ran_out_while_held() == 0);   // as stored by the hello
+    assert(link_pairing_ran_out_session() == s_generation && ran_out_while_held() == s_generation);
+    link_pairing_reset();
+    (void)armed_prompt();
+    accept(true);                                            // B, and its client_finished
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    b = link_pairing_handle_client_finished();
+    assert(b && !link_pairing_ran_out_session());           // its confirm_required going out: live
+    assert(link_pairing_dismiss_unarmed(b) && link_pairing_ran_out_session() == b && ran_out_while_held() == b);
+    link_pairing_reset();
+    assert(!link_pairing_ran_out_session() && !ran_out_while_held());
+}
+
 // A takeover's client_finished whose confirm_required never went out (its send failed, so app.c never armed it)
 // keeps the takeover's 60 s: the session ends at them. Armed in time, the prompt has its own window from then.
 static void a_takeovers_deadline_stays_until_its_prompt_is_armed(void) {
@@ -1229,6 +1275,7 @@ int main(int argc, char **argv) {
 #endif
 #endif
             {"dismiss-after-link-end", a_dismiss_after_the_links_end_takes_nothing},
+            {"takeover-runs-out", a_takeover_that_runs_out_is_named},
         };
         for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
             if (strcmp(argv[1], scenarios[i].name) == 0) {

@@ -204,6 +204,9 @@ void ble_server_delayed_disconnect(uint32_t ms);
 // From another task: ends the pairing session generation, if it is still the current one, and drops the link that
 // carried it ms later (never a phone that connected since). False: it wasn't current, nothing done.
 bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms);
+// The same drop with the session left as it is until that disconnect resets it (one that ran out stays run out, so
+// nothing takes it for a live one meanwhile). False: it wasn't current, nothing done.
+bool ble_server_drop_pairing_link(uint32_t generation, uint32_t ms);
 
 // Diagnostic: fully shut down the BLE controller so it stops contending
 // for the shared radio. After this call, BLE cannot be brought back up

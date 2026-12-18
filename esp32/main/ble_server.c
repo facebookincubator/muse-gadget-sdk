@@ -485,6 +485,14 @@ bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms) {
     return true;
 }
 
+bool ble_server_drop_pairing_link(uint32_t generation, uint32_t ms) {
+    // The link read before the check, as above; the session stays as it is until the drop's disconnect resets it.
+    unsigned link = atomic_load(&s_link_id);
+    if (!link_pairing_session_is_current(generation)) return false;
+    delayed_disconnect_link(link, ms);
+    return true;
+}
+
 // ---- Command dispatch ------------------------------------------------------
 
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE

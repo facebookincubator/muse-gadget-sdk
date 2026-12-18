@@ -134,6 +134,9 @@ static atomic_uint s_reading_seq;
 // Whether the prompt is armed (link_pairing_confirmation_armed), stored under the lock at every change, so a display
 // that reads it while another task holds the lock gets the current state, not a stale one.
 static atomic_bool s_armed_seen;
+// The session that ran out with its link up (s_state idle, s_ran_out: its s_generation), else 0, as stored at the last
+// change of either: what link_pairing_ran_out_session() answers while the lock is held.
+static atomic_uint s_ran_out_seen;
 static bool s_initialized;
 static pairing_signer_t s_signer = PAIRING_SIGNER_UNRESOLVED;
 
@@ -207,9 +210,11 @@ static void lock_give(void) {
     if (s_lock) xSemaphoreGive(s_lock);
 }
 
-// Stores the armed state (lock held): called wherever s_state or s_confirmation_armed changes.
+// Stores the armed state and the run-out session (lock held): called wherever s_state, s_confirmation_armed or
+// s_ran_out changes.
 static void publish_armed_locked(void) {
     atomic_store(&s_armed_seen, s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed);
+    atomic_store(&s_ran_out_seen, s_state == PAIRING_IDLE && s_ran_out ? s_generation : 0);
 }
 
 static void clear_session_locked(void) {
@@ -255,11 +260,11 @@ static void discard_timeout_record_locked(void) {
 
 static void reset_locked(void) {
     s_takeover_deadline_us = 0;
+    s_ran_out = false;
     advance_generation_locked();
     s_crypto_generation = s_generation;
     discard_timeout_record_locked();
     clear_session_locked();
-    s_ran_out = false;
 }
 
 uint32_t link_pairing_session_generation(void) {
@@ -305,6 +310,7 @@ static void run_out_locked(void) {
     seal_timeout_status_locked();
     clear_session_locked();
     s_ran_out = true;
+    publish_armed_locked();
 }
 
 static bool expired_locked(void) {
@@ -1155,6 +1161,16 @@ bool link_pairing_confirmation_armed(void) {
     bool armed = !expired_locked() && s_state == PAIRING_CONFIRM_REQUIRED && s_confirmation_armed;
     lock_give();
     return armed;
+}
+
+// Never waits on the lock either (a display's status hook asks): while a hello's crypto holds it, the session stored at
+// the last change stands.
+uint32_t link_pairing_ran_out_session(void) {
+    if (s_lock && !xSemaphoreTake(s_lock, 0)) return atomic_load(&s_ran_out_seen);
+    (void)expired_locked();   // a deadline passed since: it runs out now
+    uint32_t generation = s_state == PAIRING_IDLE && s_ran_out ? s_generation : 0;
+    lock_give();
+    return generation;
 }
 
 void link_pairing_set_late_prompt(void) {

@@ -313,6 +313,8 @@ static atomic_uint s_scan_refresh_flags = ATOMIC_VAR_INIT(0);
 
 // Pairing progress (idle->wifi->auth->vm->done, or failed); logged + heartbeat.
 static const char *s_setup_stage = "idle";
+// The stage is "confirm" (setup_stage_set): the pairing prompt's, read without the setup lock (pairing_prompt_up()).
+static atomic_bool s_stage_confirm = ATOMIC_VAR_INIT(false);
 // From a setup's credential check (its auth and VM steps) to its commit or failure: a token refused meanwhile is that
 // setup's own, its failure's to clean up. Set by the setup itself, never read from the stage above (a phone that
 // disconnects mid-check moves that).
@@ -362,6 +364,7 @@ static void setup_stage_set(const char *stage) {
         ESP_LOGI(TAG, "setup stage: %s -> %s", s_setup_stage, stage);
     }
     s_setup_stage = stage;
+    atomic_store(&s_stage_confirm, strcmp(stage, "confirm") == 0);
 }
 
 static void setup_window_lock_take(void) {
@@ -5382,14 +5385,36 @@ static bool talk_press_dismisses(bool talk_key) {
 }
 #endif
 
-// The pairing prompt is on show: from on_pairing_client_finished() (after it's armed) until it's confirmed or its
-// link ends, through a takeover's hello too. Only a press once it shows confirms it.
 #if CONFIG_MUSE_ENABLED || CONFIG_MUSE_GADGET_BLE_AUDIO   /* its callers' builds */
+// The pairing prompt is up: from on_pairing_client_finished() (after it's armed) until it's confirmed or its link ends,
+// through a takeover's hello too, but never past its session: one that ran out with its link up (a takeover's hello
+// whose client_finished never came) took the prompt with it (*ran_out: that session, else 0). Any task, never waiting.
+static bool pairing_prompt_up(uint32_t *ran_out) {
+    bool stage = atomic_load(&s_stage_confirm);
+    *ran_out = stage ? link_pairing_ran_out_session() : 0;
+    return stage && !*ran_out;
+}
+
+// The pairing prompt is on show (pairing_prompt_up()): a press is its only then, and only one once it shows confirms
+// it. A press that finds its session ran out ends what's left of it, its link, as that session's end does (the stage
+// goes with the link), and isn't its.
 static bool prompt_shown(void) {
+    uint32_t ran_out;
     setup_window_lock_take();
-    bool shown = strcmp(s_setup_stage, "confirm") == 0;
+    bool shown = pairing_prompt_up(&ran_out);
     setup_window_lock_give();
+    if (ran_out) {
+        ESP_LOGW(TAG, "the pairing prompt's session ran out with its link up: the prompt is gone, its link drops");
+        (void)ble_server_drop_pairing_link(ran_out, 100);
+    }
     return shown;
+}
+#endif
+
+#if CONFIG_MUSE_ENABLED
+bool app_pairing_prompt_up(void) {
+    uint32_t ran_out;
+    return pairing_prompt_up(&ran_out);
 }
 #endif
 
