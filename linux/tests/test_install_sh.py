@@ -2348,3 +2348,31 @@ def test_every_init_starts_musegadget_after_bluez():
     assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
     assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
                      (data / "musegadget.dinit").read_text(), re.M)
+
+
+@pytest.mark.parametrize("before,expected", [
+    ("[General]\n#ExchangeMTU = 517\n[GATT]\n", "[General]\n#ExchangeMTU = 517\n[GATT]\nExchangeMTU = 256\n"),
+    ("[General]\nExchangeMTU = 128\n", "[General]\nExchangeMTU = 128\n\n[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n[Other]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n[Other]\nExchangeMTU = 512\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 128\n", "[GATT]\nExchangeMTU = 128\n"),
+    ("[GATT]", "[GATT]\nExchangeMTU = 256\n"),
+])
+def test_exchange_mtu_only_changes_gatt(tmp_path, before, expected):
+    conf = tmp_path / "main.conf"
+    conf.write_text(before)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ return 0; }}
+systemctl() {{ echo restarted; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+configure_bluez
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == expected
+    assert result.stdout.count("restarted") == int(before != expected)
