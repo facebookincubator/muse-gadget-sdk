@@ -429,7 +429,9 @@ class VoiceCallSession(unittest.TestCase):
              'register_gate', 'register_hang_up', 'hook_max', 'hook_idle',
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
-             'device_barge_in_hold_unnamed']
+             'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
+             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -511,6 +513,30 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_reply_waiting_for_its_turn(self):
         self.run_case('ptt_waiting')
+
+    def test_ptt_dropped_input_asks_once_and_the_call_goes_on(self):
+        self.run_case('ptt_input_suppressed')
+
+    def test_suppression_before_its_turn_never_shows_working(self):
+        self.run_case('suppressed_before_turn')
+
+    def test_ptt_new_press_outruns_a_queued_say_again_cue(self):
+        self.run_case('ptt_stale_say_again')
+
+    def test_unrelated_drops_never_cost_alias_protection(self):
+        self.run_case('suppressed_flood_keeps_alias')
+
+    def test_ptt_only_the_latest_holds_item_asks_again(self):
+        self.run_case('ptt_input_suppressed_other')
+
+    def test_hands_free_side_speech_suppression_is_silent(self):
+        self.run_case('hands_free_input_suppressed')
+
+    def test_ptt_gate_reports_a_dropped_hold_once(self):
+        self.run_case('ptt_gate_dropped')
+
+    def test_suppression_retires_only_that_items_caller_turn(self):
+        self.run_case('suppressed_turns')
 
     def test_ptt_server_hold_and_hands_free_status(self):
         self.run_case('ptt_server_hold')

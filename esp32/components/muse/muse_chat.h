@@ -61,8 +61,12 @@ typedef struct {
     char vm_id[64];     /* the VM it last connected to; empty before that */
 } muse_chat_status_t;
 
-/* Starts the connection task; it connects once Wi-Fi is up. */
+/* Starts the connection task; it connects once Wi-Fi is up. The voice session installs cJSON's hooks (its PSRAM
+ * allocator) unless the host called muse_chat_keep_json_hooks first; the Link backend installs none. */
 void muse_chat_start(void);
+/* Before muse_chat_start: the host keeps the cJSON hooks it installed itself, before any thread used cJSON (a free
+ * that wipes each block, say); muse_chat_start then leaves them (cJSON_InitHooks is not safe beside JSON work). */
+void muse_chat_keep_json_hooks(void);
 
 /* The session task connects once Wi-Fi is up, and again whenever a turn needs it. */
 void muse_chat_status(muse_chat_status_t *out);
@@ -105,7 +109,12 @@ void muse_chat_turn_guard(bool (*wanted)(void));
  * if they aren't read; the transcript's final flag is what counts. Cancel with
  * muse_chat_turn_cancel(). One turn at a time: not during a voice turn.
  * False if the session couldn't take it (its queue stayed full): nothing
- * starts, and the last transcript is gone. Voice task only, like
+ * starts, and the last transcript is gone. Also false, with nothing started
+ * and the last transcript kept, on a locked gadget (muse_passcode_locked())
+ * and while a pairing confirmation waits for its press (MUSE_LINK_CONFIRM):
+ * the gates every way of talking to Muse has. The mic is the caller's: a
+ * board with a mute switch keeps a muted mic's audio out of
+ * muse_chat_turn_audio(). Voice task only, like
  * muse_chat_turn_begin().
  */
 bool muse_dictate_begin(void);
@@ -114,8 +123,15 @@ bool muse_dictate_begin(void);
  * character boundary. Returns a sequence number that changes with each new
  * transcript, and when a dictation starts (it starts empty) or a settings
  * change clears it (0: never written); *final: this is the final one. A
- * cancelled dictation's transcript stays as it was. Any thread. */
+ * cancelled dictation's transcript stays as it was. Locking destroys it: the
+ * lock wipes it where it engages (muse_dictation_locked), a read on a locked
+ * gadget gets nothing and wipes what was kept, and unlocking brings none of
+ * it back. Any thread. */
 uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
+/* The gadget locked: clears the kept transcript and ends its ownership, so a
+ * line still on its way publishes nothing. The passcode lock calls it where
+ * it engages (muse_passcode_platform_locked); any task. */
+void muse_dictation_locked(void);
 
 /*
  * Photo with voice notes (CONFIG_MUSE_PHOTO_NOTES): sends a photo with a

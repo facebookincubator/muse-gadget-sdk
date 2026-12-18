@@ -275,7 +275,7 @@ const char *muse_voice_where(uint32_t *ms)
 #define MIN_HELD_FRAMES (MUSE_AUDIO_RATE * HOLD_MS / 1000)   /* shorter presses are taps, not speech */
 #define BUZZ_MS 100     /* ptt_buzz_duration_ms's default (mgcommands.h) */
 #define BUZZ_PCT 80     /* ptt_buzz_volume_percent's default */
-#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || CONFIG_MUSE_BOARD_AI_PASSPORT
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || CONFIG_MUSE_BOARD_AI_PASSPORT
 #define PRE_CHUNKS 18                                  /* 360 ms (>= HOLD_MS + 100 ms), ADPCM */
 #else
 #define PRE_CHUNKS 20                                  /* 400 ms (>= HOLD_MS + 100 ms, <= 1 s) */
@@ -443,6 +443,8 @@ void muse_voice_cancel_shutdown(void) { atomic_store(&s_shutdown, false); }
 #define CAPTION_CONNECTING "Connecting"
 /* A push-to-talk turn the bench guard held that never rose (ptt.minrise): nothing went. */
 #define CAPTION_NOTHING_HEARD "Didn't catch that"
+/* A push-to-talk call's hold that Muse dropped unanswered (input_suppressed). */
+#define CAPTION_SAY_AGAIN "Missed that. Say it again."
 
 const char *muse_voice_call_label(void)
 {
@@ -2230,6 +2232,8 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_talk_reset(&c.talk);
     bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
+    int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
+    unsigned say_again_press = 0;  /* the press it came in; a later one clears it */
 #if CONFIG_LV_USE_SNAPSHOT
     int64_t last_write = 0, longest_write_gap = 0;
     unsigned empty_during_speech = 0, write_errors = 0;
@@ -2285,6 +2289,7 @@ static void run_call(bool ptt, size_t waking_chunks)
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
                 caption_until = 0;
+                say_again_until = 0;   /* its caption replaces the hint */
                 muse_state_set_caption("\"%s\"", text);
                 break;
             case MUSE_VOICE_CALL_EV_REPLY_START:
@@ -2295,16 +2300,29 @@ static void run_call(bool ptt, size_t waking_chunks)
                     caption_until = now + 600000;
                     call_view(MUSE_VOICE_VIEW_SPEAKING);
                 }
-                if (ev == MUSE_VOICE_CALL_EV_REPLY) muse_state_set_caption("%s", text);
+                if (ev == MUSE_VOICE_CALL_EV_REPLY) {
+                    say_again_until = 0;
+                    muse_state_set_caption("%s", text);
+                }
                 break;
             case MUSE_VOICE_CALL_EV_HOLD:
                 caption_until = 0;
+                say_again_until = 0;   /* its caption replaces the hint */
                 c.server_hold = true;
                 finish_release(&c);
                 muse_state_set_caption("One moment...");
                 break;
             case MUSE_VOICE_CALL_EV_RESUME:
                 c.server_hold = false;
+                break;
+            case MUSE_VOICE_CALL_EV_SAY_AGAIN:
+                /* Muse dropped the hold's input: nothing is coming, the call
+                 * goes back to READY and asks for it again, for a few seconds. */
+                ESP_LOGI(TAG, "call: Muse dropped the input, asking to say it again");
+                caption_until = 0;
+                say_again_until = now + MUSE_HINT_MS * 1000LL;
+                say_again_press = c.press;   /* mid-hold, it shows for this hold too */
+                muse_state_set_hint(CAPTION_SAY_AGAIN);
                 break;
             case MUSE_VOICE_CALL_EV_ENDED:
                 ended = true;
@@ -2446,7 +2464,15 @@ static void run_call(bool ptt, size_t waking_chunks)
             !ptt ? (muse_voice_call_working() ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_LISTENING) :
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
-        if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view) {
+        if (say_again_until && c.press != say_again_press) {
+            /* A new press answers it: the hint goes at once, not into the hold. */
+            say_again_until = 0;
+            muse_state_set_caption("Hold yellow to talk");
+        } else if (say_again_until && now >= say_again_until) {
+            /* The hint is over: READY's own caption comes back. */
+            say_again_until = 0;
+            if (view == MUSE_VOICE_VIEW_READY) muse_state_set_caption("Hold yellow to talk");
+        } else if (ptt && view == MUSE_VOICE_VIEW_READY && muse_voice_call_view() != view && !say_again_until) {
             muse_state_set_caption("Hold yellow to talk");
         }
         /* level also animates the mouth; only LISTENING displays the meter.

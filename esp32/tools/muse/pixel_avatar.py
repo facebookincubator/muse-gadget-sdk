@@ -19,8 +19,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from avatar_pixel import compile_image, validate_pack  # noqa: E402
-from avatar_pixel.compiler import AvatarError  # noqa: E402
+from avatar_pixel import compile_actions, compile_image, validate_pack  # noqa: E402
+from avatar_pixel.compiler import ANIMATION_PROFILES, AvatarError  # noqa: E402
+from avatar_pixel.__main__ import _read_action_inputs  # noqa: E402
 import chat  # noqa: E402
 
 
@@ -144,6 +145,36 @@ def compile_current(port, output, preview, profile, colors, dither, remove_white
     print(json.dumps({key: result.manifest[key] for key in ('width', 'height', 'palette_count', 'total_size')}, sort_keys=True))
 
 
+def compile_action_sources(port, output, preview, action_specs, profile, colors, dither,
+                           frame_ms, once, loop, remove_white_background=False):
+    action_inputs = _read_action_inputs(action_specs)
+    with chat.Board(port) as board:
+        status = board.status(timeout=5)
+        if not status or not status.get('device', {}).get('link', {}).get('paired'):
+            raise RuntimeError('The paired gadget must answer before reading its avatar generation')
+        key = generation(board)
+    result = compile_actions(
+        action_inputs,
+        profile=profile,
+        colors=colors,
+        dither=dither,
+        source_key=key,
+        frame_ms=frame_ms,
+        once=once,
+        loop=loop,
+        remove_white_background=remove_white_background,
+    )
+    private_new(output, result.pack)
+    if preview:
+        private_new(preview, result.preview_png)
+    print(json.dumps({
+        'format': result.manifest['format'],
+        'total_size': result.manifest['total_size'],
+        'source_key': result.manifest['source_key'],
+        'actions': result.manifest['actions'],
+    }, sort_keys=True))
+
+
 def install(port, path, enable=True):
     with open(path, 'rb') as source:
         pack = source.read(65537)
@@ -177,7 +208,7 @@ def install(port, path, enable=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest='action', required=True)
+    commands = parser.add_subparsers(dest='command', required=True)
     comp = commands.add_parser('compile-current')
     comp.add_argument('--port', required=True)
     comp.add_argument('--output', required=True)
@@ -186,15 +217,31 @@ def main():
     comp.add_argument('--colors', type=int, default=24)
     comp.add_argument('--dither', action='store_true')
     comp.add_argument('--remove-white-background', action='store_true')
+    anim = commands.add_parser('compile-actions', help='compile GIF, APNG, WebP, or ordered image clips for the current avatar')
+    anim.add_argument('--port', required=True)
+    anim.add_argument('--action', dest='action_specs', action='append', required=True, metavar='NAME=PATH')
+    anim.add_argument('--output', required=True)
+    anim.add_argument('--preview')
+    anim.add_argument('--profile', type=int, choices=ANIMATION_PROFILES, default=48)
+    anim.add_argument('--colors', type=int, default=24)
+    anim.add_argument('--dither', action='store_true')
+    anim.add_argument('--frame-ms', type=int, default=100)
+    anim.add_argument('--once', action='append', default=[])
+    anim.add_argument('--loop', action='append', default=[])
+    anim.add_argument('--remove-white-background', action='store_true')
     inst = commands.add_parser('install')
     inst.add_argument('--port', required=True)
     inst.add_argument('--no-enable', action='store_true', help='Install without changing the selected avatar style')
     inst.add_argument('pack')
     args = parser.parse_args()
     try:
-        if args.action == 'compile-current':
+        if args.command == 'compile-current':
             compile_current(args.port, args.output, args.preview, args.profile, args.colors, args.dither,
                             args.remove_white_background)
+        elif args.command == 'compile-actions':
+            compile_action_sources(args.port, args.output, args.preview, args.action_specs,
+                                   args.profile, args.colors, args.dither, args.frame_ms,
+                                   args.once, args.loop, args.remove_white_background)
         else:
             install(args.port, args.pack, enable=not args.no_enable)
     except (AvatarError, RuntimeError, ValueError, OSError, TimeoutError, chat.BoardError) as error:

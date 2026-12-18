@@ -90,6 +90,7 @@ before adding a feature to one.
 | Seeed SenseCAP Watcher | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher` | manual |
 | SenseCAP Watcher, Muse Gadget (SCW1: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the Watcher's, then `devices/sdkconfig.muse-sensecap-watcher-gadget` | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3` | manual |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-crowpanel-advance-43` | `tools/muse/board.sh build crowpanel-43` |
@@ -264,7 +265,7 @@ arguments, except on the SenseCAP Watcher: `idf.py flash` runs plain esptool,
 which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
-more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
+more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
 `partitions_muse_8mb.csv`.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
@@ -385,7 +386,7 @@ flash size and status backend.
    | `AI` | Espressif ESP-Mosaico |
    | `K0` | ALIENTEK ATK-DNESP32S3-BOX |
    | `A` | DFRobot UNIHIKER K10 |
-   | `GO/space` | M5Stack Cardputer ADV |
+   | `GO/space` | M5Stack Cardputer ADV and v1.1 |
    | `AI button` | Seeed reTerminal Sticky |
 
 Ask the user only when these come up empty or contradict each other, and say
@@ -1001,7 +1002,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   with captions. The audio of a reply you cut off with a press never comes
   back, and older work arriving while a newer reply is still going is
   dropped. Approvals work by voice: Muse asks in the call and you hold to
-  answer; the gadget has no approval card.
+  answer; the gadget has no approval card. When Muse drops your latest
+  hold's input unanswered (`hatch.voice.input_suppressed` for its item:
+  side speech, or committed input a lost provider session held), the call
+  goes back to READY and the caption asks you to say it again until your
+  next press, or for a few seconds (`muse_vc_reply_gate_take_dropped`);
+  hands-free calls stay silent, since suppressing side speech is normal
+  there. On any call the suppression retires that input's own caller turn,
+  never another item's or a delayed alias.
 - On boards with the full LVGL UI (the e-paper UI keeps THINKING), a call
   shows WORKING (the thinking avatar's working variant) when nothing is
   playing, the caller isn't holding or talking, and Muse still has a caller
@@ -1147,7 +1155,7 @@ Keep within the session's bounds:
 
 - Up to 3 requests at once; another is refused (its callback gets -1).
 - Send a body in pieces of at most 8 KB (4 KB on Muse boards without PSRAM
-  and the CYD, 2 KB on the Cardputer ADV, AtomS3 and AI Passport): a larger piece ends
+  and the CYD, 2 KB on the Cardputer ADV and v1.1, AtomS3 and AI Passport): a larger piece ends
   that request.
   Queued body bytes are capped at 16 KB with PSRAM and 4 KB without, and
   `noise_ctrl_req_send()` waits up to `wait_ms` for room.
@@ -1159,6 +1167,26 @@ Keep within the session's bounds:
 - The callback runs on the session task: copy what you need and return. Do
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.
+
+## Dictation into a text field
+
+`CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
+`CONFIG_MUSE_VOICE_SESSION`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+(`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
+microphone key on a device with a text field. Speech streams to
+`POST /api/voice/dictation` on Muse's own session — never to the chat — and the
+cumulative transcript is read back with `muse_dictation_text()`. Nothing in
+this repository calls it; the integrating app does.
+
+The begin carries the gates every other way of talking to Muse has: it refuses
+on a locked gadget (`muse_passcode_locked()`) and while a pairing confirmation
+waits for its press (`MUSE_LINK_CONFIRM`), and locking destroys the kept
+transcript — a read while locked gets nothing and unlocking brings nothing
+back. The mic itself is the caller's (`muse_chat_turn_audio()`): a board with
+a mute switch keeps a muted mic's audio out, as the wake-word path does with
+`voice_board_muted()`, and feeds Muse nothing the user hasn't offered it.
+`tests/test_muse_dictation.py` runs the turn, the gates and the transcript
+rules on the host.
 
 ## Slow replies
 
@@ -3311,6 +3339,17 @@ its constants.
     gadget takes the same line in every build: bench builds confirm on it,
     release builds answer `@pair.confirm disabled` (`zephyr/AGENTS.md`, Bench
     console).
+  - Boards without the Muse UI take the same words in a dev build with
+    `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE`, which an overlay of the rig's own
+    turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
+    short press (`app_console_pair_confirm()`), answered
+    `@pair.confirm confirmed` or `@pair.confirm none` (the log says why).
+    `>crash` is a deliberate panic, for the crash-report path. It's off by
+    default and in every board profile, a product build
+    (`CONFIG_HOMEHUB_DEV_BUILD` off) can't select it, and a build with it
+    warns at configure time and boot; a build without it doesn't answer. A
+    rig's overlay is one line, `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE=y`, loaded
+    last in `SDKCONFIG_DEFAULTS`.
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and
     answers it (`--count 0 --secs N` keeps answering, `--log FILE` saves the
     console, `--now` confirms what waits now); start it, then run the Muse
@@ -3322,8 +3361,8 @@ its constants.
     board, and reopen it if the board restarts.
   - The console is the USB cable, so this asks for the same physical access
     as the button, like the console's other setup commands. Light and
-    status-screen boards have no console input: their button stays the only
-    way to confirm.
+    status-screen boards confirm with their button alone, unless a rig's dev
+    build turns on `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE` (above).
 - **With live voice calls too** (`CONFIG_MUSE_REALTIME_VOICE`, above): each
   press is routed first (`mg_voice_route()`, by the routing policy). To the
   phone over BLE, or into its queue, it's a musegadgets utterance, and no
@@ -3696,8 +3735,10 @@ For app authoring and the guide to send Muse, see
   compares the numbers; with equal numbers any other string counts as newer,
   and a device on the old `999.0.0` placeholder takes any version
   (`tests/test_version.py`).
-- BLE is shut down and its memory released once setup completes, except on
-  boards with the full UI. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
+- BLE is shut down and its memory released once setup completes (as soon as the
+  phone leaves after `auth_ok`, 1 s at most), except on boards with the full UI;
+  only then does the setup's VM session start (`noise_ctrl_hold_start()`), since
+  NimBLE and the session's TLS don't fit in internal RAM together. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
   beside Wi-Fi with a basic GATT service (`main/ble_basic.c`) advertised
   slowly; it costs roughly 40 KB of internal RAM for as long as the device
   runs (`tools/coexist/sdkconfig.ble-mem` wins most of it back on the C5).
@@ -3744,7 +3785,11 @@ For app authoring and the guide to send Muse, see
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays unmarked: `esp_restart()` where the test allows it, or
-  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
+  `muse_restart_failure_soon()` off a small stack. Settings' Restart and
+  About's "Last reset" are `muse_restart_soon()` and the chip's reset reason,
+  or, with `CONFIG_MUSE_SETTINGS_RESTART_HOOKS`, the firmware's own
+  `muse_settings_ui_restart()` and `muse_settings_ui_last_reset()` (in any of
+  its files: no defaults then). Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the

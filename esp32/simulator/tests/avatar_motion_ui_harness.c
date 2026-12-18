@@ -8,6 +8,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#undef NDEBUG   /* its checks hold in every build type, Release included */
 #include <assert.h>
 #include "sim_board.h"
 #include "sim_platform.h"

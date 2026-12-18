@@ -1314,6 +1314,11 @@ void muse_chat_test(void)
 {
 }
 
+void muse_chat_keep_json_hooks(void)
+{
+    /* Nothing to keep: this backend installs no cJSON hooks of its own. */
+}
+
 void muse_chat_config_changed(void)
 {
 }

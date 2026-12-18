@@ -498,7 +498,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         } else if (reply) {
             s_plaintext_status_blocked = true;
             ble_server_send_chunked(reply);
-            free(reply);
+            cJSON_free(reply);
         }
     } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {
         char *plain = NULL;
@@ -1012,7 +1012,7 @@ static bool send_status(const char *status, const char *reason, uint32_t generat
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
-        free(encrypted);
+        cJSON_free(encrypted);
     } else if (generation != 0 || s_plaintext_status_blocked || !plaintext_status_allowed(status)) {
         ESP_LOGW(TAG, "plaintext status suppressed: %s", status);
     } else {
@@ -1057,7 +1057,7 @@ bool ble_server_send_encrypted_json(const char *json, uint32_t generation) {
     uint32_t record_generation = 0;
     char *encrypted = link_pairing_encrypt_json(json, generation, &record_generation);
     bool sent = encrypted && send_chunked_locked(encrypted, record_generation);
-    free(encrypted);
+    cJSON_free(encrypted);
     xSemaphoreGive(s_tx_mutex);
     return sent;
 }

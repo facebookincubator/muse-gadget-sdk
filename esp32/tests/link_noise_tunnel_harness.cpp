@@ -271,10 +271,12 @@ static void sender_free(void *p) {
 #define malloc sender_malloc
 #define memcpy sender_memcpy
 #define free sender_free
+#define cJSON_free sender_free   /* the slot's messages are cJSON's (clear_pending_json_body) */
 #include "control_sender.inc"
 #undef malloc
 #undef memcpy
 #undef free
+#undef cJSON_free
 
 static pending_json_body control_tx;
 static bool heartbeat_sent;

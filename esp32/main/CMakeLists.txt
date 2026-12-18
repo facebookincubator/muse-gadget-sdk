@@ -64,6 +64,10 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
 endif()
 
+if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
+    list(APPEND GADGET_SRCS "pair_confirm_console.c")
+endif()
+
 set(GADGET_REQUIRES
     muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash

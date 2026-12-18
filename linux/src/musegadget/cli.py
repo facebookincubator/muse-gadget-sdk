@@ -213,6 +213,9 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     if not args.live and not (args.in_wav and args.out_wav):
         print("WAV mode requires --in-wav and --out-wav.", file=sys.stderr)
         return 2
+    if args.mic_stats and (args.video_out or args.video_player):
+        print("--mic-stats is only available for voice-only calls.", file=sys.stderr)
+        return 2
     if ((args.wake_model or args.wake_sensitivity != "default" or args.wake_timeout)
             and not args.wake_word):
         print("Wake-word options require --wake-word.", file=sys.stderr)
@@ -277,7 +280,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                     # their idle timer.)
                     options["speech_timeout"] = WAKE_SPEECH_TIMEOUT
                     options["speech_after_bytes"] = getattr(source, "preroll_bytes", 0)
-                call = VoiceCall(session, **options)
+                call = VoiceCall(session, collect_mic_stats=args.mic_stats, **options)
             else:
                 from musegadget.video_call import VideoCall
 
@@ -295,6 +298,12 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                 if not args.live or call.cleanup_error is not None:
                     raise
                 return "capture_backlog"
+            finally:
+                if args.mic_stats:
+                    stats = call.mic_stats
+                    print(f"Mic: {stats.sent_seconds:.3f} s sent, "
+                          f"{stats.muted_seconds:.3f} s muted by threshold ({stats.muted_fraction:.1%}), "
+                          f"{stats.below_threshold_frames} frame(s) below threshold.", file=report)
         finally:
             stop.set()
             try:
@@ -464,7 +473,11 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"BLE name:  {ident.ble_name}")
     print(f"SDK token: {sdk_token}")
     if pairing is None:
-        print("paired:    no")
+        if config.held_pairing() is not None:
+            print("paired:    no. The Muse refused the device token after a token rotation was cut short; "
+                  "run `musegadget pair` to set up again.")
+        else:
+            print("paired:    no")
     elif problem is not None:
         print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")
     elif paired_with is not None and paired_with != hint:
@@ -534,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--full-duplex", action="store_true", help="disable speaker mic gating; use headphones")
     voice.add_argument("--mic-threshold", type=int, default=0,
                        help="optional RMS mic gate, 0 disables it (range 0–32767)")
+    voice.add_argument("--mic-stats", action="store_true",
+                       help="report how much input --mic-threshold muted after each voice-only call")
     voice.add_argument("--idle-timeout", type=positive_seconds, default=45,
                        help="hang up after this many inactive seconds (default: %(default)s)")
     voice.add_argument("--overall-timeout", type=positive_seconds, default=300,
