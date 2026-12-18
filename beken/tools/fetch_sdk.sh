@@ -75,7 +75,9 @@ fetch_repo "$root/bk_solution_ai" "$SOL_URL" "$SOL_REV"
 # on non-EP0 zero-length writes so their completion never fired, and acknowledged a refused control request's
 # status stage over its stall (sdk_usb_ep0.patch); the prebuilt Bluetooth host archive overran its ATT Read
 # Multiple handle table before checking its size and its authorization walk could spin forever, so Read Multiple
-# is refused and the counter widened (sdk_bt_host_read_multiple.patch, a git binary delta on the archive); the
+# is refused and the counter widened, and it read a request's parameters from past a PDU shorter than its fixed
+# header, so such a request is answered Invalid PDU first (sdk_bt_host_read_multiple.patch, a git binary delta on the
+# archive); the
 # DVP camera's work thread wrote into its handle after waking the close that frees it (sdk_camera_close.patch); the
 # station fitted a network to any BSS of its name, so an open one joined a WPA2 network's name as open and a
 # WPA2-only one got a handshake from an SAE-only network to guess the password from (sdk_wifi_sae_only.patch); lwIP's
