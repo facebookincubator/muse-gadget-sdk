@@ -200,7 +200,7 @@ static int touch_read(int16_t *x, int16_t *y)
     static int last;   /* the last report: 1 a finger at last_x, last_y */
     static int16_t last_x, last_y;
     static bool unsure;   /* a read failed since the last report */
-    esp_lcd_touch_point_data_t point;
+    esp_lcd_touch_point_data_t point = { 0 };
     uint8_t count = 0;
     muse_lcd_report_t report = s_touch ? muse_lcd_touch_fetch(s_touch, &point, &count, 1) : MUSE_LCD_REPORT_FAILED;
     if (report == MUSE_LCD_REPORT_FAILED) {
@@ -213,8 +213,10 @@ static int touch_read(int16_t *x, int16_t *y)
         unsure = false;
         last = count != 0;
         /* The pairing prompt's tap is the e-paper UI's (its whole screen is Confirm): no press from here. */
-        last_x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
-        last_y = sticky_touch_y(point.y);
+        if (last) {
+            last_x = point.x < SCREEN_W ? point.x : SCREEN_W - 1;
+            last_y = sticky_touch_y(point.y);
+        }
     }
     if (last) {
         *x = last_x;
