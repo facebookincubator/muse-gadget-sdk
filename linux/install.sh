@@ -16,7 +16,7 @@
 # Install the Linux Device SDK.
 #
 #   curl -fsSL <url>/install.sh | bash
-#   bash install.sh [--from SOURCE] [--run-as USER] [--sdk-token TOKEN] [--yes] [--no-pair]
+#   bash install.sh [--from SOURCE] [--run-as USER] [--sdk-token TOKEN] [--yes] [--no-pair] [--no-bluez-config]
 #                   [--proxy URL [--no-proxy HOSTS]]
 #   bash install.sh --uninstall [--purge]
 #
@@ -123,6 +123,7 @@ Usage: install.sh [options]
                     interactive install prompts securely. Saved, readable
                     only by root, in $STATE_DIR/sdk_token.
   --yes             Don't ask for confirmation.
+  --no-bluez-config Skip the BlueZ MTU and battery plugin changes.
   --no-pair         Install without opening Bluetooth pairing.
   --proxy URL       Reach the internet through this HTTP proxy, given as
                     http://[user:password@]host:port. This installer uses it,
@@ -1689,7 +1690,7 @@ uninstall() {
 }
 
 main() {
-    SOURCE="$DEFAULT_SOURCE" RUN_AS="" SDK_TOKEN="" ASSUME_YES=0 NO_PAIR=0 UNINSTALL=0 PURGE=0 UV_TMP=""
+    SOURCE="$DEFAULT_SOURCE" RUN_AS="" SDK_TOKEN="" ASSUME_YES=0 NO_PAIR=0 NO_BLUEZ_CONFIG=0 UNINSTALL=0 PURGE=0 UV_TMP=""
     PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
     # Nothing the installer creates should be writable by group or others.
     umask 022
@@ -1699,6 +1700,7 @@ main() {
             --run-as) RUN_AS="${2:?--run-as needs a value}"; shift 2 ;;
             --sdk-token) SDK_TOKEN="${2:?--sdk-token needs a value}"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
+            --no-bluez-config) NO_BLUEZ_CONFIG=1; shift ;;
             --no-pair) NO_PAIR=1; shift ;;
             --uninstall) UNINSTALL=1; shift ;;
             --purge) PURGE=1; shift ;;
@@ -1748,7 +1750,7 @@ main() {
     install_musegadget
     check_prefix
     check_trust_store
-    configure_bluez
+    if [ "$NO_BLUEZ_CONFIG" = 0 ]; then configure_bluez; fi
     save_sdk_token
     save_proxy
     install_service

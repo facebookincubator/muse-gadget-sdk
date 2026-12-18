@@ -2348,3 +2348,31 @@ def test_every_init_starts_musegadget_after_bluez():
     assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
     assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
                      (data / "musegadget.dinit").read_text(), re.M)
+
+
+@pytest.mark.parametrize("args,configure", [
+    ("", True),
+    ("--no-pair", True),
+    ("--no-bluez-config", False),
+    ("--no-pair --no-bluez-config", False),
+])
+def test_no_bluez_config_is_independent_of_pairing(args, configure):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+for step in resolve_source load_saved_proxy check_proxy_confd check_system prompt_sdk_token \
+            choose_account install_packages update_ca_certificates prepare_prefix \
+            check_trust_store_before_downloads install_distutils install_uv install_musegadget \
+            check_prefix check_trust_store save_sdk_token save_proxy install_service summary; do
+    eval "$step() {{ :; }}"
+done
+enable_bluez() {{ echo enabled; }}
+configure_bluez() {{ echo configured; }}
+pair() {{ echo "no_pair=$NO_PAIR"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "enabled" in result.stdout
+    assert ("configured" in result.stdout) == configure
+    assert f"no_pair={int('--no-pair' in args)}" in result.stdout
