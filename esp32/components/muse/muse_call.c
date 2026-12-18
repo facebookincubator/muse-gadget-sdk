@@ -481,6 +481,11 @@ static void client_state(uint8_t state, bool unproven)
             call_store_unproven(true);
         }
     } else if (starts) {
+#if CONFIG_MUSE_SOUND_PLAY
+        if (muse_call_unproven()) {
+            muse_voice_clip_call_started();   /* an unproven call proven: the owner's starts here, not in set_phase */
+        }
+#endif
         call_store_unproven(false);   /* proven now (or the answer to the gadget's own start): the owner's call */
     }
     muse_call_phase_t phase = call_phase();

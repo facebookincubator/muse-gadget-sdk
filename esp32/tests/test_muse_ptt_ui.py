@@ -320,6 +320,96 @@ class StopWatchPTT(unittest.TestCase):
         self.assertIn('if (!(atomic_load(&s_call) & MUSE_CALL_WORD_UNPROVEN)) {', body[starts:body.index('muse_voice_clip_call_started();', starts)])
         self.assertIn('if (!muse_call_unproven()) {\n                s_ended_us = now_us();', body)
 
+    def test_an_unproven_call_proven_drops_the_sound(self):
+        # An unproven central's call (connecting) keeps a sound asked for before it; once the phone reports it proven
+        # (live), it's the owner's call and the sound goes, as for one that starts proven. muse_call.c's own
+        # client_state() and set_phase() with the real call word (muse_call_lock.h) and phone states; the rest is
+        # stubbed, as muse_call.c isn't host-compiled whole.
+        call = (MUSE / 'muse_call.c').read_text()
+
+        def function(head):
+            start = call.index('\n' + head + '\n{') + 1   # the definition, not a forward declaration
+            return call[start:call.index('\n}\n', start) + 3]
+
+        heads = ('static muse_call_phase_t call_phase(void)', 'static void call_store_phase(muse_call_phase_t phase)',
+                 'static void call_store_unproven(bool unproven)',
+                 'const char *muse_call_phase_name(muse_call_phase_t phase)',
+                 'static void set_phase(muse_call_phase_t phase)', 'bool muse_call_unproven(void)',
+                 'bool muse_call_owner_active(void)', 'static void client_state(uint8_t state, bool unproven)')
+        harness = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "muse_call.h"
+#include "muse_call_backstop.h"
+#include "muse_call_lock.h"
+#include "muse_call_video_met.h"
+#include "mgcommands.h"
+#define CONFIG_MUSE_SOUND_PLAY 1
+#define CONFIG_MUSE_VIDEO 0
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define BANNER_ENDED_MS 1500
+#define BANNER_PROBLEM_MS 3000
+#define BANNER_SETUP_MS 5000
+#define BANNER_SETUP "setup"
+enum { MUSE_PASS_WHY_PHONE_CALL };
+static atomic_uint s_call;
+static volatile int64_t s_ended_us, s_live_us;
+static muse_call_timers_t s_timers;
+static volatile uint32_t s_close_gen;
+static volatile bool s_check_volume;
+static bool s_hinted;
+static volatile uint8_t s_held_state;
+static int64_t s_held_us;
+static int drops;
+static void muse_voice_clip_call_started(void) { drops++; }
+static int64_t now_us(void) { return 1000000; }
+static void muse_lcd_bands_video_met(uint32_t *f, uint32_t *m, uint32_t *g, uint32_t *gm) { *f = *m = *g = *gm = 0; }
+static void vstats_edge(void) {}
+static void muse_subs_call_end(void) {}
+static bool muse_state_asleep(void) { return false; }
+static void muse_state_set_asleep(bool asleep) { (void)asleep; }
+static void muse_state_poke(void) {}
+static bool muse_passcode_locked(void) { return false; }
+static void muse_passcode_request_keypad(int why) { (void)why; }
+static void mg_ble_live_call_held(bool held) { (void)held; }
+static void mg_ble_live_call(bool on) { (void)on; }
+static int mg_ble_live_call_failure_reason(void) { return 0; }
+static void held_teardown(void) {}
+static bool ui_stream_on(void) { return false; }
+static void finish(const char *banner, int ms, const char *why) { (void)banner; (void)ms; (void)why; }
+static void client_state(uint8_t state, bool unproven);
+""" + ''.join(function(h) for h in heads) + r"""
+int main(void)
+{
+    client_state(mg_live_call_state_connecting, true);
+    printf("unproven connecting: %s, owner %d, drops %d\n", muse_call_phase_name(call_phase()),
+           muse_call_owner_active(), drops);
+    client_state(mg_live_call_state_live, false);
+    printf("proven live: %s, owner %d, drops %d\n", muse_call_phase_name(call_phase()), muse_call_owner_active(),
+           drops);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            shutil.copyfile(MUSE / 'muse_call.h', stage / 'muse_call.h')   # beside the stand-ins for its UI headers
+            (stage / 'lvgl.h').write_text('typedef struct lv_obj_t lv_obj_t;\n')
+            (stage / 'muse_touch.h').write_text('typedef struct muse_touch_gesture muse_touch_gesture_t;\n')
+            (stage / 'call.c').write_text(harness)
+            out = stage / 'call'
+            built = subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Werror',
+                                    '-Wno-unused-function', '-g', *sanitizer_flags(), '-I', str(stage),
+                                    '-I', str(MUSE), '-I', str(ROOT.parent / 'protocols'), str(stage / 'call.c'),
+                                    '-o', str(out)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(out)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stdout.splitlines(), ['unproven connecting: connecting, owner 0, drops 0',
+                                                   'proven live: live, owner 1, drops 1'])
+
     def test_a_capture_and_a_late_reply_in_one_chunk_take_the_capture_first(self):
         self.run_case('voice', 263, board=1, realtime=0, ble=1)
 
