@@ -99,7 +99,7 @@ static bool video_open(void) {
     return false;
 #endif
 }
-/* Opt-in only, and only in a live call: a voice note's listening/speaking
+/* Opt-in only, and only in a voice call: a voice note's listening/speaking
  * still pauses, since muse_voice_in_call() is false there. */
 static bool call_playback(muse_mode_t mode) {
     return CONFIG_MUSE_AVATAR_CALL_PLAYBACK && muse_voice_in_call() &&
@@ -339,20 +339,24 @@ static void run(void *arg) {
             if(!pack.clip[clip].loop) {atomic_store(&s_want,MUSE_CLIP_IDLE);continue;}
             muse_vdec_close(dec);dec=NULL;continue;
         }
-        if(!muse_avatar_pack_frame(&pack,(unsigned)clip,&cursor,&data,&size)) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
         /* Call playback stretches the timeline to the paced rate instead of
          * skipping pictures to catch up: every reference is still decoded,
          * a 16 fps clip just plays at half speed. */
         int64_t interval=1000000/pack.fps;
         if(in_call_playback && interval<CALL_PACE_US)interval=CALL_PACE_US;
-        if(in_call_playback) {
-            /* Pace decode starts, not just publication, and stay responsive
-             * to a sync yield or the call ending while resting. */
+        if(in_call_playback && esp_timer_get_time()<next_decode) {
+            /* Pace decode starts, not just publication: rest before taking the next picture. Anything the top of
+             * the loop decides ends the rest at once, with no picture taken: a sync yield, the call ending, a
+             * clip change, a view hiding the avatar (its ticks stop). A video view opening stops the worker
+             * here, as the pause path does, so its pack and decoder are free before the video needs the room. */
             while(esp_timer_get_time()<next_decode && current(epoch) && atomic_load(&s_want)==clip &&
-                  !atomic_load(&s_yields) && call_playback(muse_state_mode(NULL)))
+                  !atomic_load(&s_yields) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
+                  call_playback(muse_state_mode(NULL)))
                 vTaskDelay(pdMS_TO_TICKS(2));
-            if(atomic_load(&s_yields)) {yielded=true;break;}
+            if(video_open()) {idle_stop=true;break;}
+            if(esp_timer_get_time()<next_decode) {vTaskDelay(pdMS_TO_TICKS(2));continue;}   /* the top decides */
         }
+        if(!muse_avatar_pack_frame(&pack,(unsigned)clip,&cursor,&data,&size)) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
         int64_t started=esp_timer_get_time();muse_pic_t pic;
         /* tinyh264 unescapes NAL bytes in place. The pack stays immutable,
          * including across loops and CRC validation. */

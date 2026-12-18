@@ -86,8 +86,10 @@ struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
 bool muse_state_asleep(void) {return false;}
-bool muse_voice_in_call(void) {return scenario==7 || scenario==12 || (scenario>=24 && scenario<=26) || scenario==28;}
-static bool video_shown;   /* 19: the camera's view opened over the avatar */
+bool muse_voice_in_call(void) {return scenario==7 || scenario==12 || (scenario>=24 && scenario<=26) || (scenario>=28 && scenario<=30);}
+static bool video_shown;   /* 19: the camera's view opened over the avatar (29: during a call's paced rest) */
+static int64_t changed_at;static int decoded_at_change;   /* 29, 30: when the view changed mid-rest, and pictures by then */
+static unsigned loaded_hidden;   /* 30: the pack still loaded while hidden */
 bool muse_video_is_open(void) {return video_shown;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
@@ -157,6 +159,12 @@ void vTaskDelay(TickType_t ticks) {
     clock_us+=(int64_t)ticks*1000;
     /* 26: sync yields mid call-playback, after speaking frames have shown. */
     if(scenario==26 && phase==1 && ticks==2 && atomic_load(&s_frames)>=6 && !atomic_load(&s_yields))atomic_fetch_add(&s_yields,1);   /* inside the pace wait */
+    /* 29: the camera's view opens, 30: a view hides the avatar (its ticks stop), inside a call's paced rest (every
+     * picture decoded is shown: none is waiting for its time). */
+    if((scenario==29 || scenario==30) && phase==1 && ticks==2 && atomic_load(&s_frames)>=6 &&
+       (unsigned)decoded==atomic_load(&s_frames) && !changed_at) {
+        changed_at=clock_us;decoded_at_change=decoded;if(scenario==29)video_shown=true;
+    }
     if(scenario==15 && !pinned && atomic_load(&s_frames)==3)pinned=muse_avatar_motion_acquire();
     if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=4) {
         muse_avatar_release(pinned);pinned=NULL;phase=2;released_at=clock_us;frames_at_release=atomic_load(&s_frames);
@@ -195,13 +203,18 @@ void vTaskDelay(TickType_t ticks) {
          * pack and decoder are still loaded, so a working turn starts at once. */
         if(scenario==7 && clock_us-pause_start>10000000) {assert(atomic_load(&s_loaded)>0 && opens==1);mode=MUSE_MODE_IDLE;phase=3;}
     }
-    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19 && scenario!=22))atomic_store(&s_last_ui,clock_us);
+    if(scenario==30 && changed_at)atomic_store(&s_last_ui,changed_at-201000);   /* hidden from the change on */
+    else if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19 && scenario!=22))atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && atomic_load(&s_frames)>=14)selected=MUSE_AVATAR_BUILTIN;
     if(YIELDS && scenario!=26 && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==26 && phase>=2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==28 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==29 && atomic_load(&s_frames)>=12)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should video not stop it */
+    if(scenario==30 && changed_at && clock_us-changed_at>2000000 && selected==MUSE_AVATAR_PERSONAL) {
+        loaded_hidden=atomic_load(&s_loaded);selected=MUSE_AVATAR_BUILTIN;   /* 2 s hidden */
+    }
     if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
     if((scenario==20 || scenario==21) && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
@@ -349,6 +362,13 @@ int main(int argc,char **argv) {
         assert(muse_avatar_motion_yield(false));phase=2;start_worker();
         assert(atomic_load(&s_frames)>=before+3 && atomic_load(&s_frames)>=10 && !allocations);
     }
+    /* The camera's view opening inside a call's paced rest: the worker stops there, with the pack and decoder
+     * gone and one frame kept, and decodes no picture after it. */
+    if(scenario==29) {assert(changed_at && decoded==decoded_at_change && s_frame && atomic_load(&s_loaded)==0 &&
+                             opens==closes && clock_us-changed_at<10000 && allocations==2);}
+    /* A view hiding the avatar inside the rest: no picture is taken; it pauses as any hidden view in a call
+     * does, the pack and decoder kept. */
+    if(scenario==30) {assert(changed_at && decoded==decoded_at_change && loaded_hidden>0 && !allocations);}
     /* Listening in a call from stopped: tick starts paced playback. */
     if(scenario==28) {assert(atomic_load(&s_frames)>=6 && starts[2]-starts[1]>=125000 && starts[3]-starts[2]>=125000 && !allocations);}
     if(scenario==4) {
@@ -502,7 +522,8 @@ class AvatarMotionRuntime(unittest.TestCase):
 
     def test_call_playback_opt_in(self):
         """CONFIG_MUSE_AVATAR_CALL_PLAYBACK: paced speaking playback, slow-decode rest,
-        sync yield during it, and a voice note (not in a call) still pausing."""
+        sync yield during it, a voice note (not in a call) still pausing, and a video view
+        or a hidden view inside the paced rest taking no further picture."""
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
@@ -514,7 +535,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-DCONFIG_MUSE_AVATAR_CALL_PLAYBACK=1', '-I', tmp,
                 str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in (24, 25, 26, 27, 28):
+            for scenario in (24, 25, 26, 27, 28, 29, 30):
                 with self.subTest(scenario=scenario):
                     (stage / 'pack.dat').write_bytes(pack)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
