@@ -170,6 +170,11 @@ class LcdBandsRecoveryTest(unittest.TestCase):
         self.assertEqual(lines["next"]["free"], 2)
         self.assertIn("written off", log)
 
+    def test_a_failed_piece_before_the_last_counts_as_a_display_fault(self):
+        lines, _ = self.run_case("failed_piece")
+        self.assertEqual(lines["failed_piece"]["faults"], 1)   # the frame isn't all on the panel: no prompt arms on it
+        self.assertEqual(lines["failed"]["flush_ready"], 1)    # the band still ends once, at its last piece
+
     def test_a_late_done_is_harmless(self):
         lines, _ = self.run_case("late")
         # The lost piece's done arrives inside piece_lost's settle window: it
@@ -190,6 +195,7 @@ class LcdBandsRecoveryTest(unittest.TestCase):
         self.assertEqual(second["second"], 0)            # room for one more band
         self.assertEqual(second["third"], -1)            # then the queue is full: the flush fails at once
         self.assertEqual(second["wait3"], 0)
+        self.assertEqual(second["faults3"], 1)           # the dropped band is a display fault: no prompt arms on it
         self.assertIn("a band's flush never finished in 1000 ms: the send task is idle", log)
 
     def test_a_lost_piece_in_a_frame_returns(self):

@@ -78,6 +78,7 @@ typedef struct { int id; } muse_gpio_button_t;
 static muse_gpio_button_t s_talk = { 1 }, s_speaker = { 2 };
 static unsigned talk_ev, speaker_ev;
 static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) { return b->id == 1 ? talk_ev : speaker_ev; }
+static unsigned muse_input_press_seen_for(unsigned events) { return events; }
 ''' + '\n'.join(function(cls.board, n) for n in ('poll_power_button', 'poll_buttons', 'power_off')) + r'''
 static unsigned sample(uint8_t value, int us) { key = value; now += us; return poll_power_button(); }
 static void arm(void) { assert(sample(0, 10000) == 0); assert(sample(0, 30000) == 0); assert(s_power_armed); }

@@ -41,8 +41,8 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
-#include "muse_link.h"
 #include "muse_ui.h"
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
@@ -86,7 +86,6 @@ static i2c_master_dev_handle_t s_sy6970;
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
-static lv_indev_t *s_touch_indev;
 static muse_gpio_button_t s_boot;
 static uint8_t s_lcd_level = 0xA0;
 
@@ -273,12 +272,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
         ESP_LOGE(TAG, "cst9217 touch");
         return NULL;
     }
-    const esp_lv_adapter_touch_config_t tp_lvgl_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    esp_lv_adapter_touch_config_t tp_lvgl_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
+    tp_lvgl_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_lvgl_cfg);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
-    s_touch_indev = *touch;
     return disp;
 }
 
@@ -312,25 +311,13 @@ static void display_pause(bool pause)
 
 /*
  * BOOT wakes the screen and confirms pairing; without a microphone there is
- * nothing to talk into, so no hold-to-talk on the face. A tap also confirms
- * pairing, like the AMOLED-1.43.
+ * nothing to talk into, so no hold-to-talk on the face. A tap on the prompt's
+ * Confirm confirms pairing too, as on every touch board (muse_ui.c: at the
+ * tap's release, on the control), never as BOOT's press.
  */
 static unsigned poll_buttons(void)
 {
-    unsigned ev = muse_gpio_button_poll(&s_boot);
-
-    static bool down;
-    static bool confirming;
-    bool pressed = s_touch_indev && lv_indev_get_state(s_touch_indev) == LV_INDEV_STATE_PRESSED;
-    if (pressed && !down && muse_link_state() == MUSE_LINK_CONFIRM) {
-        confirming = true;
-        ev |= MUSE_BTN_TALK_PRESS;
-    } else if (!pressed && down && confirming) {
-        confirming = false;
-        ev |= MUSE_BTN_TALK_RELEASE;
-    }
-    down = pressed;
-    return ev;
+    return muse_gpio_button_poll(&s_boot);
 }
 
 static void wait_buttons(int timeout_ms)

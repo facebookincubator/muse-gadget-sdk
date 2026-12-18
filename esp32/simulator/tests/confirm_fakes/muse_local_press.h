@@ -18,6 +18,9 @@
  * harness defines them). */
 #pragma once
 #include <stdbool.h>
-bool muse_local_press_note(const char *what);
-void muse_local_press_cancel(const char *what);
+#include <stdint.h>
+bool muse_local_press_note(const char *what, uint32_t up_seq);
+uint32_t muse_local_press_prompt_gen(void);
+void muse_local_press_shown(uint32_t gen, uint32_t seq);
+void muse_local_press_cancel(const char *what, uint32_t up_seq);
 bool muse_local_press_prompting(void);

@@ -334,5 +334,18 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         self.scenario("refused-ends-session")
 
 
+    def test_a_dismiss_after_the_links_end_takes_nothing(self) -> None:
+        # A press seen up under the prompt while a takeover's hello holds it dismisses that session while its link
+        # is up, also once the session has run out; once the link has ended (reset at the disconnect), it resolves
+        # to no session, so the next phone's link is never dropped by it.
+        self.scenario("dismiss-after-link-end")
+
+    def test_a_takeover_that_runs_out_is_named_until_its_link_ends(self) -> None:
+        # A takeover's hello whose client_finished never comes: once its 60 s pass, link_pairing_ran_out_session()
+        # names that session (its prompt is gone, the press that finds it drops its link), also while the lock is
+        # held elsewhere, until the link's end or the next hello (over at once); never a live one.
+        self.scenario("takeover-runs-out")
+
+
 if __name__ == "__main__":
     unittest.main()

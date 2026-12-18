@@ -53,6 +53,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -314,7 +315,8 @@ static lv_indev_t *touch_start(lv_display_t *disp)
         if (io) esp_lcd_panel_io_del(io);
         return NULL;
     }
-    const esp_lv_adapter_touch_config_t ic = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    esp_lv_adapter_touch_config_t ic = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
+    ic.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     return esp_lv_adapter_register_touch(&ic);
 }
 

@@ -127,8 +127,8 @@ static int gpio_get_level(int pin)
 }
 static void esp_rom_delay_us(int us) { (void)us; }
 
-typedef struct { bool pressed; } muse_gpio_button_t;
-static void muse_gpio_button_poll(muse_gpio_button_t *b) { (void)b; }
+typedef struct { bool pressed; uint32_t up_seq; } muse_gpio_button_t;
+static unsigned go_next;   /* GO's next debounced edge */
 
 /* FreeRTOS: one mutex whose holder a test can play. */
 typedef int *SemaphoreHandle_t;
@@ -253,6 +253,35 @@ static int the_codec;
 static const audio_codec_data_if_t *spk_data;
 static esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t *c) { spk_data = c->data_if; return &the_codec; }
 #define MUSE_AUDIO_RATE 16000
+'''
+
+# Press-order fakes (muse_press_order.h), matching muse_input.c's per-key seen-up tracking.
+PRESS_ORDER_FAKES = r'''
+static uint32_t prompt_seq;
+static bool press_seen;
+static uint32_t press_seen_seq;
+static uint32_t seen_talk = UINT32_MAX, seen_enter = UINT32_MAX, seen_escape = UINT32_MAX;
+static void reset_seen(void) { press_seen = false; seen_talk = seen_enter = seen_escape = UINT32_MAX; }
+static uint32_t muse_link_prompt_seq(void) { return prompt_seq; }
+static void muse_input_press_seen_up(uint32_t seq) {
+    if (!press_seen || (int32_t)(seq - press_seen_seq) < 0) press_seen_seq = seq;
+    press_seen = true;
+}
+static unsigned muse_input_press_seen_for(unsigned events) {
+    if (press_seen) {
+        if (events & MUSE_BTN_TALK_PRESS) seen_talk = press_seen_seq;
+        if (events & MUSE_BTN_ENTER) seen_enter = press_seen_seq;
+        if (events & MUSE_BTN_ESCAPE) seen_escape = press_seen_seq;
+    }
+    press_seen = false;
+    return events;
+}
+static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) {
+    unsigned e = go_next;
+    go_next = 0;
+    if (e & MUSE_BTN_TALK_PRESS) muse_input_press_seen_up(b->up_seq);
+    return e;
+}
 '''
 
 TESTS = r'''
@@ -396,14 +425,132 @@ static void per_key_debounce(void)
     }
 }
 
-/* GO and Space are one talk control: letting go of one while the other is held doesn't end the talk. */
+/* The turn is the key that took it last: pressing the other hands talk over in one poll so a hold never hides a
+ * fresh press, and releasing the key that holds the turn ends it while releasing the other ends nothing. */
 static void go_and_space(void)
 {
-    s_talk.pressed = true;
+    s_talk.pressed = true; go_next = MUSE_BTN_TALK_PRESS;
     assert(poll_buttons() == MUSE_BTN_TALK_PRESS);
-    assert(press(3, 13, true) == 0);
-    s_talk.pressed = false;
+    assert(press(3, 13, true) == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS));   /* Space takes the turn */
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    assert(poll_buttons() == 0);   /* Space still holds the turn */
+    assert(press(3, 13, false) == MUSE_BTN_TALK_RELEASE);
+
+    /* Reverse: Space holds, GO takes over, Space releases (no end), GO releases (ends). */
+    assert(press(3, 13, true) == MUSE_BTN_TALK_PRESS);
+    s_talk.pressed = true; go_next = MUSE_BTN_TALK_PRESS;
+    assert(poll_buttons() == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS));
+    assert(press(3, 13, false) == 0);   /* GO still holds the turn */
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+}
+
+/* Each key (Enter, Escape, Space) counts from its own last sample read up with its debounced state up: a key already
+ * down on its first sample before a new showing, or bouncing up for one poll while held, keeps its older showing;
+ * once debounced up under the new showing, its next press counts from it. */
+static void debounced_up_evidence(void)
+{
+    prompt_seq = 3;
+    assert(poll_buttons() == 0);   /* every key debounced up under 3 */
+
+    /* Enter goes down under 3 (1st sample) and settles under 4 (2nd sample): seen up at 3, not 4. */
+    set_key(2, 13, true);
     assert(poll_buttons() == 0);
+    prompt_seq = 4;
+    reset_seen();
+    assert(poll_buttons() == MUSE_BTN_ENTER && seen_enter == 3);
+
+    /* A 1-poll bounce up under 4 while held is no release and gives no up evidence at 4. */
+    set_key(2, 13, false);
+    assert(poll_buttons() == 0);
+    set_key(2, 13, true);
+    assert(poll_buttons() == 0);
+
+    /* Debounced release under 4 (2 polls up) updates up_seq to 4; next press reports 4. */
+    assert(press(2, 13, false) == 0);
+    reset_seen();
+    assert(press(2, 13, true) == MUSE_BTN_ENTER && seen_enter == 4);
+    assert(press(2, 13, false) == 0);
+
+    /* Same for Escape and Space: first sample under 4, second under 5 -> reports 4. */
+    set_key(0, 0, true);
+    set_key(3, 13, true);
+    assert(poll_buttons() == 0);
+    prompt_seq = 5;
+    reset_seen();
+    assert(poll_buttons() == (MUSE_BTN_ESCAPE | MUSE_BTN_TALK_PRESS));
+    assert(seen_escape == 4 && seen_talk == 4);
+    assert(press(0, 0, false) == 0);
+    assert(press(3, 13, false) == MUSE_BTN_TALK_RELEASE);
+}
+
+/* Keys from both sources (the matrix and GO) settling in one poll keep each key's own seen-up evidence: a stale press
+ * on one source never taints a fresh press on the other. */
+static void keys_in_one_poll_keep_own_evidence(void)
+{
+    prompt_seq = 3;
+    assert(poll_buttons() == 0);   /* Enter, Escape, Space all debounced up under 3 */
+    set_key(2, 13, true);          /* Enter sample 1 under 3 (up_seq stays 3) */
+    assert(poll_buttons() == 0);
+    prompt_seq = 4;
+    s_talk.pressed = true; s_talk.up_seq = 4; go_next = MUSE_BTN_TALK_PRESS;   /* GO fresh under 4 */
+    reset_seen();
+    assert(poll_buttons() == (MUSE_BTN_ENTER | MUSE_BTN_TALK_PRESS));
+    assert(seen_enter == 3 && seen_talk == 4);   /* stale Enter never taints fresh GO */
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+    assert(press(2, 13, false) == 0);
+
+    /* Reverse: fresh Enter (up under 4) alongside stale GO (up under 3). */
+    prompt_seq = 4;
+    assert(poll_buttons() == 0);   /* Enter debounced up under 4 */
+    set_key(2, 13, true);
+    assert(poll_buttons() == 0);
+    s_talk.pressed = true; s_talk.up_seq = 3; go_next = MUSE_BTN_TALK_PRESS;
+    reset_seen();
+    assert(poll_buttons() == (MUSE_BTN_ENTER | MUSE_BTN_TALK_PRESS));
+    assert(seen_enter == 4 && seen_talk == 3);   /* stale GO never taints fresh Enter */
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+    assert(press(2, 13, false) == 0);
+}
+
+/* Space and GO both pressing in one poll: Space reports now with its own evidence; GO waits for the next poll and
+ * reports then with s_talk.up_seq (unless released meanwhile). */
+static void go_and_space_in_one_poll(void)
+{
+    prompt_seq = 4;
+    assert(poll_buttons() == 0);   /* Space debounced up under 4 */
+    set_key(3, 13, true);          /* Space sample 1 under 4 (up_seq stays 4) */
+    assert(poll_buttons() == 0);
+
+    /* Sample 2 of Space (up_seq=4) and GO press (up_seq=3) arrive in the same poll. */
+    s_talk.pressed = true; s_talk.up_seq = 3; go_next = MUSE_BTN_TALK_PRESS;
+    reset_seen();
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS);
+    assert(seen_talk == 4);   /* Space's press, Space's evidence */
+
+    /* Next poll: deferred GO press fires, handing talk over with GO's own up_seq=3. */
+    reset_seen();
+    assert(poll_buttons() == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS));
+    assert(seen_talk == 3);
+
+    /* Release both cleanly. */
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE);
+    assert(press(3, 13, false) == 0);
+
+    /* Deferred GO press cancelled if GO releases before the next poll. */
+    prompt_seq = 5;
+    assert(poll_buttons() == 0);
+    set_key(3, 13, true);
+    assert(poll_buttons() == 0);
+    s_talk.pressed = true; s_talk.up_seq = 5; go_next = MUSE_BTN_TALK_PRESS;
+    reset_seen();
+    assert(poll_buttons() == MUSE_BTN_TALK_PRESS && seen_talk == 5);
+    s_talk.pressed = false; go_next = MUSE_BTN_TALK_RELEASE;
+    reset_seen();
+    assert(poll_buttons() == 0 && seen_talk == UINT32_MAX);   /* GO released before firing: Space keeps the turn */
     assert(press(3, 13, false) == MUSE_BTN_TALK_RELEASE);
 }
 
@@ -421,6 +568,9 @@ int main(int argc, char **argv)
     case 7: go_and_space(); break;
     case 8: rest_after_mic(); break;
     case 9: per_key_debounce(); break;
+    case 10: debounced_up_evidence(); break;
+    case 11: keys_in_one_poll_keep_own_evidence(); break;
+    case 12: go_and_space_in_one_poll(); break;
     default: return 2;
     }
     return 0;
@@ -434,7 +584,7 @@ class CardputerV11(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         header = (ROOT / 'components/muse/muse_board.h').read_text()
         buttons = '\n'.join(re.findall(r'^#define MUSE_BTN_.*', header, re.M))
-        source = FAKES + buttons + '\n' + board_core() + TESTS
+        source = FAKES + buttons + '\n' + PRESS_ORDER_FAKES + board_core() + TESTS
         c = Path(cls.tmp.name) / 'cardputer_v11.c'
         c.write_text(source)
         cls.binary = c.with_suffix('')
@@ -472,7 +622,7 @@ class CardputerV11(unittest.TestCase):
     def test_menu_keys_with_and_without_fn(self):
         self.run_case(6)
 
-    def test_go_and_space_are_one_talk_control(self):
+    def test_go_and_space_hand_over_the_talk_turn(self):
         self.run_case(7)
 
     def test_rest_after_a_mic_read_stops_the_mic(self):
@@ -480,6 +630,23 @@ class CardputerV11(unittest.TestCase):
 
     def test_a_held_key_is_reported_on_its_own_debounce(self):
         self.run_case(9)
+
+    def test_each_key_counts_from_its_last_debounced_up_sample(self):
+        self.run_case(10)
+
+    def test_keys_in_one_poll_keep_their_own_seen_up_evidence(self):
+        self.run_case(11)
+
+    def test_go_and_space_in_one_poll_each_keep_their_own_evidence(self):
+        self.run_case(12)
+
+    def test_display_registers_draw_fault_callback(self):
+        src = BOARD.read_text()
+        self.assertIn('#include "muse_adapter_draw.h"', src)
+        start = src[src.index('static lv_display_t *display_start('):src.index('static bool display_lock(')]
+        self.assertIn('muse_adapter_draw_bitmap', start)
+        self.assertLess(start.index('esp_lv_adapter_set_draw_bitmap_callbacks('),
+                        start.index('esp_lv_adapter_start()'))
 
 if __name__ == '__main__':
     unittest.main()

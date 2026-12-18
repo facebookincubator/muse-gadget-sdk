@@ -313,6 +313,8 @@ static atomic_uint s_scan_refresh_flags = ATOMIC_VAR_INIT(0);
 
 // Pairing progress (idle->wifi->auth->vm->done, or failed); logged + heartbeat.
 static const char *s_setup_stage = "idle";
+// The stage is "confirm" (setup_stage_set): the pairing prompt's, read without the setup lock (pairing_prompt_up()).
+static atomic_bool s_stage_confirm = ATOMIC_VAR_INIT(false);
 // From a setup's credential check (its auth and VM steps) to its commit or failure: a token refused meanwhile is that
 // setup's own, its failure's to clean up. Set by the setup itself, never read from the stage above (a phone that
 // disconnects mid-check moves that).
@@ -362,6 +364,7 @@ static void setup_stage_set(const char *stage) {
         ESP_LOGI(TAG, "setup stage: %s -> %s", s_setup_stage, stage);
     }
     s_setup_stage = stage;
+    atomic_store(&s_stage_confirm, strcmp(stage, "confirm") == 0);
 }
 
 static void setup_window_lock_take(void) {
@@ -5382,31 +5385,70 @@ static bool talk_press_dismisses(bool talk_key) {
 }
 #endif
 
-// The pairing prompt is on show: from on_pairing_client_finished() (after it's armed) until it's confirmed or its
-// link ends, through a takeover's hello too. Only a press once it shows confirms it.
-static bool prompt_shown(void) {
-    setup_window_lock_take();
-    bool shown = strcmp(s_setup_stage, "confirm") == 0;
-    setup_window_lock_give();
-    return shown;
+#if CONFIG_MUSE_ENABLED || CONFIG_MUSE_GADGET_BLE_AUDIO   /* its callers' builds */
+// The pairing prompt is up: from on_pairing_client_finished() (after it's armed) until it's confirmed or its link ends,
+// through a takeover's hello too, but never past its session: one that ran out with its link up (a takeover's hello
+// whose client_finished never came) took the prompt with it (*ran_out: that session, else 0). Any task, never waiting.
+static bool pairing_prompt_up(uint32_t *ran_out) {
+    bool stage = atomic_load(&s_stage_confirm);
+    *ran_out = stage ? link_pairing_ran_out_session() : 0;
+    return stage && !*ran_out;
 }
 
-void app_dismiss_pairing_prompt(void) {
-    bool waiting = link_pairing_confirmation_required();
-    if (!waiting && !prompt_shown()) return;
-    ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
+// The pairing prompt is on show (pairing_prompt_up()): a press is its only then, and only one once it shows confirms
+// it. A press that finds its session ran out ends what's left of it, its link, as that session's end does (the stage
+// goes with the link), and isn't its.
+static bool prompt_shown(void) {
+    uint32_t ran_out;
     setup_window_lock_take();
+    bool shown = pairing_prompt_up(&ran_out);
+    setup_window_lock_give();
+    if (ran_out) {
+        ESP_LOGW(TAG, "the pairing prompt's session ran out with its link up: the prompt is gone, its link drops");
+        (void)ble_server_drop_pairing_link(ran_out, 100);
+    }
+    return shown;
+}
+#endif
+
+#if CONFIG_MUSE_ENABLED
+bool app_pairing_prompt_up(void) {
+    uint32_t ran_out;
+    return pairing_prompt_up(&ran_out);
+}
+#endif
+
+// press_session: the session a press or the back gesture was checked against (link_pairing_dismiss_session), which
+// alone it dismisses: a takeover's session since then stands. Checked under the setup lock, the one a confirm's own
+// step takes (notify_pairing_confirmed): a session confirmed by then isn't dismissed, and one confirmed after it keeps
+// the idle timer that confirm starts. True if it dismissed it.
+static bool dismiss_pairing_prompt(uint32_t press_session) {
+    setup_window_lock_take();
+    bool waiting = link_pairing_confirmation_armed();   // a showing armed (a takeover's confirm_required going out isn't)
+    bool shown = strcmp(s_setup_stage, "confirm") == 0;
+    if ((!waiting && !shown) || link_pairing_session_confirmed()
+        || !link_pairing_session_is_current(press_session)) {
+        setup_window_lock_give();
+        ESP_LOGI(TAG, "no pairing prompt of the press's session to dismiss (confirmed or taken over since)");
+        return false;
+    }
     uint32_t generation = advance_confirm_generation_locked();   // any timer stops; an earlier dismiss's task skips
-    uint32_t session_generation = link_pairing_session_generation();   // the prompt's session, as it is now
+    uint32_t session_generation = press_session;
     s_confirm_session_generation = session_generation;
+    ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
+    // A takeover's confirm_required still going out (its arm comes under this lock, after the send): its session runs
+    // out now, so that arm finds nothing and its task ends it, the sealed pairing_confirm_timeout going out after the
+    // confirm_required, then the drop (end_unarmed_session).
+    bool sending = !waiting && link_pairing_dismiss_unarmed(session_generation);
     setup_window_lock_give();
     ESP_LOGI(TAG, "pairing prompt dismissed (Not now); the phone can start it again");
+    if (sending) return true;
     if (!waiting) {
-        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends
-        // here, so it never finishes into a new prompt, and the prompt with the link.
-        if (session_generation) (void)link_pairing_reset_session(session_generation);
-        ble_server_delayed_disconnect(100);
-        return;
+        // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends here,
+        // so it never finishes into a new prompt, and the prompt with the link. A session that took over meanwhile
+        // keeps its link.
+        (void)ble_server_end_pairing_session(session_generation, 100);   // its link: one that connected since stays
+        return true;
     }
     link_pairing_disarm_confirmation(session_generation);   // no press confirms it from now on
     // The timeout's own end (status, then the session's disconnect), now.
@@ -5414,11 +5456,40 @@ void app_dismiss_pairing_prompt(void) {
         != pdPASS) {
         ble_server_disconnect_pairing_session(session_generation);
     }
+    return true;
+}
+
+bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {
+    uint32_t press_session = link_pairing_dismiss_session(confirm_seq);
+    if (!press_session) {
+        ESP_LOGI(TAG, "back on the pairing prompt began before it, or a takeover's prompt armed since: nothing dismissed");
+        return false;
+    }
+    return dismiss_pairing_prompt(press_session);
+}
+
+// A session that ran out before its prompt was armed: its deadline (the hello's, a takeover's own) passed, or a dismiss
+// came (link_pairing_dismiss_unarmed), before or while its confirm_required went out. It ends as a timed-out prompt
+// does, its sealed status then the drop, so the phone never waits on it and a takeover's prompt never stays up
+// without a session.
+static void end_unarmed_session(uint32_t session_generation) {
+    setup_window_lock_take();
+    bool current = link_pairing_session_is_current(session_generation);   // not ended or replaced since
+    if (current) ui_set_status("pairing_confirm_timeout");
+    setup_window_lock_give();
+    if (!current) return;
+    ESP_LOGW(TAG, "pairing session ran out before its prompt was armed");
+    ble_server_send_pairing_status("pairing_confirm_timeout", session_generation);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ble_server_disconnect_pairing_session(session_generation);
 }
 
 static void on_pairing_client_finished(uint32_t session_generation) {
-    if (!link_pairing_session_is_current(session_generation)) return;
-    if (!ble_server_has_connection() || !link_pairing_confirmation_required()) return;
+    if (!link_pairing_session_is_current(session_generation) || !ble_server_has_connection()) return;
+    if (!link_pairing_confirmation_required()) {
+        end_unarmed_session(session_generation);
+        return;
+    }
 
     // Emit the required prompt before arming the button. An early press must
     // not make pairing_confirmed overtake the record mobile expects first.
@@ -5429,6 +5500,7 @@ static void on_pairing_client_finished(uint32_t session_generation) {
     setup_window_lock_take();
     if (!link_pairing_arm_confirmation(session_generation)) {
         setup_window_lock_give();
+        end_unarmed_session(session_generation);
         return;
     }
     uint32_t generation = advance_confirm_generation_locked();
@@ -5657,7 +5729,7 @@ static void on_button_short_press(void) {
             return;
         }
         uint32_t session_generation =
-            link_pairing_confirm_active_session(button_pressed_after_us());
+            link_pairing_confirm_active_session(button_press_up_seq());
         if (session_generation) {
             notify_pairing_confirmed(session_generation);
             ESP_LOGI(TAG, "button short-press confirmed active pairing session");
@@ -5676,13 +5748,13 @@ static void on_button_short_press(void) {
 }
 
 #if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
-// The button's pairing branch above, for a test rig's console: the press is taken as now, so it confirms only a
-// prompt already armed, as a press that began after it would.
+// The button's pairing branch above, for a test rig's console: the press is taken under the prompt's current showing,
+// so it confirms only a prompt already armed and on show, as a press that began after it would.
 const char *app_console_pair_confirm(void) {
     if (!link_pairing_confirmation_required()) return "not_waiting";
     if (!ble_server_has_connection()) return "no_session";
     if (config_setup_state() == CONFIG_SETUP_UNKNOWN) return "setup_unreadable";
-    uint32_t session_generation = link_pairing_confirm_active_session(esp_timer_get_time());
+    uint32_t session_generation = link_pairing_confirm_active_session(link_pairing_confirm_seq());
     if (!session_generation) return "not_confirmed";
     notify_pairing_confirmed(session_generation);
     ESP_LOGI(TAG, "console pair.confirm confirmed active pairing session");
@@ -5694,21 +5766,28 @@ const char *app_console_pair_confirm(void) {
 // A Muse Gadget's setup prompt takes the button's press at its down edge
 // (button_set_confirm): one press confirms a first setup or a re-setup,
 // however long it's held; it's then no tap, double tap or setup reset.
-static bool on_button_confirm(void) {
+static bool on_button_confirm(uint32_t up_seq) {
     bool shown = prompt_shown();
     bool waiting = link_pairing_confirmation_required();
     if ((!shown && !waiting) || !ble_server_has_connection()) return false;
     factory_test_on_button_press();
     if (talk_press_dismisses(true)) {
+        uint32_t press_session = link_pairing_dismiss_session(up_seq);   // only a press begun under the prompt, a
+        if (!press_session) {                                             // takeover's hello still answered included
+            ESP_LOGI(TAG, "button press on the re-setup prompt began before it: nothing dismissed, press again");
+            return true;
+        }
         ESP_LOGI(TAG, "button press on the re-setup prompt outside setup mode: dismissed");
-        app_dismiss_pairing_prompt();
+        dismiss_pairing_prompt(press_session);
         return true;
     }
     if (!shown || !waiting) return true;   // not on show yet, or its new hello is being answered: nothing confirmed
-    uint32_t session_generation = link_pairing_confirm_active_session(0);
+    uint32_t session_generation = link_pairing_confirm_active_session(up_seq);
     if (session_generation) {
         notify_pairing_confirmed(session_generation);
         ESP_LOGI(TAG, "button press confirmed the pairing");
+    } else {
+        ESP_LOGI(TAG, "button press didn't confirm (it began before the prompt): press again");
     }
     return true;
 }
@@ -6430,7 +6509,7 @@ void app_ble_companion_set(bool advertise) {
     if (config_setup_complete()) ui_set_ble(advertise ? "companion" : "off");
 }
 
-bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
+bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key) {
     factory_test_on_button_press();
     bool shown = prompt_shown();
     bool waiting = link_pairing_confirmation_required();
@@ -6438,8 +6517,13 @@ bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
         return false;
     }
     if (talk_press_dismisses(talk_key)) {
+        uint32_t press_session = link_pairing_dismiss_session(up_seq);   // only a press begun under the prompt, a
+        if (!press_session) {                                             // takeover's hello still answered included
+            ESP_LOGI(TAG, "talk press on the re-setup prompt began before it: nothing dismissed, press again");
+            return true;
+        }
         ESP_LOGI(TAG, "talk press on the re-setup prompt: dismissed (the talk key never confirms a re-setup)");
-        app_dismiss_pairing_prompt();
+        dismiss_pairing_prompt(press_session);
         return true;
     }
     if (!shown || !waiting) {
@@ -6448,7 +6532,7 @@ bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
         ESP_LOGI(TAG, "talk press didn't confirm (the prompt isn't on show, or its new hello is being answered)");
         return true;
     }
-    uint32_t session_generation = link_pairing_confirm_active_session(pressed_after_us);
+    uint32_t session_generation = link_pairing_confirm_active_session(up_seq);
     if (session_generation) {
         notify_pairing_confirmed(session_generation);
         ESP_LOGI(TAG, "talk button confirmed active pairing session");

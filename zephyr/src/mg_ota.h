@@ -57,8 +57,10 @@ uint32_t mg_ota_smp_refused(void);
  * or a scripted one (the wired console, a bench-mode image's word). */
 void mg_ota_window_open(uint32_t conn_gen);
 /* A press while the update prompt is up on this connection: true if it
- * answered it (then it's no push-to-talk). */
-bool mg_ota_prompt_take(bool real, bool injected_counts);
+ * answered it (then it's no push-to-talk). A real press (real) answers it
+ * only if its key was seen up while the prompt's cue showed (up_show,
+ * mg_button_press_counts()). */
+bool mg_ota_prompt_take(bool real, bool injected_counts, uint32_t up_show);
 /* The link ended: its update prompt (and light) ends too. */
 void mg_ota_link_ended(void);
 /* An update chunk moved, or a press admitted an update, on this connection

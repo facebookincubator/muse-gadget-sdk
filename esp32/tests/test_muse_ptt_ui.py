@@ -36,7 +36,7 @@ FAKE_HEADERS = [
     'esp_attr.h', 'esp_err.h', 'esp_heap_caps.h', 'esp_log.h', 'esp_system.h', 'esp_timer.h',
     'esp_codec_dev.h', 'lvgl.h', 'driver/gpio.h', 'nvs.h', 'nvs_flash.h',
     'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/queue.h',
-    'freertos/idf_additions.h', 'freertos/semphr.h', 'muse_restart.h', 'muse_bootguard.h', 'muse_wdt.h', 'muse_stack.h', 'muse_local_press.h',
+    'freertos/idf_additions.h', 'freertos/semphr.h', 'muse_restart.h', 'muse_bootguard.h', 'muse_wdt.h', 'muse_stack.h', 'muse_local_press.h', 'muse_mirror.h',
 ]
 
 
@@ -56,8 +56,9 @@ class StopWatchPTT(unittest.TestCase):
         # press-toggle voice-note build, 4 one that resends failed notes. The
         # ble=1 builds: with musegadgets BLE audio, where a press may go to the
         # phone instead.
+        # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (1, 1, 1), (1, 0, 1)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -92,7 +93,8 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                + ('#define CONFIG_MUSE_VIDEO 1\n' if board == 5 else ''))
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -107,7 +109,8 @@ class StopWatchPTT(unittest.TestCase):
             # The tick's body may sit in its own function (timed under CONFIG_MUSE_PERF).
             body = function('frame_tick_body') if 'static void frame_tick_body(' in ui else ''
             (stage / 'muse_ptt_frame.inc').write_text(body + function('frame_tick'))
-            for kind in ('voice',) if ble else ('voice', 'input', 'settings', 'frame'):
+            kinds = ('voice',) if ble else ('input',) if board == 5 else ('voice', 'input', 'settings', 'frame')
+            for kind in kinds:
                 source = ROOT / f'tests/muse_ptt_{kind}_harness.c'
                 out = stage / kind
                 command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
@@ -123,6 +126,8 @@ class StopWatchPTT(unittest.TestCase):
                     command.append(str(MUSE / 'muse_mic_ring.c'))   # the real ring state (input: the bench's >ring=)
                 if kind == 'input':
                     command.append(str(MUSE / 'muse_charged.c'))   # what counts as charged
+                if board == 5:
+                    command += ['-I', str(ROOT / 'components/muse_vstream/include')]   # muse_video.h's
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_turn_dot.c'))   # the turn dot follows the face's mode
                 if kind == 'voice' and (board, realtime) in WAKEWORD_BUILDS:
@@ -168,6 +173,13 @@ class StopWatchPTT(unittest.TestCase):
                     if result.returncode:
                         raise AssertionError(result.stdout + result.stderr)
                     cls.binaries[('input_tb', board, realtime)] = tb
+                    # With the cable mirror (CONFIG_MUSE_MIRROR): muse_input_inject() enabled.
+                    mirror = stage / 'input_mirror'
+                    result = subprocess.run([*command, '-DCONFIG_MUSE_MIRROR=1', '-lm', '-o', str(mirror)],
+                                            capture_output=True, text=True)
+                    if result.returncode:
+                        raise AssertionError(result.stdout + result.stderr)
+                    cls.binaries[('input_mirror', board, realtime)] = mirror
 
     def run_case(self, kind, scenario, board=1, realtime=1, ble=0):
         key = (kind, board, realtime) + ((1,) if ble else ())
@@ -579,6 +591,59 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('input', 30, board=0)
         self.run_case('input_tb', 30)
         self.run_case('input_tb', 31)
+
+    def test_a_press_over_a_prompt_under_the_video_view_closes_it_then_one_press_confirms(self):
+        # The covered prompt confirms nothing, but no press is lost to it: the first closes the view, with the talk
+        # key talking or at Screen only, and the next press after the prompt is on show confirms.
+        self.run_case('input', 40, board=5, realtime=0)
+
+    def test_at_screen_only_the_talk_key_never_ends_or_takes_a_talk_the_screen_holds(self):
+        # The S3 1.75C's top key at Settings > Talk "Screen only": pressed and let go while the screen holds talk, it
+        # neither ends that turn nor takes it over; its own press from before the change still ends at its release.
+        self.run_case('input', 41)
+
+    def test_at_screen_and_button_the_control_that_handed_over_the_turn_ends_nothing(self):
+        # Settings > Talk "Screen and button": the key let go after the screen's hold took its turn ends nothing, nor
+        # does the screen's lift after the key took the screen's; the turn ends at its holder's release.
+        self.run_case('input', 42)
+
+    def test_a_talk_press_the_update_takes_ends_the_turn_another_control_holds(self):
+        # The update's confirm prompt over a face hold's turn (a board's MUSE_BTN_TALK_HELD): the talk key's press is
+        # the update's and ends the held turn; its release is the update's too. Nothing stays open.
+        self.run_case('input', 43)
+
+    def test_a_face_hold_on_the_finger_the_home_already_talks_for_is_no_second_turn(self):
+        # The home's hold region talks, and the board's face hold matures on the same finger: one turn, one end.
+        self.run_case('input', 44)
+
+    def test_a_screen_release_press_release_between_polls_leaves_no_turn_open(self):
+        # The screen's talk let go, touched and let go again between two polls: the turn ends; let go and touched
+        # again, still held, the new press takes the turn.
+        self.run_case('input', 45)
+
+    def test_a_latched_aux_key_released_and_clicked_between_reads_is_up_after_them(self):
+        # A PMU aux key held, then both edges in one read: up after them, so its next press is a press.
+        self.run_case('input', 46)
+
+    def test_an_aux_release_from_before_the_update_card_ends_its_hold(self):
+        # A PMU aux key held from before the update's card, let go and clicked on the card in one read: the click is
+        # the update's, the release ends the hold (no power-off).
+        self.run_case('input', 47)
+
+    def test_an_update_click_during_the_screens_talk_ends_that_turn_and_keeps_no_release(self):
+        # The screen's talk holds the turn and the talk key clicks on the update's card: the turn ends, and the key's
+        # next turn ends at its own release.
+        self.run_case('input', 48)
+
+    def test_a_face_hold_after_an_update_confirm_still_ends_its_turn(self):
+        # BOOT confirms an update and stays held, then a face hold takes the turn (Waveshare S3 1.46/1.43C/1.85C
+        # talk_by handover): both let go in either order and no talk turn stays open.
+        self.run_case('input', 49)
+
+    def test_a_mirrored_aux_event_after_a_talk_tap_leaves_no_turn_open(self):
+        # Cable mirror (CONFIG_MUSE_MIRROR): a talk press and release followed by an aux press before one poll
+        # opens and closes one turn with no talk held.
+        self.run_case('input_mirror', 50)
 
     def test_display_only_talk_press_never_posts(self):
         self.run_case('input', 22)
