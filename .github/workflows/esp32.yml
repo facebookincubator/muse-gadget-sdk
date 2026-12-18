@@ -680,7 +680,7 @@ jobs:
     # Only the public repository publishes the flasher: a fork or a private copy of it never deploys its firmware
     # to Pages (a private repository's site can still be public).
     if: >-
-      github.repository == 'facebookincubator/muse-gadget-sdk' && !github.event.repository.private &&
+      github.repository == 'meta/muse-gadget-sdk' && !github.event.repository.private &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

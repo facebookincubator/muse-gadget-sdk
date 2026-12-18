@@ -56,7 +56,7 @@ curl -fsSL https://dev.meta.ai/install.sh | sh
 Then plug in your board, and start Muse Code from this directory:
 
 ```sh
-git clone https://github.com/facebookincubator/muse-gadget-sdk
+git clone https://github.com/meta/muse-gadget-sdk
 cd muse-gadget-sdk/esp32
 muse --disable-sandbox
 ```
