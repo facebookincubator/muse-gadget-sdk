@@ -894,10 +894,11 @@ static bool http_status(uint32_t status)
 	return status >= 100 && status <= 999;
 }
 
+/* The request this session started on a stream: one whose Request frame hasn't gone has none. */
 static req_t *req_by_stream(int64_t stream)
 {
 	for (int i = 0; i < MGC_REQS_MAX; i++) {
-		if (S.reqs[i].id && S.reqs[i].stream == stream) {
+		if (S.reqs[i].id && S.reqs[i].head_sent && S.reqs[i].stream == stream) {
 			return &S.reqs[i];
 		}
 	}
@@ -1052,7 +1053,7 @@ static sreq_t *sreq_by_id(int64_t id)
 static sreq_t *sreq_by_stream(int64_t stream)
 {
 	for (int i = 0; i < MGC_SREQS_MAX; i++) {
-		if (S.sreqs[i].id && S.sreqs[i].stream == stream && !S.sreqs[i].cancel_owed) {
+		if (S.sreqs[i].id && S.sreqs[i].head_sent && S.sreqs[i].stream == stream && !S.sreqs[i].cancel_owed) {
 			return &S.sreqs[i];
 		}
 	}
@@ -1256,11 +1257,11 @@ static bool sreq_pump(size_t chunk_max)
 			if (c_room() < env) {
 				return true;
 			}
-			s->stream = S.next_stream++;
 			if (!send_env(S.out, env)) {
 				say('W', "request %lld %s %.48s didn't go: the session ends", (long long)s->id, verb, path);
-				return false;
+				return false;   /* it waits for the next session, with no stream of this one */
 			}
+			s->stream = S.next_stream++;
 			s->head_sent = true;
 			s->end_sent = s->open_end;
 			say('I', "request %lld %s %.48s on stream %d%s", (long long)s->id, verb, path, (int)s->stream,
@@ -1539,6 +1540,10 @@ static bool on_message(const uint8_t *m, size_t n)
 	mgc_frame_t f;
 	if (mgc_wire_parse(m, n, &f)) {
 		say('W', "refused a message that isn't a ServiceResponseEnvelope (%u bytes)", (unsigned)n);
+		return true;
+	}
+	if (f.stream <= 0) {
+		say('W', "refused a frame that names no stream (%u bytes)", (unsigned)n);
 		return true;
 	}
 	if (f.stream != MGC_CTRL_STREAM) {

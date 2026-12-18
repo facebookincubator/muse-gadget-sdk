@@ -191,10 +191,16 @@ static size_t winbox_len[8];
 static int nwin;
 static uint32_t w_sid(void *c) { (void)c; return WSID; }
 static size_t w_room(void *c) { (void)c; return WROOM; }
+static uint8_t wrefused[512];   /* the last message the carrier refused */
+static size_t wrefused_len;
 static bool w_send(void *c, uint32_t s, const uint8_t *m, size_t n)
 {
 	(void)c;
-	if (WSEND_FAIL) return false;
+	if (WSEND_FAIL) {
+		wrefused_len = n < sizeof(wrefused) ? n : 0;
+		memcpy(wrefused, m, wrefused_len);
+		return false;
+	}
 	assert(s == WSID && nwsent < MAXMSG && n <= WROOM);
 	wsent[nwsent] = malloc(n);
 	memcpy(wsent[nwsent], m, n);
@@ -1045,6 +1051,40 @@ int main(int argc, char **argv)
 		}
 		/* the gadget route: SERVICE_GADGET; a 403 or a Reset turns it off for the boot */
 		check(mgc_gadget_route_ok(), "the gadget route is served over Wi-Fi");
+		/* a frame that names no stream (0, where a request waits until its Request frame goes) or one below 0 is no
+		 * request's: not a Reset for the gadget route's request still waiting, not an answer for the daemon's */
+		{
+			wreq_t g;
+			wclear();
+			sr_reset();
+			req_calls = 0;
+			int64_t zs = mgc_req_open("GET", "/api/gadget/whoami", NULL, true, sr_cb, NULL, NULL);
+			int zr = mgc_request("GET", "/fs/raw/x", NULL, 0, NULL, 0, 0, req_done, NULL);
+			el = reset_env(e, 0);
+			wfeed(e, el);
+			el = resp_env(e, 0, 200, NULL, "spoof", true);
+			wfeed(e, el);
+			el = resp_env(e, -1, 200, NULL, "spoof", true);
+			wfeed(e, el);
+			run(2);
+			check(zs > 0 && zr > 0 && sr_calls == 0 && req_calls == 0 && mgc_gadget_route_ok(),
+			      "frames on stream 0 and below, two requests not yet sent: nothing for either, the gadget route stays");
+			int64_t zst = 0, zrt = 0;
+			for (int i = 0; i < nwsent; i++) {
+				if (wreq_parse(wsent[i], wsent_len[i], &g) && g.kind == 2) {
+					if (!strcmp(g.path, "/api/gadget/whoami")) zst = g.stream;
+					if (!strcmp(g.path, "/fs/raw/x")) zrt = g.stream;
+				}
+			}
+			el = resp_env(e, zst, 200, NULL, "me", true);
+			wfeed(e, el);
+			el = resp_env(e, zrt, 200, NULL, "file", true);
+			wfeed(e, el);
+			run(1);
+			check(zst > 1 && zrt > 1 && sr_calls == 1 && sr_status == 200 && !strcmp(sr_data, "me") && req_calls == 1 &&
+				      req_status == 200 && !strcmp(req_body, "file"),
+			      "...each goes out on its own stream and gets its own answer");
+		}
 		wclear();
 		sr_reset();
 		mgc_req_open("GET", "/api/gadget/whoami", NULL, true, sr_cb, NULL, NULL);
@@ -1178,6 +1218,42 @@ int main(int argc, char **argv)
 	wclear();
 	run(1);
 	check(mgc_on_wifi() && wfind(WIFI_OPEN_ENV, WIFI_OPEN_ENV_LEN) == 0, "...its next session opens clean");
+	/* a streamed request whose Request frame the carrier refuses hasn't started: it holds no stream of the session
+	 * that ends there, so in the next one a frame on that number isn't its answer; it goes out again and gets its own */
+	{
+		static uint8_t e[1024];
+		wreq_t r;
+		wfeed(RESP_200, RESP_200_LEN);
+		run(2);
+		sr_reset();
+		wends = WENDS;
+		wrefused_len = 0;
+		WSEND_FAIL = true;
+		mgc_req_open("GET", "/identity", NULL, true, sr_cb, NULL, NULL);
+		run(2);
+		WSEND_FAIL = false;
+		bool refused = wreq_parse(wrefused, wrefused_len, &r) && r.kind == 2 && !strcmp(r.path, "/identity");
+		check(refused && WENDS == wends + 1 && !mgc_on_wifi() && sr_calls == 0,
+		      "a streamed request's Request frame the carrier refuses: the session ends, the request waits");
+		WSID = 14;
+		wclear();
+		run(1);
+		size_t el = resp_env(e, r.stream, 200, NULL, "spoof", true);
+		wfeed(e, el);
+		run(1);
+		check(mgc_on_wifi() && sr_calls == 0, "...the next session: a frame on the stream that frame named is nobody's");
+		wfeed(RESP_200, RESP_200_LEN);
+		run(2);
+		int at = -1;
+		for (int i = 0; i < nwsent && at < 0; i++) {
+			if (wreq_parse(wsent[i], wsent_len[i], &r) && r.kind == 2 && !strcmp(r.path, "/identity")) at = i;
+		}
+		el = resp_env(e, r.stream, 200, NULL, "real", true);
+		wfeed(e, el);
+		run(1);
+		check(at >= 0 && sr_calls == 1 && sr_status == 200 && !strcmp(sr_data, "real") && sr_ends == 1,
+		      "...its control stream up, the request goes out and gets its own answer");
+	}
 	WSID = 0;
 	run(1);
 	mgc_set_wifi(NULL);
