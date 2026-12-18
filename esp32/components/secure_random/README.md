@@ -40,8 +40,8 @@ The security draws, each refusing on its operation's existing error path:
 
 | Draw | Refusal |
 |---|---|
-| Link setup's P-256 ephemeral key and ECDH blinding (`main/link_pairing.c`, `rng_cb()`, mbedTLS `f_rng`) | `MBEDTLS_ERR_ECP_RANDOM_FAILED`; the hello answers `error_pairing_unavailable` |
-| Link setup's device nonce (`link_pairing.c`) | `error_pairing_unavailable` |
+| Link setup's P-384 ephemeral key and ECDH blinding (`main/link_pairing.c`, `rng_cb()`, mbedTLS `f_rng`) | `MBEDTLS_ERR_ECP_RANDOM_FAILED`; the hello answers `error_pairing_unavailable` |
+| Link setup's device nonce and the 32 bytes of its ML-KEM-1024 encapsulation (`link_pairing.c`) | `error_pairing_unavailable` |
 | The token proof's device nonce (`muse_gadget_ble/mg_ble.c`, `op_random()`) | the proof's existing failure (`busy`); the seal takes its nonces from the proof and draws nothing |
 | Muse phone setup's BLE passkey (`muse/muse_ble.c`) | the pairing is refused (the link is closed) |
 | The passcode lock's 16-byte salt (`muse/muse_passcode_esp.c`) | the passcode isn't set (Settings > Passcode stays off; logged on `muse_pass`) |

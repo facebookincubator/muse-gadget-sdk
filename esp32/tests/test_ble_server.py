@@ -90,6 +90,11 @@ class BleServerTest(unittest.TestCase):
         # before an earlier counter's, nor between another record's chunks.
         self.scenario("tx_order")
 
+    def test_a_pairing_v6_handshake_fits_the_framing_at_the_smallest_mtu(self) -> None:
+        # The hello (2412 bytes) and pairing_ready (2798 bytes) cross whole at ATT MTU 23, 142 writes in and 165
+        # notifications out of the framing's 255, and at MTU 256, 10 in and 18 out.
+        self.scenario("pairing_v6_sizes")
+
     def test_safe_mode_advertises_as_someone_else(self) -> None:
         # SAFE can't serve Muse: a static random address set before advertising, the SAFE- name, no service
         # UUIDs. Without a random address that works, the public address with the same identity and the Muse GATT

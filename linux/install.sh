@@ -51,17 +51,21 @@ PROXY_ENV="$PROXY_DIR/proxy.env"
 # openrc-run sources before starting it, holds the proxy instead.
 PROXY_CONFD="/etc/conf.d/musegadget"
 DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
-APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
-ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
-FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography curl ca-certificates)
+# The distro's cryptography is for this installer's own trust store check,
+# which runs before anything is downloaded. musegadget's comes from PyPI
+# (requirements.lock; from piwheels.org on ARMv6, requirements-armv6.lock) and
+# loads the distro's cffi, which PyPI has no wheel of for 32-bit ARM.
+APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography python3-cffi-backend curl ca-certificates)
+ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography python-cffi curl ca-certificates)
+FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography python3-cffi curl ca-certificates)
 # python3-* are provided by the packages for the interpreter that owns
 # /usr/bin/python3 (python313-* today), so they follow its version. The root
 # CAs are in ca-certificates-mozilla, only a recommendation of ca-certificates.
-SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography curl ca-certificates ca-certificates-mozilla)
-GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography net-misc/curl app-misc/ca-certificates)
+SUSE_PACKAGES=(bluez python3 python3-dbus-python python3-gobject python3-cryptography python3-cffi curl ca-certificates ca-certificates-mozilla)
+GENTOO_PACKAGES=(net-wireless/bluez dev-lang/python dev-python/dbus-python dev-python/pygobject dev-python/cryptography dev-python/cffi net-misc/curl app-misc/ca-certificates)
 # bash is a runtime need, not just this script's interpreter: the service's
 # system.run executes /bin/bash, which Chimera does not ship by default.
-CHIMERA_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates bash)
+CHIMERA_PACKAGES=(bluez python python-dbus python-gobject python-cryptography python-cffi curl ca-certificates bash)
 # The root CAs musegadget won't run with, as COMPROMISED_ROOTS in
 # src/musegadget/tls.py has them (tests/test_install_sh.py checks): the
 # certificate's SHA-256, its SubjectPublicKeyInfo's SHA-256, then its name.
@@ -83,8 +87,7 @@ CA_CERTIFICATES_LOCAL_DIR=/usr/local/share/ca-certificates
 CA_CERTIFICATES_LINK_DIR=/etc/ssl/certs
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
-# The interpreter musegadget's venv is built on, with the distro's bindings
-# and python3-cryptography.
+# The interpreter musegadget's venv is built on, with the distro's bindings.
 SYSTEM_PYTHON=/usr/bin/python3
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -434,6 +437,7 @@ check_system() {
         # which reports the userland architecture.
         ARCH="$(dpkg --print-architecture)"
         case "$ARCH" in armhf|arm64|amd64) ;; *) die "unsupported architecture: $ARCH" ;; esac
+        require_trixie_on_armv6 "$major"
     fi
     if ! systemd_running && ! openrc_running && ! dinit_running; then
         warn "no supported init is running; the service will be installed but not started."
@@ -441,6 +445,18 @@ check_system() {
     if [ -z "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
         warn "no Bluetooth adapter found. You can install, but pairing with the Muse app needs Bluetooth LE."
     fi
+}
+
+# A Pi Zero, Zero W or Pi 1: the same armhf system as newer boards, on a
+# processor PyPI has no cryptography wheel for.
+armv6() { case "$(uname -m)" in armv6*) return 0 ;; *) return 1 ;; esac; }
+
+# The cryptography wheel for ARMv6 (requirements-armv6.lock) is built for
+# Raspberry Pi OS Trixie's Python and OpenSSL. $1: the release's number.
+require_trixie_on_armv6() {
+    armv6 || return 0
+    [ "${1:-0}" -ge 13 ] 2>/dev/null ||
+        die "on an ARMv6 processor (Raspberry Pi Zero, Zero W or 1), pairing needs Raspberry Pi OS Trixie (13) or later, and this is ${PRETTY_NAME:-an older release}. Write the current 32-bit Raspberry Pi OS to the card, or upgrade this system to Trixie, then run this installer again."
 }
 
 choose_account() {
@@ -1186,9 +1202,10 @@ is_url() {
 install_musegadget() {
     # A new venv each time, so nothing left in an earlier one runs as root.
     # It's built beside the old one, which keeps working if this fails.
-    # The system interpreter is required: dbus and gi come from apt and are
-    # built for it.
-    local new
+    # The system interpreter is required: dbus, gi and cffi come from the
+    # distro and are built for it.
+    local new lock=requirements.lock
+    if armv6; then lock=requirements-armv6.lock; fi
     say "Creating $VENV"
     new="$(as_root mktemp -d "$PREFIX/.venv.XXXXXX")"
     as_root chmod 0755 "$new"
@@ -1205,9 +1222,16 @@ install_musegadget() {
     else
         run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
     fi
-    run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
-        -r "$(data_dir "$new")/requirements.lock"
+    # Wheels only: on a system the lock has no wheel for, this stops and
+    # nothing is compiled. --no-deps: the lock leaves out cffi, which is the
+    # distro's.
+    run_uv pip install --quiet --python "$new/bin/python" --no-deps --only-binary :all: \
+        --require-hashes -r "$(data_dir "$new")/$lock"
     remove_uv_tmp
+    # Pairing needs ML-KEM from that cryptography, which loads the distro's
+    # cffi: it has to run before this venv replaces one that works.
+    as_root "$new/bin/python" -I -c 'from cryptography.hazmat.primitives.asymmetric import mlkem; mlkem.MLKEM1024PublicKey.from_public_bytes(bytes(1568)).encapsulate()' ||
+        die "pairing's key exchange (ML-KEM) doesn't run on this system: see the error above. The new musegadget was not put in place."
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget

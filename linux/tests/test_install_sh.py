@@ -372,8 +372,12 @@ install_uv
     assert outs and all(out.startswith("/opt/musegadget/.uv.") for out in outs)
 
 
-def fake_uv(marks, fail_pip=False):
-    """A uv that records its calls and makes just enough of a venv."""
+def fake_uv(marks, fail_pip=False, fail_mlkem=False):
+    """A uv that records its calls and makes just enough of a venv.
+
+    With ``fail_mlkem``, the venv's python fails the installer's ML-KEM check.
+    """
+    refuse = 'case "$*" in *mlkem*) exit 1 ;; esac\\n' if fail_mlkem else ""
     return f"""cat > /opt/musegadget/bin/uv <<'UV'
 #!/bin/sh
 echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
@@ -384,7 +388,7 @@ if [ -L "$last" ]; then echo "$last -> $(readlink "$last") ($(cat "$last"))" >> 
 case "$1" in
     venv)
         mkdir -p "$last/bin"
-        printf '#!/bin/sh\\necho "$*" >> {marks}/python\\necho "$last/data"\\n' > "$last/bin/python"
+        printf '#!/bin/sh\\necho "$*" >> {marks}/python\\n{refuse}echo "$last/data"\\n' > "$last/bin/python"
         chmod 0755 "$last/bin/python" ;;
     pip) {"exit 1" if fail_pip else ":"} ;;
 esac
@@ -492,6 +496,8 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     work = {line.split()[0] for line in ran(result, "uv-tmp")}
     assert len(work) == 1 and work.pop().startswith("/opt/musegadget/.uv.")
     assert all(line.split()[1:] == [line.split()[0] + "/cache", line.split()[0]] for line in ran(result, "uv-tmp"))
+    # The pinned packages come as wheels: nothing is compiled, whatever the system.
+    assert "--only-binary :all: --require-hashes" in calls[-1] and "requirements.lock" in calls[-1]
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
 
@@ -687,6 +693,22 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
 
 
 @needs_namespace
+def test_a_venv_where_mlkem_does_not_run_keeps_the_old_venv(env):
+    result = run(env, f"""
+prepare_prefix
+{fake_uv(env["marks"], fail_mlkem=True)}
+SOURCE=/src.whl
+set +e
+(set -e; install_musegadget)
+[ $? -ne 0 ] && echo "install failed"
+set -e
+[ -e /opt/musegadget/venv/planted.pth ] && echo "old venv kept"
+""")
+    assert "install failed" in result.stdout and "old venv kept" in result.stdout
+    assert "doesn't run on this system" in result.stderr
+
+
+@needs_namespace
 def test_root_python_ignores_modules_in_the_current_directory(env):
     marks = env["marks"]
     result = run(env, f"""
@@ -743,6 +765,85 @@ def test_uv_target(arch, machine, target):
     script = f'source "{INSTALL_SH}"; uname() {{ echo {machine}; }}; ARCH={arch}; uv_target'
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert result.stdout.strip() == target
+
+
+@pytest.mark.parametrize(
+    "machine, release, refused",
+    [
+        ("armv6l", "13", False),
+        ("armv6l", "14", False),
+        ("armv6l", "12", True),
+        ("armv6l", "11", True),
+        ("armv6l", "", True),
+        ("armv7l", "11", False),
+        ("aarch64", "11", False),
+    ],
+)
+def test_an_armv6_processor_needs_trixie(machine, release, refused):
+    # A Pi Zero W or Pi 1: the same armhf system as an ARMv7 board, or as a
+    # 32-bit system on a 64-bit kernel, but its cryptography wheel is built
+    # for Trixie. Every other processor takes any supported release.
+    script = (f'source "{INSTALL_SH}"; uname() {{ echo {machine}; }}; PRETTY_NAME="Raspbian GNU/Linux {release}"; '
+              f'require_trixie_on_armv6 "{release}"; echo carried on')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert ("carried on" not in result.stdout) == refused
+    assert ("needs Raspberry Pi OS Trixie (13) or later" in result.stderr) == refused
+    assert (f"this is Raspbian GNU/Linux {release}" in result.stderr) == refused
+
+
+def lock_entries(name):
+    """A lock file's requirements: (name, version, URL or None, marker or None, hashes)."""
+    text = (INSTALL_SH.parent / "src/musegadget/data" / name).read_text()
+    entries = []
+    for block in re.split(r"\n(?=[A-Za-z0-9])", "\n".join(
+            line for line in text.splitlines() if line and not line.lstrip().startswith("#"))):
+        head = block.splitlines()[0].rstrip(" \\")
+        requirement, _, marker = head.partition(" ; ")
+        if " @ " in requirement:
+            package, url = requirement.split(" @ ")
+            version = re.fullmatch(rf"{package}-([0-9.]+)-.*\.whl", url.rsplit("/", 1)[1]).group(1)
+        else:
+            (package, version), url = requirement.split("=="), None
+        entries.append((package, version, url, marker or None, re.findall(r"--hash=sha256:(\S+)", block)))
+    return entries
+
+
+def test_the_armv6_lock_is_the_lock_with_piwheels_cryptography():
+    # On ARMv6 the installer takes this lock (below): the same versions as
+    # requirements.lock gives Trixie's Python, each file pinned by one hash,
+    # with cryptography from piwheels' build for Trixie on ARMv6.
+    pypi = {(package, version): hashes for package, version, _, marker, hashes in lock_entries("requirements.lock")
+            if marker is None or "python_full_version >= '3.11'" in marker}
+    armv6 = lock_entries("requirements-armv6.lock")
+    assert {(package, version) for package, version, *_ in armv6} == set(pypi)
+    for package, version, url, marker, hashes in armv6:
+        assert marker is None
+        assert len(hashes) == 1 and re.fullmatch(r"[0-9a-f]{64}", hashes[0])
+        if package == "cryptography":
+            assert url == ("https://www.piwheels.org/simple/cryptography/"
+                           f"cryptography-{version}-cp313-abi3-linux_armv6l.whl")
+            assert hashes[0] not in pypi[package, version]   # PyPI has no such wheel
+        else:
+            assert url is None and hashes[0] in pypi[package, version]
+
+
+@needs_namespace
+@pytest.mark.parametrize("machine, lock", [("armv6l", "requirements-armv6.lock"), ("armv7l", "requirements.lock"),
+                                           ("aarch64", "requirements.lock"), ("x86_64", "requirements.lock")])
+def test_only_an_armv6_processor_takes_the_armv6_lock(env, machine, lock):
+    # Wheels only and by hash there too, and the ML-KEM check runs in the new venv.
+    result = run(env, f"""
+mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+prepare_prefix
+{fake_uv(env["marks"])}
+uname() {{ echo {machine}; }}
+SOURCE=/src.whl
+install_musegadget
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    last = ran(result, "uv")[-1]
+    assert "--no-deps --only-binary :all: --require-hashes -r" in last and last.endswith("/data/" + lock)
+    assert "mlkem" in ran(result, "python")[-2]
 
 
 @pytest.mark.parametrize(

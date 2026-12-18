@@ -1,0 +1,14 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# Licensed under the Apache License, Version 2.0.
+#
+# requirements.lock for an ARMv6 processor (a Raspberry Pi Zero, Zero W or 1),
+# which PyPI has no cryptography wheel for. This one is piwheels.org's, built
+# for Raspberry Pi OS Trixie: it needs Python 3.13 or later and loads the
+# system's OpenSSL 3.5. The versions are requirements.lock's for that Python
+# (tests/test_install_sh.py checks), and websockets is PyPI's pure-Python
+# wheel. To move to a new cryptography, take the URL and SHA-256 of its
+# cp313-abi3-linux_armv6l wheel from https://www.piwheels.org/project/cryptography/.
+cryptography @ https://www.piwheels.org/simple/cryptography/cryptography-51.0.0-cp313-abi3-linux_armv6l.whl \
+    --hash=sha256:7708d85357fd6faa0add1d1a210cf277f1967c531cdf46d73f3a157643599d73
+websockets==17.1 \
+    --hash=sha256:f221081107b8c48184d99f7019604486376e7ef826037e70aad6b02540732c23
