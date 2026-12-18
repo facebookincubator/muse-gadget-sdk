@@ -1901,7 +1901,8 @@ recovery:
   (off by default): a press starts the turn as a held press does, its
   release changes nothing, the next press ends it (and does nothing else),
   and a turn ends by itself after `CONFIG_MG_TAP_TO_TALK_MAX_MS` (30 s) or
-  with the client; Link setup's presses and holds stay as they are (unit
+  with the client (an offline recording made with a client connected ends
+  with its link too, its clip kept); Link setup's presses and holds stay as they are (unit
   suite `tap`, its own `run_all.sh` configuration).
 - **Codec (LC3 preferred)**: LC3 is in the `start_mic` codec list
   and in setting 7's (`audio_codec`) values next to SBC. A push-to-talk turn

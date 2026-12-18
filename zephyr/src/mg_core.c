@@ -1264,10 +1264,22 @@ static void tap_drop(void)
 
 /* The turn is gone without the button (a disconnect, the client's
  * stop_mic): the logically held button is let go quietly, so the next press
- * starts a new turn. */
+ * starts a new turn. A latched offline recording still running ends here, as
+ * its release would end it (its clip kept once held, else dropped): nothing
+ * else would end it now, since the link's end leaves a recording on for the
+ * press that runs it and the longest turn's timer goes with the latch. A
+ * press still held down (never latched) is left as it is. */
 static void tap_reset(void)
 {
 	if (tap.latched) {
+		if (c.recording && mg_audio_activity() == MG_AUDIO_RECORDING) {
+			if (c.held) {
+				mg_audio_stop();
+			} else {
+				mg_audio_discard();
+			}
+		}
+		c.recording = false;
 		c.button = false;
 		c.held = false;
 		c.route = ROUTE_NONE;

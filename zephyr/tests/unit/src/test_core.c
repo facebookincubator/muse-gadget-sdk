@@ -1044,5 +1044,25 @@ ZTEST(tap, test_tap_link_drop_resets)
 	zassert_equal(fake_audio_starts, 2, "a press after the link's loss starts a turn");
 }
 
+/* A tap's offline recording (a client connected that isn't ready, and no
+ * held live turn), latched on, when the link drops: it ends there with its
+ * clip kept, as its release would end it, never left recording with no
+ * longest turn to end it. */
+ZTEST(tap, test_tap_offline_recording_ends_with_the_link)
+{
+	RX(mg_command_set_settings, mg_setting_parameter_audio_queue_enabled, 1);
+	mg_core_set_ready(false);
+	fake_audio_start_fail = 1; /* no held live turn */
+	tap_press();
+	zassert_equal(fake_audio_recordings, 1, "an offline recording");
+	k_sleep(K_MSEC(CONFIG_MG_HOLD_MS + 50));
+	zassert_equal(mg_audio_activity(), MG_AUDIO_RECORDING, "on after the tap");
+	mg_session_disconnected();
+	zassert_equal(mg_audio_activity(), MG_AUDIO_IDLE, "ended with the link");
+	zassert_equal(fake_audio_stops, 1, "its clip kept");
+	zassert_equal(fake_audio_discards, 0);
+	fake_connect();
+}
+
 ZTEST_SUITE(tap, NULL, setup, tap_before, tap_after, NULL);
 #endif
