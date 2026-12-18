@@ -489,6 +489,7 @@ size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, i
 static bool g_supported = true, g_speaker_on = true;
 static int g_volume = 50;
 static unsigned g_owner = 5;
+static uint32_t g_drops;   // muse_voice_clip_drops(): each talk press, call starting or mute stops a sound for good
 static int16_t *g_clip;
 static size_t g_clip_frames;
 static int g_clip_requests;
@@ -532,14 +533,19 @@ unsigned muse_voice_owner(void) {
     return g_owner;
 }
 
-muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
-                                          uint32_t token) {
+uint32_t muse_voice_clip_drops(void) {
+    return g_drops;
+}
+
+muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, uint32_t drops,
+                                          muse_voice_clip_fence_t fence, uint32_t token) {
     CHECK(pcm && frames && fence, "an empty or unfenced clip queued");
     g_clip_requests++;
     if (!g_supported) return MUSE_VOICE_CLIP_UNSUPPORTED;
     if (muse_voice_clip_muted()) return MUSE_VOICE_CLIP_MUTED;
     if (!fence(token)) return MUSE_VOICE_CLIP_FENCED;
     if (owner != g_owner) return MUSE_VOICE_CLIP_STALE;
+    if (drops != g_drops) return MUSE_VOICE_CLIP_DROPPED;
     if (g_clip) {
         g_json_fail_next = g_json_fails_after_busy;
         return MUSE_VOICE_CLIP_BUSY;
@@ -1072,6 +1078,10 @@ static void mute(void) {
     g_speaker_on = false;
 }
 
+static void start_a_call(void) {
+    g_drops++;   // muse_voice_clip_call_started(), as a talk press's drop does
+}
+
 static void fill_the_clip_slot(void) {
     g_clip = sound_test_malloc(2);
     g_clip_frames = 1;
@@ -1186,6 +1196,20 @@ static void test_an_owner_change_or_mute_while_it_decodes(void) {
           g_result ? cJSON_PrintUnformatted(g_result) : "none");
     drop_clip();
     expect_dropped();
+}
+
+static void test_a_call_or_a_press_while_it_gets_ready(void) {
+    // Started after it was asked for: it's never queued, so it can't play once the call or the turn is over.
+    reset(40000);
+    g_during_decode = start_a_call;
+    expect_error(play("a.mp3"), "interrupted",
+                 "a talk press, a call or a mute came while it got ready: nothing was played");
+    CHECK(g_decodes == 1 && g_clip_requests == 1, "refused as it was offered");
+    expect_dropped();
+    // One before it was asked for leaves it alone.
+    reset(40000);
+    start_a_call();
+    expect_played(play("a.mp3"), 40000, false);
 }
 
 static void fail_the_next_json(void) {
@@ -1330,6 +1354,7 @@ int main(void) {
     test_no_memory_for_the_answer_starts_nothing();
     test_a_session_change_drops_the_work();
     test_an_owner_change_or_mute_while_it_decodes();
+    test_a_call_or_a_press_while_it_gets_ready();
     test_a_stalled_or_dropped_download();
     test_a_sound_ready_too_late_is_never_queued();
     test_a_decoder_out_of_memory_is_not_called_not_mp3();

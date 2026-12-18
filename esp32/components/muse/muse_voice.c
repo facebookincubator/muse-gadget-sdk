@@ -3711,8 +3711,16 @@ bool muse_voice_clip_pending(void)
     return pending;
 }
 
-muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
-                                          uint32_t token)
+uint32_t muse_voice_clip_drops(void)
+{
+    taskENTER_CRITICAL(&s_clip_mux);
+    uint32_t drops = s_clip_drops;
+    taskEXIT_CRITICAL(&s_clip_mux);
+    return drops;
+}
+
+muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, uint32_t drops,
+                                          muse_voice_clip_fence_t fence, uint32_t token)
 {
     if (!pcm || !frames || !fence || !muse_voice_clip_supported()) {
         return MUSE_VOICE_CLIP_UNSUPPORTED;
@@ -3733,6 +3741,8 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
         r = MUSE_VOICE_CLIP_MUTED;   /* muted as it was being queued, undone or not: it isn't queued at all */
     } else if (atomic_load(&s_notes_owner) != owner) {
         r = MUSE_VOICE_CLIP_STALE;
+    } else if (s_clip_drops != drops) {
+        r = MUSE_VOICE_CLIP_DROPPED;   /* stopped for good while it got ready: queued, it would play after that */
     } else if (!s_clip && !s_clip_playing) {
         s_clip_n = frames;
         s_clip_at = 0;

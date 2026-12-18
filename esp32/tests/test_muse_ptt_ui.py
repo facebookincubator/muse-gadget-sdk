@@ -328,6 +328,10 @@ class StopWatchPTT(unittest.TestCase):
         # A download finishing during the shutdown wait is refused too (305).
         self.run_case('voice', 305, board=1, realtime=0)
 
+    def test_a_call_or_a_press_while_a_sound_downloads_refuses_it(self):
+        # A phone's Live call or a talk press starting after sound.play was asked for, before its sound is ready (307).
+        self.run_case('voice', 307, board=1, realtime=0)
+
     def test_a_mute_as_a_clip_is_queued_refuses_it(self):
         self.run_case('voice', 257, board=1, realtime=0)
         # One undone again inside that window refuses it too (306).

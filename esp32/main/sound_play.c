@@ -63,6 +63,7 @@ typedef struct {
     noise_ctrl_session_generation_t generation;
     uint32_t session;   /* noise_ctrl_session_live() when it was asked */
     unsigned owner;     /* muse_voice_owner() then */
+    uint32_t drops;     /* muse_voice_clip_drops() then */
     int64_t asked_us;
     char path[SOUND_PATH_MAX + 1];
     char request_id[];
@@ -373,7 +374,7 @@ static bool queue_clip(const job_t *job, int16_t **pcm, size_t frames, outcome_t
     if (esp_timer_get_time() - job->asked_us > SOUND_ANSWER_US) {
         return fail(o, "timed_out", "the sound took too long to get ready: nothing was played");
     }
-    switch (muse_voice_request_clip(*pcm, frames, job->owner, session_is, job->session)) {
+    switch (muse_voice_request_clip(*pcm, frames, job->owner, job->drops, session_is, job->session)) {
     case MUSE_VOICE_CLIP_QUEUED:
         *pcm = NULL;
         return true;
@@ -385,6 +386,8 @@ static bool queue_clip(const job_t *job, int16_t **pcm, size_t frames, outcome_t
         return fail(o, "muted", MSG_MUTED);
     case MUSE_VOICE_CLIP_STALE:
         return fail(o, "owner_changed", "the gadget changed hands: nothing was played");
+    case MUSE_VOICE_CLIP_DROPPED:
+        return fail(o, "interrupted", "a talk press, a call or a mute came while it got ready: nothing was played");
     default:
         return fail(o, "unsupported", MSG_UNSUPPORTED);
     }
@@ -555,6 +558,7 @@ cJSON *sound_play_command(cJSON *params, const char *request_id,
     job->generation = session_generation;
     job->session = session;
     job->owner = muse_voice_owner();
+    job->drops = muse_voice_clip_drops();   /* a press, a call or a mute from here on refuses it */
     job->asked_us = esp_timer_get_time();
     strcpy(job->path, path);
     strcpy(job->request_id, request_id);

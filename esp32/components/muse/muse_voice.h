@@ -113,6 +113,9 @@ void muse_voice_clip_mute_changed(void);
 void muse_voice_clip_call_started(void);
 /* A clip queued or playing: another would need PSRAM beside it. Any task. */
 bool muse_voice_clip_pending(void);
+/* The stops for good so far (a talk press, a call starting, a client's capture, a mute): read as a sound is asked
+ * for, and passed to muse_voice_request_clip() once it's ready. Any task. */
+uint32_t muse_voice_clip_drops(void);
 /* Whether a clip's token (its session, say) is still current: checked before each chunk, so it must not block. */
 typedef bool (*muse_voice_clip_fence_t)(uint32_t token);
 typedef enum {
@@ -121,17 +124,19 @@ typedef enum {
     MUSE_VOICE_CLIP_MUTED,         /* muse_voice_clip_muted() */
     MUSE_VOICE_CLIP_UNSUPPORTED,   /* not muse_voice_clip_supported() */
     MUSE_VOICE_CLIP_STALE,         /* owner isn't muse_voice_owner() any more */
+    MUSE_VOICE_CLIP_DROPPED,       /* a stop for good since drops: it would have stopped it queued */
     MUSE_VOICE_CLIP_FENCED,        /* fence(token) is false */
 } muse_voice_clip_t;
 /* Queues a decoded 16 kHz mono clip for owner while fence(token) holds, taking it on QUEUED. The voice task
  * plays it at the current volume once it and a client's reply are idle and no reply from Muse waits, however
  * long a reply holds the speaker. A client's reply, one from Muse or a call asked for stops it, and it goes on
  * from there after; a talk press, a call starting (a hands-free one or a phone's), a client's capture, a mute, an
- * owner change, a failed fence, a shutdown or a failed write stops it for good. One queued once a call is under
- * way waits the call out. Playing, it wakes a dark screen and holds it lit until it ends, with the home's sound
- * icon up (muse_voice_sound_playing). */
-muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
-                                          uint32_t token);
+ * owner change, a failed fence, a shutdown or a failed write stops it for good, and one since drops
+ * (muse_voice_clip_drops() when it was asked for) refuses it, so a sound still downloading never plays after the
+ * call or the turn. One queued once a call is under way waits the call out. Playing, it wakes a dark screen and
+ * holds it lit until it ends, with the home's sound icon up (muse_voice_sound_playing). */
+muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, uint32_t drops,
+                                          muse_voice_clip_fence_t fence, uint32_t token);
 #endif
 
 /*

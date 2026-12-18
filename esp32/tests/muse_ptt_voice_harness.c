@@ -928,7 +928,7 @@ static int16_t *clip_pcm(size_t n) {
 /* A second sound.play while a clip plays (288): refused, as one queued is. */
 static int16_t *second;
 static void request_during_playback(void) {
-    if(writes==3) assert(muse_voice_request_clip(second,5,muse_voice_owner(),clip_fence,7)==MUSE_VOICE_CLIP_BUSY);
+    if(writes==3) assert(muse_voice_request_clip(second,5,muse_voice_owner(),muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_BUSY);
 }
 /* Muse's late reply arriving at the clip's third chunk (238): stopped for it, then on from the fourth. */
 static int resume_seq = -1;
@@ -1027,7 +1027,7 @@ static bool queued_during_call;
 static void queue_clip_during_call(void) {
     if(!queued_during_call && muse_voice_in_call()) {
         queued_during_call=true;
-        assert(muse_voice_request_clip(during_call_pcm,during_call_n,during_call_owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+        assert(muse_voice_request_clip(during_call_pcm,during_call_n,during_call_owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
     }
 }
 /* 233: the clock jumps 31 s while a client's reply still plays. */
@@ -1194,7 +1194,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=306)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287) || (scenario>=298 && scenario<=307)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1208,46 +1208,46 @@ int main(int argc,char **argv) {
         if(scenario==288) {
             int woken=nudges;
             assert(muse_voice_clip_supported());
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED && nudges==woken+1 && clip_queued());
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED && nudges==woken+1 && clip_queued());
             assert(muse_voice_clip_pending());
             int16_t *other=clip_pcm(5);
-            assert(muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_BUSY);
+            assert(muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_BUSY);
             second=other;
             on_write=request_during_playback;
             play_clip();
             on_write=NULL;
             assert(writes==11 && write_ends==1 && !write_drops && !clip_queued());   /* the last chunk short */
             assert(!muse_voice_clip_pending());
-            assert(muse_voice_request_clip(other,5,owner+1,clip_fence,7)==MUSE_VOICE_CLIP_STALE);
+            assert(muse_voice_request_clip(other,5,owner+1,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_STALE);
             speaker_on=false;
-            assert(muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
             speaker_on=true; volume_pct=0;
-            assert(muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
             volume_pct=20;
             motion_quiet=true;   /* face down */
-            assert(muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED && muse_voice_clip_muted());
+            assert(muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_MUTED && muse_voice_clip_muted());
             motion_quiet=false;
             assert(!muse_voice_clip_muted() && !muse_voice_clip_pending());
             voice_board.audio_init=NULL;   /* no speaker */
-            assert(!muse_voice_clip_supported() && muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
+            assert(!muse_voice_clip_supported() && muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
             voice_board.audio_init=clip_audio_init;
             clip_live=8;   /* the session asked on has gone */
-            assert(muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_FENCED);
+            assert(muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_FENCED);
             clip_live=7;
             s_voice_task=NULL;   /* no voice task */
-            assert(!muse_voice_clip_supported() && muse_voice_request_clip(other,5,owner,clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
+            assert(!muse_voice_clip_supported() && muse_voice_request_clip(other,5,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
             assert(!clip_queued() && writes==11);
             free(other);
         } else if(scenario==289) {
             /* An owner change drops a clip still queued: it never plays. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_notes_forget();
             assert(!clip_queued());
             play_clip();
             assert(!writes && !write_ends);
         } else if(scenario==296) {
             /* The same owner switches VM after it's queued: a new session, and it never plays. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             clip_live=8;
             sleep_state=true;
             play_clip();
@@ -1264,7 +1264,7 @@ int main(int argc,char **argv) {
             assert(scenario==231);
 #endif
             int start=frame;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             on_write=clip_write_check;
             terminate_task=true; terminate_after=frame+30;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1284,7 +1284,7 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             on_read=client_stops;
             on_write=clip_write_check;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             client_starts_next=true;
             terminate_task=true; terminate_after=frame+30;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1292,7 +1292,7 @@ int main(int argc,char **argv) {
             assert(!claim_aborts && idle_refusals>0 && !client_refused && first_write_frame>=client_stops_at);
             int16_t *again=clip_pcm(n);
             writes=write_ends=idle_refusals=0;
-            assert(muse_voice_request_clip(again,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(again,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             client_starts_after_claim=true;
             first_write_frame=-1;
             terminate_after=frame+50;
@@ -1313,7 +1313,7 @@ int main(int argc,char **argv) {
             client_stops_at=frame+15;
             on_read=client_stops;
             on_write=clip_write_check;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_request_chirp();
             terminate_task=true; terminate_after=frame+40;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1333,7 +1333,7 @@ int main(int argc,char **argv) {
             client_stops_at=frame+15;
             on_read=client_stops;
             on_write=clip_write_check;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_request_loopback();
             terminate_task=true; terminate_after=frame+40;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1354,7 +1354,7 @@ int main(int argc,char **argv) {
             int16_t *again=clip_pcm(n);
             on_read=jump_then_client_stops;
             on_write=clip_write_check;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             client_playing=true;
             client_stops_at=frame+10;
             jump_us=31*1000000LL; jump_at=frame+3;
@@ -1365,7 +1365,7 @@ int main(int argc,char **argv) {
             writes=write_ends=idle_refusals=0;
             resume_frame=-1;
             on_write=client_starts_at_third_write;
-            assert(muse_voice_request_clip(again,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(again,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             jump_at=frame+3;   /* in the held reply, which plays for ten reads from the clip's third chunk */
             terminate_after=frame+30;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1380,7 +1380,7 @@ int main(int argc,char **argv) {
             /* A clip queued while the voice loop is elsewhere for 35 s (Muse's reply playing over Wi-Fi)
              * plays at the loop's first idle pass. */
             clock_us+=5*1000000LL;   /* some time after boot */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             clock_us+=35*1000000LL;
             on_write=clip_write_check;
             terminate_task=true; terminate_after=frame+20;
@@ -1390,7 +1390,7 @@ int main(int argc,char **argv) {
         } else if(scenario==237) {
             /* Muse's late reply (or an options turn) waiting at the idle pass a clip would play in goes first: the
              * clip waits for a pass with none, then plays. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             reply_waiting=true;
             on_write=clip_write_check;
             terminate_task=true; terminate_after=frame+20;
@@ -1404,7 +1404,7 @@ int main(int argc,char **argv) {
              * chunk to its end. */
             on_write=muse_reply_at_third_write;
             reply_turn_us=35*1000000LL;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+40;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
@@ -1415,7 +1415,7 @@ int main(int argc,char **argv) {
             /* A press in a push-to-talk realtime call stops a clip waiting for the call to end, as any press does. */
 #if CONFIG_MUSE_REALTIME_VOICE
             call_ui_t c = { .ptt = true, .input_epoch = muse_input_call_epoch() };
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             push(MUSE_PTT_DOWN);
             call_input(&c);
             assert(c.held && !clip_queued() && !muse_voice_clip_pending());
@@ -1427,7 +1427,7 @@ int main(int argc,char **argv) {
             /* A late reply and a client's capture in one chunk: the capture goes first, the clip for good. */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             on_write=reply_and_capture_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+20;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
@@ -1441,7 +1441,7 @@ int main(int argc,char **argv) {
             /* A talk press stops the clip at its third chunk, and is held: the clip's tail and the reads the mic
              * buffered meanwhile are settled before the press's pre-roll, the hold gate's included. */
             on_write=stop_clip_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==3 && !clip_queued());
@@ -1456,7 +1456,7 @@ int main(int argc,char **argv) {
             /* The same with press-to-toggle notes: the toggle gate settles the clip's tail before the opening. */
 #if NOTE_TOGGLE
             on_write=stop_clip_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==3 && !clip_queued());
@@ -1475,7 +1475,7 @@ int main(int argc,char **argv) {
             /* A talk press during the clip's last chunk: it ends whole, and its tail is still settled before the
              * press's pre-roll. */
             on_write=press_at_last_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==11 && !clip_queued());
@@ -1490,7 +1490,7 @@ int main(int argc,char **argv) {
             /* The screen put to sleep while a clip plays, then a press wakes it and is held: the clip's tail and the
              * mic's buffered reads are settled before the note's pre-roll, as for a press on an awake screen. */
             on_write=stop_clip_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==3 && !clip_queued());
@@ -1505,7 +1505,7 @@ int main(int argc,char **argv) {
             /* After a clip: 285, the mic fails from then on and a press comes: its gate still gives up on the clip's
              * settle and goes on. 286, a client's capture runs (the voice loop drops the clip for it), then a press:
              * the clip's tail was the capture's, and none of the press's own reads is settled. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(writes==11 && !clip_queued());
             pre_reset();
@@ -1520,7 +1520,7 @@ int main(int argc,char **argv) {
             /* After a clip: 283, a phone's reply plays for a while (each pass settling it afresh), then a press: none of
              * the press's own audio is taken for the clip's tail. 284: a press already past its hold when it comes
              * (the Watcher's wheel posts it so): the clip's tail is still settled before the note. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(writes==11 && !clip_queued());
             pre_reset();
@@ -1539,11 +1539,11 @@ int main(int argc,char **argv) {
             /* A phone's Live call starting (muse_call.c's hook) while a clip plays stops it for good at the next
              * chunk, and drops one waiting too. */
             on_write=phone_call_starts_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==3 && write_drops==1 && !write_ends && !clip_queued() && !muse_voice_clip_pending());
-            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_clip_call_started();
             assert(!clip_queued() && !muse_voice_clip_pending());
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
@@ -1551,18 +1551,18 @@ int main(int argc,char **argv) {
              * stays queued; an unproven central's connecting call doesn't, and the sound plays whole. */
             for (int ph = MUSE_CALL_ASKED; ph <= MUSE_CALL_LIVE; ph++) {
                 phone_phase = (muse_call_phase_t)ph; writes = 0;
-                assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                assert(muse_voice_request_clip(clip_pcm(n),n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 play_clip();
                 assert(!writes && clip_queued());
                 phone_phase = MUSE_CALL_NONE; muse_voice_clip_call_started();
             }
             phone_ended = true; writes = 0;
-            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(!writes && clip_queued());
             muse_voice_clip_call_started(); phone_ended = false;
             phone_phase = MUSE_CALL_CONNECTING; phone_unproven = true; writes = write_ends = 0;
-            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(writes==11 && write_ends==1 && !clip_queued());
             phone_phase = MUSE_CALL_NONE; phone_unproven = false;
@@ -1573,7 +1573,7 @@ int main(int argc,char **argv) {
                 /* A clip waiting on an idle speaker with a hands-free call asked for that can't start (Muse out of
                  * reach): the call decides first, and the sound then plays whole, never taken for a talk press. */
                 on_write=count_call_clip_writes;
-                assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
                 xQueueSend(&queue,&e,0);
                 ready=false; wifi_off=true;   /* nothing to wait for (298: Wi-Fi napping, so the call gets its ten seconds) */
@@ -1601,7 +1601,7 @@ int main(int argc,char **argv) {
                  * so it never goes on after the call. */
                 on_read=ask_call_behind_client_reply;
                 on_write=client_stops_clip_at_third_write;
-                assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 terminate_task=true; terminate_after=frame+60;
                 if(!setjmp(finish)) voice_task(NULL);
                 terminate_task=false; on_read=NULL; on_write=NULL;
@@ -1618,7 +1618,7 @@ int main(int argc,char **argv) {
                 client_stops_at=frame+10;
                 on_read=client_stops;
                 on_write=count_call_clip_writes;
-                assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
                 muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
                 assert(keep_call(&e) && s_call_kept && clip_queued());   /* kept isn't started */
                 if(scenario==266) { ready=false; wifi_off=true; }
@@ -1647,7 +1647,7 @@ int main(int argc,char **argv) {
              * that starts then drops the sound that sat behind it. */
             on_write=count_call_clip_writes;
             if(scenario==299) on_read=wifi_back_at_100;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
             xQueueSend(&queue,&e,0);
             ready=false;   /* connecting: napping, not off */
@@ -1673,7 +1673,7 @@ int main(int argc,char **argv) {
              * the sound is gone. */
             harness_handsfree = scenario==300;
             on_write=stop_clip_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+60;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
@@ -1689,7 +1689,7 @@ int main(int argc,char **argv) {
         } else if(scenario==302) {
             /* A reply's barge-in drains the clip's tail in record(), whose reads aren't idle ones: the settle
              * counts them too, so the next press keeps all its own reads. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(writes==11 && !clip_queued());
             pre_reset();
@@ -1707,7 +1707,7 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_WAKEWORD_ENABLE
             /* A clip ends as the wake task's earlier audio qualifies a turn (304), or with nobody talking (303):
              * its settle is Muse's own audio, so it reaches neither the detector nor the seeded note. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             assert(writes==11 && s_clip_settle==SETTLE_CHUNKS);
             wake_taps=0;
@@ -1738,7 +1738,7 @@ int main(int argc,char **argv) {
 #endif
          } else if(scenario==259) {
             /* A power-off asked for while a clip waits drops it, even when the power-off fails. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_shutdown(0);
             muse_voice_cancel_shutdown();
             assert(!clip_queued() && !muse_voice_clip_pending());
@@ -1747,7 +1747,7 @@ int main(int argc,char **argv) {
         } else if(scenario==305) {
             /* A download finishing during the shutdown wait: refused, so a power-off that fails has nothing to play. */
             muse_voice_shutdown(0);
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_UNSUPPORTED);
             muse_voice_cancel_shutdown();
             assert(!clip_queued() && !muse_voice_clip_pending());
             play_clip();
@@ -1756,7 +1756,7 @@ int main(int argc,char **argv) {
         } else if(scenario==257) {
             /* A mute while the clip is being queued: refused as muted, never left waiting to play once unmuted. */
             mute_in_fence=true;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
             assert(!clip_queued() && !muse_voice_clip_pending());
             volume_pct=20;
             play_clip();
@@ -1764,15 +1764,31 @@ int main(int argc,char **argv) {
         } else if(scenario==306) {
             /* A mute undone while the clip is being queued still refuses it: it isn't queued at all. */
             mute_blip_in_fence=true;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
             assert(volume_pct==20 && !clip_queued() && !muse_voice_clip_pending());
             play_clip();
             assert(!writes);
             free(pcm);
+        } else if(scenario==307) {
+            /* A phone's Live call or a talk press starting while the sound still downloads (sound.play reads the drops
+             * as it's asked for): refused once it's ready, so it never plays after the call or the turn. */
+            uint32_t asked=muse_voice_clip_drops();
+            muse_voice_clip_call_started();
+            assert(muse_voice_request_clip(pcm,n,owner,asked,clip_fence,7)==MUSE_VOICE_CLIP_DROPPED);
+            asked=muse_voice_clip_drops();
+            muse_voice_talk_pressed();
+            assert(muse_voice_request_clip(pcm,n,owner,asked,clip_fence,7)==MUSE_VOICE_CLIP_DROPPED);
+            assert(!clip_queued() && !muse_voice_clip_pending());
+            play_clip();
+            assert(!writes);
+            /* One asked for after them plays whole. */
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && write_ends==1 && !clip_queued());
         } else if(scenario==255) {
             /* A mute undone before the chunk it came in has played stops the clip for good. */
             on_write=mute_blip_in_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(volume_pct==20 && writes==3 && write_drops==1 && !clip_queued() && !muse_voice_clip_pending());
@@ -1780,7 +1796,7 @@ int main(int argc,char **argv) {
             /* A press while a clip hands over to a reply (taken off the slot, not yet put back) stops it for good. */
             on_write=muse_reply_at_third_write;
             press_at_handover=true;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             play_clip();
             on_write=NULL;
             assert(writes==3 && write_drops==1 && !clip_queued() && !muse_voice_clip_pending());
@@ -1788,13 +1804,13 @@ int main(int argc,char **argv) {
         } else if(scenario==249) {
             /* A talk press, as the input task posts it: a clip waiting stops for good at once, whichever loop
              * takes the press (a call's, its last audio's, a reply's). */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             muse_voice_talk_pressed();
             assert(!clip_queued() && !muse_voice_clip_pending());
         } else if(scenario==246) {
             /* A client asking for the mic stops a clip waiting to play, as it stops one playing: for good. */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             capture_requested=true;
             terminate_task=true; terminate_after=frame+20;
             if(!setjmp(finish)) voice_task(NULL);
@@ -1807,7 +1823,7 @@ int main(int argc,char **argv) {
             /* A 2.5 s clip puts up no caption of its own: whatever is on screen stays, the home's sound icon aside. */
             size_t long_n=MUSE_AUDIO_RATE*5/2;
             int16_t *long_pcm=clip_pcm(long_n);
-            assert(muse_voice_request_clip(long_pcm,long_n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(long_pcm,long_n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             on_write=count_caption_changes;
             play_clip();
             on_write=NULL;
@@ -1815,18 +1831,18 @@ int main(int argc,char **argv) {
         } else if(scenario==243) {
             /* A clip waiting for a session that has ended (a reconnect while a client's reply holds the speaker)
              * frees the slot at once: the next session's sound isn't refused for it. */
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED && muse_voice_clip_pending());
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED && muse_voice_clip_pending());
             clip_live=8;
             assert(!muse_voice_clip_pending() && !clip_queued());
             int16_t *next=clip_pcm(5);
-            assert(muse_voice_request_clip(next,5,owner,clip_fence,8)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(next,5,owner,muse_voice_clip_drops(),clip_fence,8)==MUSE_VOICE_CLIP_QUEUED);
         } else if(scenario==244) {
             /* A mute while the client's reply that stopped the clip plays, undone before that reply ends: the
              * clip is stopped for good, and doesn't go on after it. */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             on_read=mute_blip_then_client_stops;
             on_write=client_starts_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+50;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL; on_read=NULL;
@@ -1842,7 +1858,7 @@ int main(int argc,char **argv) {
             s_input=(TaskHandle_t)0x1;   /* the input task, waiting on its buttons with the display paused */
             input_nudges=0;
             on_write=clip_shown_check;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+30;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
@@ -1855,7 +1871,7 @@ int main(int argc,char **argv) {
              * plays: the clip doesn't go on after the user's turn, nor ever. */
             on_write=count_clip_writes;
             tap_in_reply=true;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+60;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
@@ -1867,7 +1883,7 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             on_read=client_stops;
             on_write=client_starts_at_third_write;
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+50;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL; on_read=NULL;
@@ -1882,7 +1898,7 @@ int main(int argc,char **argv) {
             assert(0);
 #endif
         } else {
-            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             if(scenario==294) fail_write_at=3;
             else on_write=stop_clip_at_third_write;
             play_clip();
