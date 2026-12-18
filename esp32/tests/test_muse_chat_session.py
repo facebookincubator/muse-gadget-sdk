@@ -1679,6 +1679,20 @@ static void retracted_reply_stops_the_provider() {
     muse_tts_set_provider(nullptr);
     s_turn.texts = nullptr;
 }
+/* A typed turn's reply has no task draining its audio: the provider is never asked. */
+static void typed_turn_is_never_spoken() {
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    s_turn.texts = s_texts;
+    begin(true);
+    event("delta.message_start", "typed", "note");
+    event("delta.text_append", "typed", "", "A typed answer");
+    event("delta.message_done", "typed");
+    start_tts();
+    assert(tts_starts == 0 && s_turn.tts_msg == -1 && !s_turn.spoken);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
 static void message_given_text_again_is_paced_again() {
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
@@ -2313,6 +2327,7 @@ int main(int argc, char **argv) {
     case 201: provider_declines_or_fails(); break;
     case 202: provider_must_be_whole(); break;
     case 203: retracted_reply_stops_the_provider(); break;
+    case 204: typed_turn_is_never_spoken(); break;
     case 6: capped_voice(false); break;
     case 7: capped_voice(true); break;
     case 8: completed_voice(); break;
@@ -2617,6 +2632,9 @@ int main(int argc, char **argv) {
 
     def test_a_retracted_reply_stops_the_providers_audio_and_restores_speak_afresh(self):
         self.run_case(203)
+
+    def test_a_typed_turns_reply_is_never_spoken(self):
+        self.run_case(204)
 
     def test_busy_voice_without_messages_fails_at_cap(self):
         self.run_case(6)

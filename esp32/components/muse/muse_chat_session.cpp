@@ -3424,7 +3424,13 @@ static void start_tts(void)
         m.pcm_start = s_turn.pcm_out;
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
-        if (tts_speak(i)) {
+        /* Speech is the voice session's: a typed (or on-screen) turn's reply has no
+         * task draining its audio, so the provider is never asked for it. */
+        bool voiced = !s_turn.text;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        voiced = voiced && !s_turn.ui_text;
+#endif
+        if (voiced && tts_speak(i)) {
             ESP_LOGI(TAG, "speaking message %s (%u chars)", m.id, (unsigned)m.len);
         } else {
             pace_shown(m, i);
