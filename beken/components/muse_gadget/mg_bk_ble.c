@@ -50,6 +50,7 @@
 #include "mg_play.h"
 #include "mg_proto.h"
 #include "mg_smp_backend.h"
+#include "mg_voice.h"
 #include "mgcommands.h"
 
 #include "mg_bk.h"
@@ -778,15 +779,13 @@ static void op_link_params(void *ctx, uint8_t out[6])
 	memset(out, 0, 6);
 }
 
-/* The link policy's hooks the voice task calls: nothing to move on this host yet. */
-void mg_ble_link_turn(bool on)
+/* The link policy's hooks the voice task calls (mg_voice.h): nothing to move on this host yet. */
+void mg_ble_link_turn(void)
 {
-	(void)on;
 }
 
-void mg_ble_link_activity(const char *what)
+void mg_ble_link_activity(void)
 {
-	(void)what;
 }
 
 void mg_ble_link_action(const char *what)
