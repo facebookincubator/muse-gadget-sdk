@@ -50,6 +50,8 @@ class ProxyConsole(unittest.TestCase):
 typedef struct { struct { unsigned char ssid[32]; } sta; } wifi_config_t;
 static network_proxy_config_t saved;
 static bool known(const char *s) { return !strcmp(s, "Office"); }
+/* A person's proxy change ends a Wi-Fi trial (wifi_known.h). */
+static __attribute__((unused)) bool wifi_known_trial_end(void) { fputs("trial_end\n", stderr); return true; }
 static bool wifi_known_set_proxy(const char *s, const network_proxy_config_t *p) {
     if (!known(s)) return false;
     saved = *p;

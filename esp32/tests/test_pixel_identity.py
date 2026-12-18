@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_avatar_context import function  # noqa: E402
 from pixel_test_sanitizers import ASAN_OPTIONS  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,7 +50,7 @@ int main(void) {
             (stage / 'test.c').write_text(harness + image_type + '\n' + helper + main)
             exe = stage / 'identity-test'
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O1', '-g',
-                            '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                            '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                             '-I', str(stage), '-I', str(ROOT / 'components/muse'),
                             str(stage / 'test.c'), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True,

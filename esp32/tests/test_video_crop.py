@@ -36,9 +36,12 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -183,7 +186,7 @@ def rewrite_clip(clip: bytes, **kw) -> bytes:
 def build(tmp: Path) -> Path:
     cc = shlex.split(os.environ.get("CC", "cc"))
     exe = tmp / "crop"
-    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    flags = sanitizer_flags("-fno-sanitize-recover=all")
     probe = tmp / "probe.c"
     probe.write_text("int main(void) { return 0; }\n")
     if subprocess.run([*cc, *flags, str(probe), "-o", str(tmp / "probe")], capture_output=True).returncode:

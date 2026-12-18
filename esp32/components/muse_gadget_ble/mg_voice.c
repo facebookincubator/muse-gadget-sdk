@@ -16,6 +16,7 @@
 
 #include "mg_voice.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,6 +33,10 @@
 #include "mg_config.h"
 #include "mg_press_src.h"
 #include "mgcommands.h"
+#if MG_WITH_OPUS
+#include "mg_opus.h"
+_Static_assert(MG_VOICE_ENCODER_STACK >= MG_OPUS_ENCODE_STACK, "the voice task's stack covers Opus's encoder");
+#endif
 
 static const char *TAG = "mg.voice";
 
@@ -51,7 +56,7 @@ static const char *TAG = "mg.voice";
 #endif
 
 static mg_encoder_t *s_enc;
-static mg_route_t s_route = MG_ROUTE_NONE;
+static _Atomic(mg_route_t) s_route = MG_ROUTE_NONE;   /* the voice task writes it; any task reads it */
 static bool s_from_client;
 static int64_t s_start_us;
 static uint32_t s_start_ms;
@@ -386,6 +391,11 @@ bool mg_voice_capture_requested(void)
     return r;
 }
 
+bool mg_voice_capturing(void)
+{
+    return s_route != MG_ROUTE_NONE;
+}
+
 /* The rate the voice loop hands over (muse_audio's): every capture here is
  * at it until the board's mic runs at 24 kHz (cfg.capture_24k). */
 #define MG_MIC_RATE_HZ 16000
@@ -631,10 +641,11 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
     return true;
 }
 
+static void end_live(mg_route_t route, bool keep);
+
 void mg_voice_end(bool keep)
 {
     mg_route_t route = s_route;
-    s_route = MG_ROUTE_NONE;
     if (route == MG_ROUTE_QUEUE) {
         s_clip_len += mg_encoder_flush(s_enc, s_clip + s_clip_len, s_clip_cap - s_clip_len);
         if (keep && s_clip_len) {
@@ -644,11 +655,17 @@ void mg_voice_end(bool keep)
             free(s_clip);
         }
         s_clip = NULL;
+        s_route = MG_ROUTE_NONE;   /* only now: the worker counts the clip from mg_queue_submit until it's saved */
         return;
     }
-    if (route != MG_ROUTE_BLE && route != MG_ROUTE_HELD) {
-        return;
+    if (route == MG_ROUTE_BLE || route == MG_ROUTE_HELD) {
+        end_live(route, keep);
     }
+    s_route = MG_ROUTE_NONE;   /* only now, as the queue's: a held turn's clip goes to mg_queue_submit unlocked */
+}
+
+static void end_live(mg_route_t route, bool keep)
+{
     if (!keep) {
         /* A turn not kept (the mute switch, a press too short, a capture that couldn't start) sends nothing more:
          * the encoder's residue is dropped, not flushed; a turn still held (the bench guard's, a held live turn, or

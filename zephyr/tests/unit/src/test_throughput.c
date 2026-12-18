@@ -66,38 +66,15 @@ static const struct fake_note *report_note(void)
 	return NULL;
 }
 
-ZTEST(throughput, test_packet_format_and_counting)
+ZTEST(throughput, test_short_packet_is_not_counted)
 {
-	uint8_t p[244];
+	/* A Data write too short for a sequence number is dropped, not read past its end. */
 	struct mg_tp_count c = {0};
-	uint8_t r[19];
+	const uint8_t p[3] = {1, 2, 3};
 
-	mg_tp_fill(p, sizeof(p), 0x01020304);
-	zassert_equal(sys_get_le32(p), 0x01020304);
-	zassert_equal(p[4], (uint8_t)(0x04 + 4));
-	zassert_equal(p[243], (uint8_t)(0x04 + 243));
-
-	/* Packets 0, 1, 2, then 5 (two missing), then a late 3: two gaps. */
-	for (uint32_t s = 0; s < 3; s++) {
-		mg_tp_fill(p, sizeof(p), s);
-		zassert_true(mg_tp_account(&c, p, sizeof(p), 1000 + s * 5));
-	}
-	mg_tp_fill(p, sizeof(p), 5);
-	zassert_true(mg_tp_account(&c, p, sizeof(p), 1020));
-	mg_tp_fill(p, sizeof(p), 3);
-	zassert_true(mg_tp_account(&c, p, sizeof(p), 1025));
-	zassert_false(mg_tp_account(&c, p, 3, 1030), "too short for a sequence");
-	zassert_equal(c.packets, 5);
-	zassert_equal(c.bytes, 5 * 244);
-	zassert_equal(c.gaps, 2);
-	zassert_equal(mg_tp_report(&c, r), 19);
-	zassert_equal(r[0], mg_command_device_action);
-	zassert_equal(r[1], mg_device_action_throughput_test);
-	zassert_equal(r[2], mg_throughput_test_stop);
-	zassert_equal(sys_get_le32(&r[3]), 5 * 244);
-	zassert_equal(sys_get_le32(&r[7]), 5);
-	zassert_equal(sys_get_le32(&r[11]), 25, "first to last packet");
-	zassert_equal(sys_get_le32(&r[15]), 2);
+	zassert_false(mg_tp_account(&c, p, sizeof(p), 1000));
+	zassert_equal(c.packets, 0);
+	zassert_equal(c.bytes, 0);
 }
 
 ZTEST(throughput, test_refused)

@@ -20,6 +20,24 @@
 
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
+typedef unsigned char StackType_t;
+
+StackType_t *xTaskGetStackStart(TaskHandle_t task);
+
+#define taskSCHEDULER_SUSPENDED 0
+#define taskSCHEDULER_NOT_STARTED 1
+#define taskSCHEDULER_RUNNING 2
+
+BaseType_t xTaskGetSchedulerState(void);
+#ifdef LINK_FAKE_CUSTOM_CURRENT_TASK
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+#else
+// The calling task: the fakes run one (a harness that defines its own sets
+// LINK_FAKE_CUSTOM_CURRENT_TASK).
+static inline TaskHandle_t xTaskGetCurrentTaskHandle(void) {
+    return (TaskHandle_t)1;
+}
+#endif
 
 #ifdef LINK_FAKE_CUSTOM_TASKS
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,

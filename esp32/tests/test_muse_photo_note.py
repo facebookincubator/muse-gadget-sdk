@@ -20,13 +20,16 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 ENV = {**os.environ,
        'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
        'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
@@ -134,7 +137,7 @@ class PhotoNoteWiring(unittest.TestCase):
     def test_setting_starts_off(self):
         settings = (MUSE / 'muse_settings.c').read_text()
         body = settings[settings.index('bool muse_settings_photo_notes(void)'):]
-        self.assertIn('nvs_get_u8(s_nvs, "photo_notes", &b) == ESP_OK && b', body[:400])
+        self.assertIn('nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_PHOTO_NOTES, &b) == ESP_OK && b', body[:400])
         ui = (MUSE / 'muse_settings_ui.c').read_text()
         lines, inside = preprocessor_blocks(ui, 'MUSE_PHOTO_NOTES')
         rows = [n for n, line in enumerate(lines, 1) if 'photo_notes' in line]

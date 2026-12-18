@@ -37,8 +37,15 @@ void muse_review_store(uint32_t turn, const char *text);
 void muse_review_unavailable(void);
 /* As store, with truncation already detected by the receiver. */
 void muse_review_store_complete(uint32_t turn, const char *text, bool shortened);
+/* As store_complete, naming the reply's message (its id) so muse_review_drop() can take it back. */
+void muse_review_store_reply(uint32_t turn, const char *message, const char *text, bool shortened);
+/* Takes back the reply kept for message (emptied after it was stored, during its turn or after), leaving the others as
+ * they were. */
+void muse_review_drop(const char *message);
 typedef struct {
     uint32_t revision; /* content only: Watcher paging never changes it */
+    uint32_t epoch;    /* changes when the kept reply is forgotten (muse_review_forget()): a copy from before is gone */
+    uint32_t withdrawn; /* changes when a reply stored is taken back (muse_review_drop()): a copy from before may hold it */
     bool available, failed, shortened;
 } muse_review_snapshot_t;
 /* Copy a stable snapshot without opening or changing Watcher review.
@@ -46,6 +53,9 @@ typedef struct {
 void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapshot);
 bool muse_review_step(int direction);
 void muse_review_close(void);
+/* The account changed (muse_account_forget()): the reply kept goes, and a turn handed out before this never stores
+ * one, so a late reply can't bring it back. */
+void muse_review_forget(void);
 bool muse_review_active(void);
 /* Copies the selected page and returns its one-based position and total. */
 bool muse_review_page(char *out, size_t cap, int *page, int *pages);

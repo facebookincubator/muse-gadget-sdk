@@ -52,6 +52,11 @@ void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
+uint32_t muse_state_set_caption_owned(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    return 1;
+}
+bool muse_state_caption_is_owned(void) { return false; }
 bool muse_state_hint_pending(void) { return false; }
 bool muse_state_caption(char *p,size_t n,uint32_t *v) { (void)v; snprintf(p,n,"%s",caption); return true; }
 bool muse_voice_in_call(void) { return call; }
@@ -71,6 +76,8 @@ bool muse_console_host(void) { return true; }
 bool muse_ui_dark(void) { return false; }
 bool muse_ui_face_active(void) { return true; }
 bool muse_passcode_ui_covering(void) { return false; }
+bool muse_ui_card_shown(void) { return false; }
+void muse_ui_show_volume_hint(int v) { (void)v; }
 bool muse_passcode_ui_locked_face(void) { return false; }
 static int volume = 50;
 int muse_settings_volume(void) { return volume; }
@@ -101,7 +108,7 @@ static bool locked, lapse_due;
 static int keypads;
 bool muse_passcode_locked(void) { return locked; }
 bool muse_passcode_locked_at_press(void) { locked |= lapse_due; lapse_due = false; return locked; }
-void muse_passcode_request_keypad(muse_pass_why_t why) { assert(why==MUSE_PASS_WHY_TALK); ++keypads; }
+void muse_passcode_request_keypad(muse_pass_why_t why) { assert(why==MUSE_PASS_WHY_TALK || why==MUSE_PASS_WHY_CALL); ++keypads; }
 void muse_menu_key(muse_menu_key_t key) { selected=key; }
 static esp_err_t board_off(void) { assert(shutdown==1); ++powered_off; return ESP_FAIL; }
 /* A two-button board with AUX (every board but the StopWatch), and the
@@ -212,6 +219,18 @@ int main(int argc,char **argv) {
          * and opens the keypad; it never talks. */
         asleep=true; lapse_due=true; talk_button(MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE);
         assert(!asleep && locked && !queue.n && keypads==1);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    } else if(scenario==32) {
+        /* A talk press from the screen (its hold region's touch-down, before it can tell a hold from a swipe) is
+         * posted as a touch's: never a hands-free start (muse_voice_call_handsfree()); a key's isn't. */
+        muse_board=&aux_board;
+        muse_input_touch_talk(true); input_poll();
+        assert(queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN && queue.items[0].touch);
+        muse_input_touch_talk(false); input_poll();
+        assert(queue.n==2 && queue.items[1].type==MUSE_PTT_UP && !queue.items[1].touch);
+        talk_button(MUSE_BTN_TALK_PRESS);
+        assert(queue.n==3 && queue.items[2].type==MUSE_PTT_DOWN && !queue.items[2].touch);
+#endif
     } else if(scenario==30 || scenario==31) {
         /* The console's key=aux, a Nordic UART line's (30) or the wired console's (31), queued while no prompt is
          * up; the setup prompt arms before the input task takes the press. On a release image the wireless press
@@ -415,6 +434,18 @@ int main(int argc,char **argv) {
         mode=MUSE_MODE_LISTENING; check_sleep(); assert(!asleep);
         own_turn=false; mode=MUSE_MODE_IDLE; clock_us+=121000000;
         check_sleep(); assert(asleep);   /* truly idle: sleeps */
+    } else if(scenario==25) {
+        /* muse_input_call(): a call asked for of the current epoch goes on the queue, and a sleeping screen (and a
+         * resting voice task) wakes for it; with no room, nothing is asked and nothing woken. */
+        asleep=true;
+        assert(muse_input_call());
+        assert(queue.n==1 && queue.items[0].type==MUSE_PTT_CALL && queue.items[0].epoch==muse_input_call_epoch());
+        assert(!asleep);
+        queue_full=true; asleep=true;
+        assert(!muse_input_call() && asleep && queue.n==1);
+        /* Locked: "Unlock to call" on a woken screen, as a call press, and nothing asked. */
+        queue_full=false; locked=true; asleep=true;
+        assert(!muse_input_call() && queue.n==1 && keypads==1 && !asleep);
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
         return 2;

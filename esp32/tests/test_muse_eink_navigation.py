@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_freeink import freeink_dir  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +58,7 @@ class MuseEinkNavigationTest(unittest.TestCase):
             "navigation_settings.inc": section(settings, "static void show(", "bool settings_in_subpage(")
                 + section(settings, "bool settings_back(", "void settings_home(")
                 + section(settings, "bool settings_typing(", "void settings_scroll("),
-            "navigation_handlers.inc": section(settings, "static void on_wifi_pass(", "static void on_hatch_host_done(")
+            "navigation_handlers.inc": section(settings, "static void on_wifi_pass(", "static void on_muse_host_done(")
                 + section(settings, "static void text_ready(", "static void on_action("),
             "navigation_input.inc": section(ui, "static void handle_touch(", "static void ui_task("),
             "sticky_sd_bus.inc": section(board, "static esp_err_t sd_bus_init(", "static void sd_task("),
@@ -66,14 +67,11 @@ class MuseEinkNavigationTest(unittest.TestCase):
         for name, content in parts.items():
             (out / name).write_text(content)
         cxx = shlex.split(os.environ.get("CXX", "c++"))
-        sanitizer = os.environ.get("MUSE_EINK_SANITIZERS", "address,undefined")
-        if sanitizer not in ("address,undefined", "thread"):
-            raise AssertionError("Sanitizer checks must remain enabled")
         cls.binary = out / "navigation"
         result = subprocess.run(
             [*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-UNDEBUG", "-pthread", "-g",
-             "-fno-omit-frame-pointer", f"-fsanitize={sanitizer}", "-fno-sanitize-recover=all",
-             "-I", str(out), "-I", str(ui_root / "include"),
+             *sanitizer_flags("-fno-sanitize-recover=all"),
+             "-I", str(out), "-isystem", str(ui_root / "include"),
              str(ROOT / "tests/muse_eink_navigation_harness.cpp"), str(ui_root / "src/FreeInkUI.cpp"),
              "-o", str(cls.binary)],
             capture_output=True, text=True, timeout=120,

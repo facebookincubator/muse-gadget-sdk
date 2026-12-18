@@ -13,8 +13,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,8 +26,7 @@ class AvatarRender(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = str(Path(tmp) / "avatar")
             subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
-                            "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-fno-omit-frame-pointer", "-I", str(ROOT / "components/muse"),
+                            "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-I", str(ROOT / "components/muse"),
                             str(ROOT / "components/muse/muse_avatar_render.c"),
                             str(ROOT / "tests/avatar_render_harness.c"), "-o", exe], check=True)
             subprocess.run([exe], check=True, env={**os.environ,

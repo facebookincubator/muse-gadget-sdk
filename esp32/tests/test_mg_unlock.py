@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """The Nordic UART console's bench words (no owner unlock any more):
-!PAIR AUTO, !RESTART and the harmless answer to an old tool's ?UNLOCK /
+!PAIR AUTO and the harmless answer to an old tool's ?UNLOCK /
 !UNLOCK / !LOCK, from components/muse_gadget_ble/mg_unlock.c on the host, and
 which words a release build takes only from a token-proven connection."""
 
@@ -64,17 +64,6 @@ class MgConsoleWords(unittest.TestCase):
                               "> status"])
         self.assertEqual(out, ["auto 0", "auto 1", "auto 0", "(not mine)"])
 
-    def test_ble_pause_argument(self) -> None:
-        # >ble.pause=SECS[,ADDR]: SECS 1-600, ADDR AA:BB:CC:DD:EE:FF (either case), most significant first.
-        cases = {"30": "pause 30", "1": "pause 1", "600": "pause 600", "0": "pause no", "601": "pause no",
-                 "": "pause no", "30s": "pause no", "-5": "pause no", "12345": "pause no",
-                 "30,AA:BB:CC:DD:EE:FF": "pause 30 aabbccddeeff", "600,0a:1b:2c:3d:4e:5f": "pause 600 0a1b2c3d4e5f",
-                 "30,": "pause no", "30,AA:BB:CC:DD:EE": "pause no", "30,AA:BB:CC:DD:EE:FG": "pause no",
-                 "30,AA-BB-CC-DD-EE-FF": "pause no", "30,AA:BB:CC:DD:EE:FF:00": "pause no",
-                 "0,AA:BB:CC:DD:EE:FF": "pause no", "30 AA:BB:CC:DD:EE:FF": "pause no"}
-        out = self.run_lines(["pause " + k for k in cases])
-        self.assertEqual(out, list(cases.values()))
-
     def test_pair_auto_never_armed_over_the_air(self) -> None:
         # The bench auto-confirm presses the next setup confirmation for the user, with the talk key's semantics
         # (muse_link_bench_confirm). It's for benches: a release build never arms it from the Nordic UART, on a
@@ -125,18 +114,6 @@ class MgConsoleWords(unittest.TestCase):
         self.assertIn("if (!mg_unlock_remote_ok(line, proven, s_platform.safe_mode)) {", gate)
 
 
-    def test_restart_without_unlock_and_bounds(self) -> None:
-        out = self.run_lines(["> !RESTART 500", "> !RESTART 5000", "restart", "restart"])
-        self.assertEqual(out, ["RESTART refused: 1000..600000 ms", "RESTART in 5000 ms", "restart 5000 0 0",
-                               "restart 0 0 0"])
-
-    def test_restart_schedule_bounds_and_clear(self) -> None:
-        out = self.run_lines(["> !RESTART 20000 5", "> !RESTART 40000 8", "> !RESTART 40000 0",
-                              "> !RESTART 40000 5", "restart", "> !RESTART 0", "restart", "> !LOCK", "restart"])
-        self.assertEqual(out[:3], ["RESTART refused: <30000..600000 ms> <1..7>"] * 3)
-        self.assertEqual(out[3:], ["RESTART every 40000 ms, 5 times", "restart 40000 5 0",
-                                   "RESTART schedule cleared", "restart 0 0 1",
-                                   "UNLOCK not needed (restart schedule cleared)", "restart 0 0 1"])
 
 
 if __name__ == "__main__":

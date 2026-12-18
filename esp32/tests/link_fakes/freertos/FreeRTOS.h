@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <stdbool.h>
+
 #define pdTRUE 1
 #define pdFALSE 0
 #define pdPASS 1
@@ -24,3 +26,5 @@
 
 typedef int BaseType_t;
 typedef int TickType_t;
+
+bool xPortCanYield(void);

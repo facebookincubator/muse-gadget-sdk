@@ -39,7 +39,7 @@ def test_settled_submission_cannot_be_relabelled_to_unlock_waiting_pcm():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(silent_source(), output))
             media, start = await admit(vm)
             await chunk(vm, media, b"".join(map(line, [speech("A"), turn("A", "S"), settled("S"),
@@ -58,7 +58,7 @@ def test_settled_submission_cannot_be_relabelled_to_unlock_waiting_pcm():
 
 def test_valid_settled_replays_still_block_foreign_lineage_and_confirm_current_aliases():
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         gate = call._reply_gate
         gate.event(speech("A"))
         assert accept(call, turn("A", "S-A"))
@@ -86,7 +86,7 @@ def test_valid_settled_replays_still_block_foreign_lineage_and_confirm_current_a
 @pytest.mark.parametrize("invalid", ["é" * 65, "界" * 43, "embedded\0nul", "\ud800"])
 def test_lifecycle_and_gate_share_utf8_byte_and_nul_identity_bounds(field, invalid):
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         event = turn()
         event[field] = invalid
         assert identifier(invalid) is None
@@ -101,7 +101,7 @@ def test_lifecycle_and_gate_share_utf8_byte_and_nul_identity_bounds(field, inval
 @pytest.mark.parametrize("valid", ["é" * 64, "界" * 42, "a" * 128])
 def test_valid_multibyte_identities_and_replays_keep_the_same_lineage(valid):
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         assert identifier(valid) == valid
         call._reply_gate.event(speech(valid))
         assert accept(call, turn(valid, valid))
@@ -115,7 +115,7 @@ def test_valid_multibyte_identities_and_replays_keep_the_same_lineage(valid):
 
 def test_more_than_64_settled_aliases_preserve_lineage():
     async def scenario():
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         for index in range(65):
             assert call._track_turn(turn("item", str(index)))
             assert call._track_turn(settled(str(index)))
@@ -131,7 +131,7 @@ def test_more_than_64_settled_aliases_preserve_lineage():
 def test_settled_lineage_bound_fails_closed_without_forgetting_ids(monkeypatch):
     async def scenario():
         monkeypatch.setattr("musegadget.voice_call.MAX_SETTLED_TURNS", 2)
-        call = VoiceCall(None, device_id="homelink-synthetic")
+        call = VoiceCall(None, device_id="gadget-synthetic")
         for index in range(2):
             assert call._track_turn(turn("item", str(index)))
             assert call._track_turn(settled(str(index)))

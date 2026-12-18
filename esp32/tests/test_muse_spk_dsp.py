@@ -17,7 +17,7 @@ NS4150B's clip) and the speech loudness chain on every reply and sound it
 plays (components/muse/muse_spk_dsp.c).
 
 tests/muse_spk_dsp_harness.c runs the chain (its ceilings, a settings change
-mid-signal), its settings (the NVS blob, the range check, the console word)
+mid-signal), its settings (the NVS blob, the range check)
 and the volume map's ceiling at the DAC;
 tests/muse_spk_barge_harness.c runs it through the barge-in
 pause on the real muse_audio_tx core and the TX driver model.
@@ -31,9 +31,12 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -120,16 +123,6 @@ class SpkDsp(unittest.TestCase):
             self.assertEqual(r, ['unpack', '0', '700.00', '-30.00', '4.00', '20.00', 'on=1'], r)
         self.assertEqual(rows[9], ['unpack', '1', '0.00', '-60.00', '20.00', '0.00', 'on=1'])
 
-    def test_console_word_shares_the_range_check(self):
-        words = ['EMPTY', '?', '=on', '=off', '=700,-30,4,20', '=0,-60,1,0', '=4000,0,20,30', '=40,-30,4,20',
-                 '=700,1,4,20', '=700,-30,0.5,20', '=700,-30,4,31', '=700,-30,4', '=700,-30,4,20,1', '=700;-30;4;20',
-                 '=nan,-30,4,20', '=on1', 'x', '=']
-        out = [l for l in self.run_h('word', *words).split('\n') if l.startswith('word')]
-        kinds = [l.split()[2] for l in out]
-        self.assertEqual(kinds, ['show', 'show', 'on', 'off', 'set', 'set', 'set', 'bad', 'bad', 'bad', 'bad', 'bad',
-                                 'bad', 'bad', 'bad', 'bad', 'bad', 'bad'])
-        self.assertTrue(out[4].endswith('set 700.00 -30.00 4.00 20.00'))
-
     # ---- the volume map ----
 
     def volmap(self):
@@ -155,7 +148,7 @@ class SpkChainWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'barge'
             build = subprocess.run(
-                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-fsanitize=address,undefined',
+                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', *sanitizer_flags(),
                  '-I', str(MUSE), '-I', str(MG), str(ROOT / 'tests/muse_spk_barge_harness.c'),
                  str(MUSE / 'muse_audio_tx.c'), str(MUSE / 'muse_spk_dsp.c'), str(MG / 'mg_chain.c'), '-lm',
                  '-o', str(exe)], capture_output=True, text=True)

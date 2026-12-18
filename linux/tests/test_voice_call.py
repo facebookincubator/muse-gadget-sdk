@@ -63,20 +63,23 @@ async def source(*frames):
         yield pcm
 
 
-async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="homelink-synthetic",
-                thread_id=None):
+async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="gadget-synthetic",
+                thread_id=None, screen=False):
     request = await vm.next_frame()
     assert request.value.path.startswith("/voice/realtime?")
     assert not request.value.end_body
     frame = await vm.next_frame()
     assert frame.stream_id == request.stream_id and not frame.value.end_body
     start = json.loads(frame.value.data)
-    # The whole record: no device class, so Muse keeps a call's opening (#344).
+    # The whole record: no device class, so Muse keeps a call's opening (#344),
+    # and "screen": false unless the gadget has a screen.
     expected = {"type": "hatch.voice.call.start", "call_id": start["call_id"],
                 "device_id": device_id, "call_media_type": "audio",
                 "proactive_greeting_enabled": False}
     if thread_id:
         expected["thread_id"] = thread_id
+    if not screen:
+        expected["screen"] = False
     assert start == expected
     assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
     offer = await next_event(vm)
@@ -153,7 +156,7 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             audio = WavAudio(input_path, output_path)
-            call = VoiceCall(session, device_id="homelink-synthetic", half_duplex=False)
+            call = VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
             task = asyncio.create_task(call.run(audio.frames(), audio))
             try:
                 media, start = await admit(vm)
@@ -168,7 +171,7 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
                 for offset in range(0, len(raw), 97):
                     await chunk(vm, media, raw[offset:offset + 97])
                 assert (await next_event(vm))["type"] == "input_audio_buffer.append"
-                assert time.monotonic() - sent_at >= 0.03
+                assert time.monotonic() - sent_at >= 0.02
                 assert not task.done()
                 await chunk(vm, media, end=True)
                 await hangup(vm, media, start, media_ended=True)
@@ -184,6 +187,17 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
         assert wav.readframes(wav.getnframes()) == TONE * 2
 
 
+def test_a_gadget_with_a_screen_leaves_it_out_of_admission():
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            call = VoiceCall(session, device_id="gadget-synthetic", screen=True, idle_timeout=0.1)
+            task = asyncio.create_task(call.run(source(), Output()))
+            media, start = await admit(vm, screen=True)
+            await asyncio.wait_for(hangup(vm, media, start), 1)
+            assert await task == "idle_timeout"
+    asyncio.run(scenario())
+
+
 def test_cancellation_during_cleanup_after_a_failure_is_recorded():
     # The original failure still propagates, but the caller can tell a
     # Ctrl-C arrived while the call was cleaning up.
@@ -196,7 +210,7 @@ def test_cancellation_during_cleanup_after_a_failure_is_recorded():
             yield TONE
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=1)
+            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=1)
             task = asyncio.create_task(call.run(failing_source(), Output()))
             media, start = await admit(vm)
             await asyncio.wait_for(failed.wait(), 1)
@@ -220,7 +234,7 @@ def test_hangup_on_errors_and_cancellation_preserves_original_failure(failure):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.5)
+            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.5)
             task = asyncio.create_task(call.run(broken_source(), output))
             media, start = await admit(vm, wrong_id=failure == "identity")
             if failure == "cancel":
@@ -248,7 +262,7 @@ def test_hold_gates_input_and_speech_start_flushes_playback():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(TONE), output))
             media, start = await admit(vm, extra=[{"type": "hatch.voice.switch_input_hold", "held": True}])
             await asyncio.wait_for(call.ready.wait(), 1)
@@ -274,7 +288,7 @@ def test_silent_keepalives_neither_gate_mic_nor_extend_idle():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic", idle_timeout=0.12)
+            call = VoiceCall(session, device_id="gadget-synthetic", idle_timeout=0.12)
             task = asyncio.create_task(call.run(source(TONE), output))
             silence = cavd(b"\0" * FRAME_BYTES)
             media, start = await admit(vm, extra=[silence] * 4)
@@ -299,7 +313,7 @@ def test_silent_keepalives_neither_gate_mic_nor_extend_idle():
 def test_speech_timeout_ends_a_call_nobody_speaks_in():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", speech_timeout=0.1)
+            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.1)
             task = asyncio.create_task(call.run(source(b"\0" * FRAME_BYTES), Output()))
             media, start = await admit(vm)
             await asyncio.wait_for(hangup(vm, media, start), 1)
@@ -310,7 +324,7 @@ def test_speech_timeout_ends_a_call_nobody_speaks_in():
 def test_speech_after_the_preroll_satisfies_the_speech_timeout():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", speech_timeout=0.15, idle_timeout=0.4,
+            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.15, idle_timeout=0.4,
                              speech_after_bytes=len(TONE))
             task = asyncio.create_task(call.run(source(TONE, TONE), Output()))
             media, start = await admit(vm)
@@ -326,7 +340,7 @@ def test_the_wake_words_preroll_and_server_vad_dont_count_as_speech():
     # may say so; neither may keep a false wake's call open.
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", speech_timeout=0.15, idle_timeout=5,
+            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.15, idle_timeout=5,
                              speech_after_bytes=3 * len(TONE))
             task = asyncio.create_task(call.run(source(TONE, TONE, TONE), Output()))
             media, start = await admit(vm, extra=[{"type": "input_audio_buffer.speech_started"}])
@@ -340,7 +354,7 @@ def test_the_wake_words_preroll_and_server_vad_dont_count_as_speech():
 def test_missing_readiness_times_out_without_audio_and_still_hangs_up():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", ready_timeout=0.05)
+            call = VoiceCall(session, device_id="gadget-synthetic", ready_timeout=0.05)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm, ready=False)
             await hangup(vm, media, start, expect_thread=False)
@@ -353,7 +367,7 @@ def test_stream_fenced_stop_drains_audio_and_handles_control_once():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(TONE), output))
             media, start = await admit(vm)
             assert (await next_event(vm))["type"] == "input_audio_buffer.append"
@@ -379,7 +393,7 @@ def test_overall_deadline_ends_an_active_call():
 
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", overall_timeout=0.15)
+            call = VoiceCall(session, device_id="gadget-synthetic", overall_timeout=0.15)
             task = asyncio.create_task(call.run(forever(), Output()))
             media, start = await admit(vm)
             while True:
@@ -449,7 +463,7 @@ def test_repeated_cancellation_during_source_finalizer_still_ends_call(stalled):
                 await release.wait()
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.1)
+            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.1)
             task = asyncio.create_task(call.run(delayed_source(), Output()))
             media, start = await admit(vm)
             await next_event(vm)

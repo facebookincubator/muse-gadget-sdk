@@ -194,6 +194,7 @@ static lv_obj_t *s_ptt_hint = &hints[0], *s_spk_hint = &hints[1], *s_pwr_hint = 
 static lv_obj_t *s_tv = (void *)1, *s_settings = (void *)2, *s_face = 0;   /* the home tile */
 static bool settings, speaker = true;
 static int lv_calls;
+static struct { bool rim_talk_blue; } board, *muse_board = &board;
 /* The standard glyphs: each rim icon is a box holding a muse_icons image. */
 static void set_control_icon(lv_obj_t *box, muse_icon_t glyph, uint32_t color) {
     assert(box == s_ptt_hint || box == s_spk_hint);
@@ -204,6 +205,8 @@ static void lv_obj_set_flag(void *obj, int flag, bool value) { (void)flag; ((typ
 static bool muse_settings_speaker_on(void) { return speaker; }
 static bool muse_passcode_ui_locked_face(void) { return false; }   /* test_muse_passcode */
 static bool muse_passcode_ui_covering(void) { return false; }
+static bool covered[3];   /* under the reply's page showing (rim_under_reply) */
+static bool rim_under_reply(int i) { return covered[i]; }
 ''' + function(cls.ui, 'update_control_hints') + r'''
 int main(void) {
     for(int m = MUSE_MODE_BOOT; m <= MUSE_MODE_OFF; ++m) {
@@ -218,6 +221,9 @@ int main(void) {
     speaker = true; update_control_hints(MUSE_MODE_SPEAKING); assert(hints[1].glyph == MUSE_ICON_VOLUME_UP);
     settings = true; update_control_hints(MUSE_MODE_IDLE); assert(hints[0].hidden && hints[1].hidden && hints[2].hidden);
     settings = false; update_control_hints(MUSE_MODE_ERROR); assert(!hints[0].hidden);
+    covered[1] = true; update_control_hints(MUSE_MODE_SPEAKING);   /* the heard band over the speaker icon */
+    assert(!hints[0].hidden && hints[1].hidden && !hints[2].hidden);
+    covered[1] = false; update_control_hints(MUSE_MODE_IDLE); assert(!hints[1].hidden);
     s_ptt_hint = NULL; int before = lv_calls;
     update_control_hints(MUSE_MODE_IDLE); assert(lv_calls == before); /* legacy board unchanged */
     return 0;

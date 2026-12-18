@@ -81,6 +81,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
+#include "muse_passcode.h"
 #include "muse_restart.h"
 #include "muse_settings.h"
 #include "muse_state.h"
@@ -137,6 +138,7 @@ static const char *TAG = "board_sku01";
 #define SHUTDOWN_RELEASE_MS     8000
 #define SHUTDOWN_DEBOUNCE_MS    80
 #define SHUTDOWN_RAIL_WAIT_MS   600
+#define SHUTDOWN_LOCK_MS        500     /* power-off's wait for LVGL's lock */
 #define SUP_POLL_MS             50
 #define SUP_RELEASE_GATE_MS     150
 #define RWDT_STAGE0_MS          15000
@@ -198,7 +200,6 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_touch_dev;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
-static esp_codec_dev_handle_t s_spk, s_mic;
 static muse_gpio_button_t s_talk, s_aux, s_ret;
 static pcnt_unit_handle_t s_knob;
 static int s_enc_last;
@@ -856,8 +857,8 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
     esp_codec_dev_cfg_t out_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = dac, .data_if = data_if };
     esp_codec_dev_cfg_t in_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = adc, .data_if = data_if };
-    s_spk = *spk = esp_codec_dev_new(&out_cfg);
-    s_mic = *mic = esp_codec_dev_new(&in_cfg);
+    *spk = esp_codec_dev_new(&out_cfg);
+    *mic = esp_codec_dev_new(&in_cfg);
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
@@ -869,10 +870,14 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
 }
 
 /* Turning: heard at once and shown, as a swipe previews. At rest: saved once
- * (not a flash write per detent); 0 mutes, turning up unmutes, as the swipe. */
+ * (not a flash write per detent); 0 mutes, turning up unmutes, as the swipe.
+ * Locked or asleep, a turn does nothing, as a volume swipe doesn't. */
 static void crown_apply(void)
 {
     int64_t now = esp_timer_get_time();
+    if (s_detents && (muse_passcode_locked() || muse_state_asleep())) {
+        s_detents = 0;
+    }
     if (s_detents) {
         int vol = (s_crown_vol >= 0 ? s_crown_vol : muse_settings_volume()) + s_detents * ENC_VOLUME_STEP_PCT;
         vol = vol < 0 ? 0 : (vol > 100 ? 100 : vol);
@@ -969,8 +974,10 @@ static esp_err_t read_power(muse_power_t *out)
 }
 
 /*
- * Clean software power-off (`v1.2.0`):
- *   1. Mute backlight, panel, speaker PA, close codecs, and disarm RWDT.
+ * Clean software power-off (`v1.2.0`), from the menu or the supervisor's key
+ * gestures:
+ *   1. Mute backlight and speaker PA, panel off under LVGL's lock, codecs closed
+ *      under muse_audio's (as their other users take them), and disarm RWDT.
  *   2. Wait up to 8s (+80ms debounce) until both hardware power-on keys
  *      (RE_Press IO14 & SW4 IO18) are released so D4 does not keep Q1 ON.
  *   3. Release RTC_GPIO7 pad hold, drive GPIO7 LOW, wait 600ms for Q3/Q1 drop,
@@ -992,20 +999,22 @@ static esp_err_t power_off(void)
         }
     }
 
+    /* Pins first: safe from any task. */
+    gpio_set_direction(PA_EN_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(PA_EN_GPIO, 0);
     set_brightness(0);
     gpio_set_direction(LCD_BL, GPIO_MODE_OUTPUT);
     gpio_set_level(LCD_BL, 0);
-    if (s_panel) {
+    /* The panel shares its SPI bus with LVGL's flushes: off under LVGL's
+     * lock, kept so nothing more is drawn. If a stuck task holds the lock
+     * the panel stays on until the rail cut below. */
+    if (s_panel && display_lock(SHUTDOWN_LOCK_MS)) {
         esp_lcd_panel_disp_on_off(s_panel, false);
     }
-    if (s_spk) {
-        esp_codec_dev_close(s_spk);
-    }
-    if (s_mic) {
-        esp_codec_dev_close(s_mic);
-    }
-    gpio_set_direction(PA_EN_GPIO, GPIO_MODE_OUTPUT);
-    gpio_set_level(PA_EN_GPIO, 0);
+    /* The codecs close as muse_audio closes them to rest, under the lock the
+     * voice task's reads and writes take. The RTC watchdog is still armed
+     * here: a task stuck holding that lock gets the board reset. */
+    muse_audio_power(false);
 
     rwdt_disarm();
 

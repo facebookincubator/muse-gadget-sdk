@@ -79,7 +79,8 @@ enum mg_audio_gate {
 /* A client's start_mic before the proof (its output held). */
 int mg_audio_start_live_gated(uint8_t codec, uint16_t rate, uint16_t kbps);
 /* A talk press in the connect burst: a live turn in the
- * clip format (SBC 16 kHz), pre-roll as mg_audio_start_held, its output held
+ * default clip format (SBC 16 kHz, a clip in SBC with CONFIG_MG_CLIP_LC3_16KBPS
+ * too), pre-roll as mg_audio_start_held, its output held
  * until the client is proven and ready; not within MG_AUDIO_HELD_TURN_MS of
  * now, or the link drops (mg_audio_gate_drop()), the held audio starts an
  * offline clip and the turn goes on into it. -ENOMEM: no hold; -EBUSY: an

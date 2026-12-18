@@ -12,16 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Reads a Muse board's settings over its USB console and changes five of
-// them, for the "Device settings" card. It speaks the console's existing
+// Reads a Muse board's settings over its USB console and changes the ones
+// below, for the "Device settings" card. It speaks the console's existing
 // commands (esp32/components/muse/muse_input.c, muse_ble.c): ">status"
-// answers "@status {json}", and ">key=value" logs "cmd key=value -> ok".
-// Only boards with the full Muse UI have that console.
+// answers "@status {json}", ">key=value" logs "cmd key=value -> ok", and
+// ">wake.on" / ">wake.off" answer "@wake {json}". Boards with the full Muse
+// UI have that console; the screenless voice boards with a wake word answer
+// ">status" and the wake words only (esp32/main/wake_word.c).
 //
-// It sends nothing but ">status" and the five settings below, each checked
-// here first: never Wi-Fi, pairing or token commands (the SDK token goes
-// through sdk-token.js).
+// It sends nothing but ">status" and the settings below, each checked here
+// first: never Wi-Fi, pairing or token commands (the SDK token goes through
+// sdk-token.js).
 
+import { SECRET_KEY_PATTERN } from "./flasher-core.js";
 import { LocalizedError, hasString, t } from "./i18n.js";
 
 // `code` says what went wrong; the message is "error.<code>" in i18n.js.
@@ -33,21 +36,41 @@ export class DeviceSettingsError extends LocalizedError {
 }
 
 // The firmware's own ranges (muse_ble.c run_command(); MUSE_MIC_GAIN_MAX).
+// A board shows the settings its status reports: the full UI's five in
+// "device", and "wake_word" beside it where the board has a wake word
+// (changed with its own console words, not "key=value").
 export const SETTINGS = Object.freeze({
   brightness: Object.freeze({ min: 10, max: 100 }),
   sleep: Object.freeze({ min: 0, max: 3600 }),
   volume: Object.freeze({ min: 0, max: 100 }),
   speaker: Object.freeze({ boolean: true }),
   mic_gain: Object.freeze({ min: 0, max: 36 }),
+  wake_word: Object.freeze({ boolean: true, top: true, on: "wake.on", off: "wake.off" }),
 });
 
-// Returns the value as the console takes it, or throws.
-export function validateSetting(key, value) {
+// The setting's value in a status, or undefined when the board doesn't have it.
+export function settingValue(status, key) {
+  if (!Object.hasOwn(SETTINGS, key)) return undefined;
+  const from = SETTINGS[key].top ? status : status?.device;
+  return from && Object.hasOwn(from, key) ? from[key] : undefined;
+}
+
+// The lowest brightness the gadget takes: its own floor when its status
+// reports one (brightness_min, 1-100: CONFIG_MUSE_BRIGHTNESS_FLOOR), else 10.
+export function brightnessMin(status) {
+  const min = status?.device?.brightness_min;
+  return Number.isInteger(min) && min >= 1 && min <= SETTINGS.brightness.max ? min : SETTINGS.brightness.min;
+}
+
+// Returns the value as the console takes it, or throws. `status`: the
+// gadget's, for its own brightness floor.
+export function validateSetting(key, value, status = null) {
   const rule = Object.hasOwn(SETTINGS, key) ? SETTINGS[key] : null;
   if (!rule) throw new DeviceSettingsError("KEY");
+  const min = key === "brightness" ? brightnessMin(status) : rule.min;
   const ok = rule.boolean
     ? typeof value === "boolean"
-    : Number.isInteger(value) && value >= rule.min && value <= rule.max;
+    : Number.isInteger(value) && value >= min && value <= rule.max;
   if (!ok) throw new DeviceSettingsError("VALUE");
   return rule.boolean ? Number(value) : value;
 }
@@ -65,13 +88,18 @@ export function parseStatus(line) {
   if (typeof status?.board !== "string" || !status.device || typeof status.device !== "object") {
     throw new DeviceSettingsError("STATUS");
   }
+  let settings = 0;
   for (const key of Object.keys(SETTINGS)) {
+    const value = settingValue(status, key);
+    if (value === undefined) continue;
     try {
-      validateSetting(key, status.device[key]);
+      validateSetting(key, value, status);
     } catch {
       throw new DeviceSettingsError("STATUS");
     }
+    settings++;
   }
+  if (!settings) throw new DeviceSettingsError("STATUS");
   return status;
 }
 
@@ -89,15 +117,37 @@ export function flattenStatus(value, path = "", depth = 0) {
   return [{ path, value }];
 }
 
+const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).length > 0);
+
 // Labels for the status fields the firmware sends today are
 // "status.<path>" in i18n.js. The "hatch" key is the firmware's
 // compatibility name for the Muse connection.
 
+// A key named for a secret, at any depth, by the rule the log's masking uses
+// (redact.py's SECRET_KEY_PATTERN, the whole key, or any dot-separated part of
+// one, as the table's paths read): the Muse token ("hatch.token") and any other
+// a gadget reports, such as a device_key. Its value, nested ones included, is
+// never shown; token_type and key stay.
+const SECRET_KEY = new RegExp(`^(?:${SECRET_KEY_PATTERN})$`, "i");
+const isSecretKey = (key) => key.split(".").some((part) => SECRET_KEY.test(part));
+const SECRET = Symbol("secret");   // a masked value: no keys of its own, so one row
+
+function maskSecrets(value, depth = 0) {
+  if (value === null || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value)) return value.map((child) => maskSecrets(child, depth + 1));
+  // fromEntries keeps a "__proto__" key as a key of its own.
+  return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+    [key, isSecretKey(key) ? { [SECRET]: present(child) } : maskSecrets(child, depth + 1)]));
+}
+
 // Rows for the status table, as plain strings (the page sets them as text).
+// A secret shows only whether there is one.
 export function statusRows(status) {
-  return flattenStatus(status).map(({ path, value }) => [
+  return flattenStatus(maskSecrets(status)).map(({ path, value }) => [
     hasString(`status.${path}`) ? t(`status.${path}`) : path,
-    typeof value === "string" ? value : JSON.stringify(value),
+    value !== null && typeof value === "object" && SECRET in value
+      ? t(value[SECRET] ? "settings.credentialSet" : "settings.credentialNotSet")
+      : typeof value === "string" ? value : JSON.stringify(value),
   ]);
 }
 
@@ -120,10 +170,14 @@ export class DeviceSettingsSession {
     this.closing = false;
     this.opening = null;   // port.open() while it runs
     this.writing = Promise.resolve();   // the last write
+    this.status = null;   // the gadget's last status: its brightness floor
   }
 
   // Opens the port and reads the status. Opening can restart the gadget, so
-  // ">status" goes again until it answers, for up to `readyTimeout` ms.
+  // ">status" goes again until it answers, for up to `readyTimeout` ms: once
+  // for each 2.5 s of it, the last taking what's left. How many is fixed up
+  // front, not by what the clock reads when a timer fires (one can fire a
+  // little early, which would send another query in the last millisecond).
   async connect({ readyTimeout = 18000 } = {}) {
     try {
       this.opening = this.port.open({ baudRate: 115200 });
@@ -146,13 +200,16 @@ export class DeviceSettingsSession {
       this.online = true;
       this.reading = this.readLoop();
       const deadline = Date.now() + readyTimeout;
-      do {
+      // (one query for a wait that isn't a positive number)
+      const queries = readyTimeout > 0 && Number.isFinite(readyTimeout) ? Math.ceil(readyTimeout / 2500) : 1;
+      for (let n = 1; n <= queries; n++) {
         try {
-          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now())));
+          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now() || 1)));
         } catch (error) {
           if (error.code !== "TIMEOUT" || !this.online) throw error;
         }
-      } while (Date.now() < deadline);
+        if (Date.now() >= deadline) break;   // (a late clock ends the wait sooner; nothing makes it send more)
+      }
       throw new DeviceSettingsError("CONNECT_TIMEOUT");
     } catch (error) {
       await this.close().catch(() => {});
@@ -234,27 +291,44 @@ export class DeviceSettingsSession {
   }
 
   query(timeout) {
-    return this.enqueue(() => this.request("status", parseStatus, timeout));
+    return this.enqueue(async () => (this.status = await this.request("status", parseStatus, timeout)));
   }
 
   // Changes one setting, then reads the status back to check it took.
   set(key, value) {
-    const wire = validateSetting(key, value);
+    const wire = validateSetting(key, value, this.status);
+    const rule = SETTINGS[key];
     return this.enqueue(async () => {
-      const command = `${key}=${wire}`;
-      const prefix = `cmd ${command} -> `;
-      // The console answers a setting only in its INFO log line; a quieter log
-      // level times out here, never reports a false success.
-      await this.request(command, (line) => {
-        const at = line.indexOf(prefix);
-        if (at < 0) return null;
-        if (line.slice(at + prefix.length).trim() !== "ok") {
-          throw new DeviceSettingsError("REJECTED");
-        }
-        return true;
-      });
-      const status = await this.request("status", parseStatus);
-      if (status.device[key] !== value) {
+      if (rule.on) {
+        // The wake word's own words, answered with its state.
+        await this.request(value ? rule.on : rule.off, (line) => {
+          const at = line.indexOf("@wake ");
+          if (at < 0) return null;
+          let wake;
+          try {
+            wake = JSON.parse(line.slice(at + 6));
+          } catch {
+            wake = null;
+          }
+          if (wake?.enabled !== value) throw new DeviceSettingsError("REJECTED");
+          return true;
+        });
+      } else {
+        const command = `${key}=${wire}`;
+        const prefix = `cmd ${command} -> `;
+        // The console answers a setting only in its INFO log line; a quieter log
+        // level times out here, never reports a false success.
+        await this.request(command, (line) => {
+          const at = line.indexOf(prefix);
+          if (at < 0) return null;
+          if (line.slice(at + prefix.length).trim() !== "ok") {
+            throw new DeviceSettingsError("REJECTED");
+          }
+          return true;
+        });
+      }
+      const status = (this.status = await this.request("status", parseStatus));
+      if (settingValue(status, key) !== value) {
         throw new DeviceSettingsError("READBACK");
       }
       return status;

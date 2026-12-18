@@ -67,6 +67,9 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+# esp_lvgl_adapter's PPA (2D accelerator) path falls back to LVGL's RGB888
+# blenders, which sdkconfig.muse leaves out.
+CONFIG_LV_DRAW_SW_SUPPORT_RGB888=y
 
 # USB-C is high-speed OTG; USB Serial/JTAG only reaches the expansion header.
 # The console is the UART on the header.

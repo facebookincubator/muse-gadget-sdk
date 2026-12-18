@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """The sealed device session's seal as the ESP32 builds
-it: portable/mg_device_session's mg_session_seal.c, vendored unchanged, on
+it: xplat/mg_device_session's mg_session_seal.c, vendored unchanged, on
 this component's crypto glue (mg_seal_crypto.c over mg_token_proof.c).
 
 - protocols/test-vectors/mg-session-seal-v1.json byte for byte through the
@@ -39,12 +39,12 @@ from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, compile_and_r
 from test_mg_session import mg_build, seal_header, vectors_header  # noqa: E402
 from test_mg_token_proof import psa_build  # noqa: E402
 
-PORTABLE = ROOT.parent / "portable/mg_device_session"
+DEVICE_SESSION = ROOT.parent / "xplat/mg_device_session"
 SEAL_VECTORS = PROTOCOLS / "test-vectors/mg-session-seal-v1.json"
 
 
 def seal_vectors_header(gen: Path) -> None:
-    subprocess.run([sys.executable, str(PORTABLE / "tests/gen_seal_vectors.py"), str(SEAL_VECTORS),
+    subprocess.run([sys.executable, str(DEVICE_SESSION / "tests/gen_seal_vectors.py"), str(SEAL_VECTORS),
                     str(gen / "seal_vectors.h")], check=True)
 
 
@@ -54,7 +54,7 @@ class SealVectorsTest(unittest.TestCase):
             seal_vectors_header(Path(gen))
             out = compile_and_run(self, [*SEAL_SRCS, *crypto], [], [Path(gen), MG / "include", PROTOCOLS,
                                                                     *SEAL_INCS, *incs],
-                                  extra=extra, vendor=[PORTABLE / "tests/test_seal.c"])
+                                  extra=extra, vendor=[DEVICE_SESSION / "tests/test_seal.c"])
         n = len(json.loads(SEAL_VECTORS.read_text(encoding="utf-8"))["vectors"])
         self.assertIn(f"mg_session_seal: {n} vectors", out)
         return out

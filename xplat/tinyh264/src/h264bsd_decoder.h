@@ -92,7 +92,9 @@ void h264bsdSetMaxReferences(storage_t *pStorage, u32 maxRefs);
  * set stored with its id, deactivated if active, so the stream needs a new
  * sequence parameter set and an IDR picture. One the kept parameter sets
  * refuse anyway (h264bsdKeepParamSets, h264bsdAllowParamSetChange) is only
- * refused, as any other: the kept ones decode on. The parameter sets the
+ * refused, as any other: the kept ones decode on. A set stored before the
+ * limits were set or lowered is checked again when a picture activates it,
+ * and refused then (an error). The parameter sets the
  * decoder holds aren't bounded: up to 32
  * sequence and 256 picture parameter sets, and one with explicit slice
  * group ids holds a 32-bit id for every map unit it declares. Call after
@@ -160,7 +162,12 @@ void h264bsdAllowParamSetChange(storage_t *pStorage, u32 allow);
  *     height). A picture whose motion reaches further up than D allows is
  *     reported as an error, never decoded wrong. The picture h264bsdDecode
  *     returns stays valid only until the next h264bsdDecode call, and its
- *     chroma planes don't follow its luma (h264bsdPicturePlanes).
+ *     chroma planes don't follow its luma (h264bsdPicturePlanes). A
+ *     non-reference picture, which would overwrite the reference, is
+ *     skipped: an error from h264bsdDecode that leaves the reference and the
+ *     last picture as they were, counted among the refused pictures
+ *     (h264bsdLowMemStats; H264BSD_ONEREF's h264bsdRefInfo counts them
+ *     apart).
  * In this mode a damaged picture (or one using arbitrary slice order, slice
  * groups, redundant slices or frame number gaps) is an error and is dropped
  * instead of concealed; in place, once a damaged picture, or a reference
@@ -226,8 +233,8 @@ void h264bsdPicturePlanes(storage_t *pStorage, const u8 *luma, u8 **cb, u8 **cr)
  * Bit 0 set: *clean points at one bit per macroblock in raster order (bit
  * i % 8 of byte i / 8): macroblock i carries the previous output picture's
  * pixels before the loop filter (inter predicted from reference index 0
- * with every motion vector zero, no residual sample and, where its slice
- * deblocks, no luma coefficients, which filter its inner edges); bit 1 is set
+ * with every motion vector zero, no residual sample and no luma
+ * coefficients, which make the loop filter filter its edges); bit 1 is set
  * when a slice deblocked: a clean macroblock beside a changed one may then
  * differ in the 3 luma (1 chroma) rows / columns along their shared edge.
  * Bit 2, with bit 0 clear: an IDR picture. */

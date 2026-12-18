@@ -28,7 +28,6 @@ const scripts = Object.fromEntries(
     (await readdir(dir)).filter((f) => f.endsWith(".js")).map(async (f) => [f, await readFile(new URL(f, dir), "utf8")]),
   ),
 );
-const pageScript = html.slice(html.indexOf('<script type="module">\n'), html.lastIndexOf("</script>"));
 
 // Runs fn in Japanese, then goes back to English.
 const ja = (fn) => () => {
@@ -92,7 +91,7 @@ test("every Japanese string is translated", () => {
 test("every key the page and scripts use exists", () => {
   const used = new Set();
   for (const [, key] of html.matchAll(/data-i18n(?:-label)?="([^"]+)"/g)) used.add(key);
-  for (const source of [pageScript, ...Object.values(scripts)]) {
+  for (const source of Object.values(scripts)) {
     for (const [, key] of source.matchAll(/\b(?:t|message|LocalizedError)\(\s*"([^"]+)"/g)) used.add(key);
     for (const [, code] of source.matchAll(/new DeviceSettingsError\("(\w+)"/g)) used.add(`error.${code}`);
   }
@@ -102,7 +101,7 @@ test("every key the page and scripts use exists", () => {
 });
 
 test("the page's English is the table's, and no visible text bypasses it", () => {
-  const body = html.slice(html.indexOf("<body>"), html.indexOf('<script type="module">'));
+  const body = html.slice(html.indexOf("<body>"), html.indexOf("</body>"));
   // Leaf elements carrying data-i18n: their text matches the table.
   const leaf = /<(\w+)([^>]*?)\sdata-i18n="([^"]+)"([^>]*)>([^<]*)<\/\1>/g;
   let count = 0;
@@ -142,7 +141,7 @@ test("board notes live in the table, for boards the page lists", () => {
 });
 
 test("text is only ever set as text", () => {
-  for (const [name, source] of Object.entries({ "index.html": pageScript, ...scripts })) {
+  for (const [name, source] of Object.entries(scripts)) {
     assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(/, name);
   }
 });
@@ -268,7 +267,9 @@ test("messages and errors follow the language after they're made", () => {
 
 test("status labels are translated; unknown fields keep their names", ja(() => {
   const rows = statusRows({ board: "B", device: { brightness: 80, hatch: { token: true } }, constructor: 1 });
-  assert.deepEqual(rows, [["ボード", "B"], ["明るさ（%）", "80"], ["Muse認証情報の設定有無", "true"], ["constructor", "1"]]);
+  assert.deepEqual(rows, [["ボード", "B"], ["明るさ（%）", "80"], ["Muse認証情報の設定有無", "設定済み"], ["constructor", "1"]]);
+  assert.deepEqual(statusRows({ device: { hatch: { token: false } } }), [["Muse認証情報の設定有無", "未設定"]]);
+  assert.deepEqual(statusRows({ device: { hatch: { token: "mgst_secret" } } }), [["Muse認証情報の設定有無", "設定済み"]]);
 }));
 
 test("board notes become bold and code elements, and markup stays text", () => {

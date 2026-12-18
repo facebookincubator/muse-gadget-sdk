@@ -30,20 +30,23 @@ bool muse_ble_gate_is_provisioning(const char *cmd)
     return false;
 }
 
-bool muse_ble_gate_in_build(const char *cmd, bool test_build)
-{
-    return test_build || !muse_ble_gate_is_provisioning(cmd);
-}
-
 bool muse_ble_gate_link_ok(bool encrypted, bool authenticated, bool secure_connections)
 {
     return encrypted && authenticated && secure_connections;
 }
 
-bool muse_ble_gate_allows(const char *cmd, bool set_up, int64_t now_us, int64_t window_until_us)
+bool muse_ble_gate_allows(const char *cmd, bool set_up, bool token_parts, int64_t now_us, int64_t window_until_us)
 {
     if (!muse_ble_gate_is_provisioning(cmd)) {
         return true;   /* volume, brightness, tests: nothing about who owns the gadget */
     }
+    if (!token_parts && !strcmp(cmd, "hatch.token+")) {
+        return false;   /* a token's earlier parts are gone: nothing to continue */
+    }
     return !set_up || (window_until_us > 0 && now_us < window_until_us);
+}
+
+bool muse_ble_gate_secrets_stale(unsigned from, unsigned conn_gen, unsigned ended_gen)
+{
+    return from && (from != conn_gen || ended_gen == conn_gen);
 }

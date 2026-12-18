@@ -114,20 +114,20 @@ static void open_text(const char *title, const char *, bool, size_t, const char 
 }
 static int esp_read_mac(uint8_t *out, int) { memset(out, 0, 6); return ESP_OK; }
 static bool sdk_changed;
-static muse_hatch_status_t chat_state{};
+static muse_chat_status_t chat_state{};
 static muse_ble_status_t ble_state{};
 static muse_battery_t battery_state{};
 static muse_power_t power_state{-1, 0, false, false, false, false, 0, false, 0, 0, 0};
 static int pairing_resets, phone_forgets, battery_resets;
-static bool muse_link_hatch_linked() { return true; }
+static bool muse_link_vm_linked() { return true; }
 static bool muse_link_sdk_token_changed() { return sdk_changed; }
 static int muse_link_state() { return 0; }
 static const char *muse_link_state_name(int) { return "Ready"; }
-static void muse_hatch_status(muse_hatch_status_t *out) { *out = chat_state; }
-static const char *muse_hatch_state_name(muse_hatch_state_t) { return "Ready"; }
-static void muse_settings_hatch_host(char *out) { out[0] = 0; }
-static void muse_settings_hatch_vm(char *out) { out[0] = 0; }
-static size_t muse_settings_hatch_token_len() { return 0; }
+static void muse_chat_status(muse_chat_status_t *out) { *out = chat_state; }
+static const char *muse_chat_state_name(muse_chat_state_t) { return "Ready"; }
+static void muse_settings_server_host(char *out) { out[0] = 0; }
+static void muse_settings_vm_id(char *out) { out[0] = 0; }
+static size_t muse_settings_device_token_len() { return 0; }
 #define MUSE_LINK_FP_HEX 9
 static bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX]) { *len = 0; hex[0] = '\0'; return false; }
 static void muse_ble_status(muse_ble_status_t *out) { *out = ble_state; }
@@ -147,7 +147,7 @@ void request_draw() { draw_requested = true; }
 bool settings_tick() {
     switch (s_page) {
     case WIFI: tick_wifi(); break;
-    case HATCH: tick_hatch(); break;
+    case MUSE: tick_muse(); break;
     case BLE: tick_ble(); break;
     case BATTERY: tick_battery(); break;
     default: break;
@@ -186,7 +186,7 @@ static void screen(Screen &s, void *) {
     Column c{&s, g_w / 2 - LIST_W / 2, LIST_TOP};
     switch (s_page) {
     case WIFI: page_wifi(c); break;
-    case HATCH: page_hatch(c); break;
+    case MUSE: page_muse(c); break;
     case BLE: page_ble(c); break;
     case BATTERY: page_battery(c); break;
     default: break;
@@ -268,19 +268,19 @@ static void status_resize(bool growth) {
 static void status_page_resize(Page page, ActionId action, const std::function<void()> &change) {
     s_page = page; settings_tick(); render_page();
     Rect old = published(action);
-    if (page == HATCH) { tap(old); handle_touch(); assert(s_link_reset_armed_us); }
+    if (page == MUSE) { tap(old); handle_touch(); assert(s_link_reset_armed_us); }
     uint32_t shown = s_presented_epoch.load(); tap(old);
     change(); settings_tick();
     assert(s_navigation_epoch.load() == shown + 1 && s_presented_epoch.load() == shown);
-    if (page == HATCH) assert(s_link_reset_armed_us == 0 && !strcmp(s_link_reset_lbl, "Reset pairing"));
+    if (page == MUSE) assert(s_link_reset_armed_us == 0 && !strcmp(s_link_reset_lbl, "Reset pairing"));
     during_present = [=] {
         assert(published(action).y != old.y && s_presented_epoch.load() == shown); tap(old);
     };
     render_page(); during_present = {}; handle_touch();
     assert(events.empty() && pairing_resets == 0 && phone_forgets == 0 && battery_resets == 0);
     tap(action); handle_touch();
-    if (page == HATCH) { tap(action); handle_touch(); }
-    assert(page == HATCH ? pairing_resets == 1 : page == BLE ? phone_forgets == 1 : battery_resets == 1);
+    if (page == MUSE) { tap(action); handle_touch(); }
+    assert(page == MUSE ? pairing_resets == 1 : page == BLE ? phone_forgets == 1 : battery_resets == 1);
 }
 } // namespace muse_eink
 using namespace muse_eink;
@@ -290,7 +290,7 @@ int main(int argc, char **argv) {
     DeviceContext device; device.width = g_w; device.height = g_h; device.hasTouch = true;
     App app(target, device); g_app = &app; app.setScreen(screen);
     app.on(ACT_WIFI_SAVED, on_wifi_action); app.on(ACT_WIFI_AP, on_wifi_action);
-    app.on(ACT_HATCH_RESET, on_status_action); app.on(ACT_BLE_FORGET, on_status_action);
+    app.on(ACT_MUSE_RESET, on_status_action); app.on(ACT_BLE_FORGET, on_status_action);
     app.on(ACT_BATT_RESET, on_status_action);
     stored = {saved("A"), saved("B")}; scanned = {ap("scan-A"), ap("scan-B")};
     short_status(); tick_wifi(); render_page();
@@ -362,7 +362,7 @@ int main(int argc, char **argv) {
         assert(s_navigation_epoch.load() == epoch && s_forget_armed == 0);
         render_page(); handle_touch(); assert(forgotten == std::vector<std::string>{"A"});
     } else if (name == "link_status") {
-        status_page_resize(HATCH, ACT_HATCH_RESET, [] { sdk_changed = true; });
+        status_page_resize(MUSE, ACT_MUSE_RESET, [] { sdk_changed = true; });
     } else if (name == "ble_status") {
         status_page_resize(BLE, ACT_BLE_FORGET, [] { ble_state.state = MUSE_BLE_CONNECTED; });
     } else if (name == "battery_status") {

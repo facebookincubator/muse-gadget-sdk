@@ -37,23 +37,17 @@ $box3Args = @(
     '-B', 'build-muse-espressif-box-3',
     '-DIDF_TARGET=esp32s3',
     '-DSDKCONFIG=build-muse-espressif-box-3/sdkconfig',
-    '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3'
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token"
 )
-idf.py @box3Args menuconfig
-```
-
-Under **ESP32 Device SDK**, enter your SDK token from
-**gadgets.muse.ai → Account → SDK tokens** (`CONFIG_GADGET_SDK_TOKEN`). Save
-and exit, then build:
-
-```powershell
 idf.py @box3Args build
 ```
 
-The token stays in the ignored `build-muse-espressif-box-3/sdkconfig` and the
-compiled firmware. Do not put it in the board overlay or commit it. A build
-without the token is useful for compilation checks, but is not a completed
-pairing setup.
+The last defaults entry is your SDK token's own file, one line,
+`CONFIG_GADGET_SDK_TOKEN="mgst_…"` (`../README.md`, Build); leave it out for
+a build without one. Never put the token in `menuconfig`, the build's
+`sdkconfig` or the board overlay. The firmware holds it: keep the image and
+its build directory to yourself. A build without the token is useful for
+compilation checks, but is not a completed pairing setup.
 
 The firmware is `build-muse-espressif-box-3/muse-gadget.bin`. Flashing also
 needs the bootloader and partition table from that directory; use `idf.py`
@@ -83,11 +77,8 @@ Replace `COM7` below with that port. To retain the factory firmware, make a
 full flash backup before the first Muse flash:
 
 ```powershell
-$BK = "$env:LOCALAPPDATA\muse-gadgets\backups"   # flash backups: a folder only you can read
-New-Item -ItemType Directory -Force $BK | Out-Null
-icacls $BK /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" | Out-Null
-python -m esptool --chip esp32s3 -p COM7 read-flash 0 0x1000000 "$BK\box3-factory.bin"
-if ($LASTEXITCODE -ne 0) { throw "The backup failed: don't flash yet." }
+python tools\flash_backup.py box3 --chip esp32s3 -p COM7 0 0x1000000   # %LOCALAPPDATA%\muse-gadgets\backups\box3-MAC.bin
+if ($LASTEXITCODE -ne 0) { throw "No new backup (see above): don't flash yet." }
 idf.py @box3Args -p COM7 flash monitor
 ```
 

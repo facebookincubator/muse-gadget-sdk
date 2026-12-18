@@ -29,7 +29,9 @@
  *     -s rows       h264bsdSetStrip(rows, ...)         (H264BSD_STRIP)
  *     -c            h264bsdChangedMap, checked against the pictures
  *                                                      (H264BSD_CHANGED_MAP)
- *     -L mbs,refs   h264bsdSetLimits(mbs, refs)        (H264BSD_LIMITS)
+ *     -L mbs,refs[,k]
+ *                   h264bsdSetLimits(mbs, refs), before access unit k
+ *                   (default 0, the first)             (H264BSD_LIMITS)
  *     -g            h264bsdSetBufferGate, checked      (H264BSD_BUFFER_GATE;
  *                   with TINYH264_CUSTOM_ALLOC also that the last picture
  *                   output is let go before its buffer is freed)
@@ -396,7 +398,7 @@ static void check_map(storage_t *dec, const uint8_t *y, const uint8_t *u, const 
 int main(int argc, char **argv)
 {
     int raw = 0, reorder = 0, keep = 0;
-    unsigned lowmem = 0, strip = 0, use_map = 0, use_gate = 0, lim_mbs = 0, lim_refs = 0;
+    unsigned lowmem = 0, strip = 0, use_map = 0, use_gate = 0, lim_mbs = 0, lim_refs = 0, lim_at = 0;
     int a = 1;
     for (; a < argc && argv[a][0] == '-'; a++) {
         const char *o = argv[a];
@@ -424,14 +426,14 @@ int main(int argc, char **argv)
 #endif
 #if H264BSD_LIMITS
         } else if (!strcmp(o, "-L") && a + 1 < argc) {
-            sscanf(argv[++a], "%u,%u", &lim_mbs, &lim_refs);
+            sscanf(argv[++a], "%u,%u,%u", &lim_mbs, &lim_refs, &lim_at);
 #endif
         } else {
             fprintf(stderr, "unknown option %s (or its knob not built in)\n", o);
             return 2;
         }
     }
-    (void)lowmem, (void)strip, (void)use_map, (void)use_gate, (void)lim_mbs, (void)lim_refs;
+    (void)lowmem, (void)strip, (void)use_map, (void)use_gate, (void)lim_mbs, (void)lim_refs, (void)lim_at;
     static span_t aus[20000];
     for (; a < argc; a++) {
         FILE *f = fopen(argv[a], "rb");
@@ -471,11 +473,6 @@ int main(int argc, char **argv)
             h264bsdSetStrip(dec, strip, strip_row, NULL);
         }
 #endif
-#if H264BSD_LIMITS
-        if (lim_mbs || lim_refs) {
-            h264bsdSetLimits(dec, lim_mbs, lim_refs);
-        }
-#endif
 #if H264BSD_BUFFER_GATE
         if (use_gate) {
             h264bsdSetBufferGate(dec, gate, NULL);
@@ -485,6 +482,11 @@ int main(int argc, char **argv)
         printf("{\"file\": \"%s\", \"aus\": [", name);
         unsigned pics = 0, ndropped = 0, dropped[64];
         for (size_t k = 0; k < n; k++) {
+#if H264BSD_LIMITS
+            if ((lim_mbs || lim_refs) && k == lim_at) {
+                h264bsdSetLimits(dec, lim_mbs, lim_refs);
+            }
+#endif
             uint8_t *buf = malloc(aus[k].n ? aus[k].n : 1);
             memcpy(buf, aus[k].p, aus[k].n);
             if (!raw && h264bsdPictureStarted(dec)) {

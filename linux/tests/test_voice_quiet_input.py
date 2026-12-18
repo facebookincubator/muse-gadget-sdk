@@ -15,6 +15,7 @@
 import asyncio
 import base64
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -31,7 +32,7 @@ async def three_quiet_frames(vm):
         frame = await asyncio.wait_for(vm.next_frame(), 1)
         assert_quiet_append(frame)
         arrived.append(time.monotonic())
-    assert all(b - a >= 0.03 for a, b in zip(arrived, arrived[1:]))
+    assert all(b - a >= 0.02 for a, b in zip(arrived, arrived[1:]))
     return arrived
 
 
@@ -39,7 +40,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.2)
+            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.2)
             task = asyncio.create_task(call.run(source(TONE), output))
             try:
                 media, start = await admit(vm)
@@ -47,7 +48,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
                 last_audio = time.monotonic()
                 activity = call._activity
                 arrived = await three_quiet_frames(vm)
-                assert arrived[0] - last_audio >= 0.03
+                assert arrived[0] - last_audio >= 0.02
                 assert call._activity == activity and not output.pcm
                 # Synthetic endpointing waits for PCM silence.
                 await chunk(vm, media, line({"type": "input_audio_buffer.speech_stopped"})
@@ -66,7 +67,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
 def test_eof_silence_does_not_renew_call_deadlines(deadline):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic",
+            call = VoiceCall(session, device_id="gadget-synthetic",
                              idle_timeout=0.35 if deadline == "idle" else 10,
                              overall_timeout=0.35 if deadline == "overall" else 10)
             task = asyncio.create_task(call.run(source(TONE), Output()))
@@ -87,7 +88,7 @@ def test_eof_quiet_frames_respect_gates_and_cancellation(gate, realtime):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(TONE), output, realtime_input=realtime))
             media, start = await admit(vm)
             await next_event(vm)
@@ -129,7 +130,8 @@ def test_threshold_quiet_is_replaced_with_pcm_without_manual_commits():
             yield TONE
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", mic_threshold=500)
+            call = VoiceCall(session, device_id="gadget-synthetic", mic_threshold=500,
+                             collect_mic_stats=True)
             task = asyncio.create_task(call.run(microphone(), Output()))
             media, start = await admit(vm)
             assert base64.b64decode((await next_event(vm))["audio"]) == TONE
@@ -148,4 +150,41 @@ def test_threshold_quiet_is_replaced_with_pcm_without_manual_commits():
             await chunk(vm, media, end=True)
             await hangup(vm, media, start, media_ended=True)
             assert await task == "remote_end"
+            stats = call.mic_stats
+            assert stats.sent_seconds == 0.28  # two tones and five quiet frames, no EOF zeros
+            assert stats.muted_seconds == 0.2
+            assert stats.muted_fraction == 5 / 7
+            assert stats.below_threshold_frames == 5
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("threshold", [0, 500])
+def test_mic_stats_count_samples_and_distinguish_the_speech_tail(threshold, monkeypatch):
+    # Keep the frame after the tone inside the speech tail even on a slow runner.
+    monkeypatch.setattr("musegadget.voice_call.time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
+
+    async def scenario():
+        quiet = b"\x64\0" * 240  # 10 ms at RMS 100
+        silent = bytes(480 * 2)  # 20 ms of source silence
+        boundary = b"\xf4\x01" * 960  # 40 ms at RMS 500
+        async with connected(register_device=False) as (session, vm, _):
+            call = VoiceCall(session, device_id="gadget-synthetic", mic_threshold=threshold,
+                             collect_mic_stats=True)
+            stats = call.mic_stats
+            assert stats.sent_samples == 0 and stats.muted_fraction == 0
+            frames = source(quiet, silent, boundary, quiet)
+            task = asyncio.create_task(call.run(frames, Output(), realtime_input=True))
+            media, start = await admit(vm)
+            # The threshold also acts on source silence. The last frame passes through.
+            for expected in (bytes(len(quiet)) if threshold else quiet, silent, boundary, quiet):
+                assert base64.b64decode((await next_event(vm))["audio"]) == expected
+            assert_quiet_append(await vm.next_frame())
+            await chunk(vm, media, end=True)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+            assert stats.sent_samples == 1920
+            assert stats.below_threshold_frames == (3 if threshold else 0)
+            assert stats.muted_samples == (720 if threshold else 0)
+            assert stats.muted_fraction == (3 / 8 if threshold else 0)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

@@ -20,6 +20,8 @@
 #include <string.h>
 
 #include "esp_http_client.h"
+#include "esp_random.h"
+#include "freertos/task.h"
 #include "muse_account_api.h"
 #include "vm_api.h"
 #include "vm_connect.h"
@@ -35,8 +37,10 @@ typedef struct {
     const char *body;
     size_t split_at;
     const char *date;   // a Date header, or NULL
+    const char *retry_after;   // a Retry-After header, or NULL
     const char *location;   // a 3xx's Location, or NULL
     bool before_headers;    // err comes before any answer: the status stays the last one
+    int stall_ms;           // the server answers this late: past the client's timeout, it times out
 } fake_response_t;
 
 typedef struct {
@@ -70,6 +74,25 @@ static unsigned g_auth_fail_mask;   // bit n: the nth Authorization set fails
 static unsigned g_auth_sets;
 static int g_live_clients;
 static int g_max_redirection_count;   // the last client's config
+static int g_delays_ms[MAX_FAKE_REQUESTS];   // each vTaskDelay, in ms (pdMS_TO_TICKS is 1:1 here)
+static int g_delay_count;
+static uint32_t g_random;   // what esp_random() returns
+static int64_t g_now_us;    // the clock: waits and stalls move it
+static int g_timeouts_ms[MAX_FAKE_REQUESTS];   // each request's client timeout
+
+int64_t esp_timer_get_time(void) {
+    return g_now_us;
+}
+
+void vTaskDelay(int ticks) {
+    if (g_delay_count < MAX_FAKE_REQUESTS) g_delays_ms[g_delay_count] = ticks;
+    g_delay_count++;
+    g_now_us += (int64_t)ticks * 1000;
+}
+
+uint32_t esp_random(void) {
+    return g_random;
+}
 
 static void fail_at(const char *file, int line, const char *fmt, ...) {
     va_list ap;
@@ -109,6 +132,11 @@ static void fake_reset(void) {
     g_auth_fail_mask = 0;
     g_auth_sets = 0;
     g_live_clients = 0;
+    memset(g_delays_ms, 0, sizeof(g_delays_ms));
+    g_delay_count = 0;
+    g_random = 0;
+    memset(g_timeouts_ms, 0, sizeof(g_timeouts_ms));
+    vm_api_budget_end();
 }
 
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len) {
@@ -158,7 +186,13 @@ static void fake_queue_error(esp_err_t err, int status) {
 }
 
 static void fake_queue_connect_failure(void) {
-    fake_queue_error(ESP_FAIL, 0);
+    fake_queue_error(ESP_ERR_HTTP_CONNECT, 0);   // as ESP-IDF fails a connect, TLS handshake or proxy tunnel
+    g_responses[g_response_count - 1].before_headers = true;
+}
+
+// The request went whole, and no answer came: a read timed out (ESP-IDF's EAGAIN) or the server closed.
+static void fake_queue_no_answer(esp_err_t err) {
+    fake_queue_error(err, 0);
     g_responses[g_response_count - 1].before_headers = true;
 }
 
@@ -218,17 +252,36 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
         CHECK(g_request_count < MAX_FAKE_REQUESTS, "too many fake requests");
         client->process_again = false;
         fake_response_t response = g_responses[g_response_index++];
+        g_timeouts_ms[g_request_count] = client->config.timeout_ms;
         g_requests[g_request_count++] = client->request;
         client->location = response.location;
+        if (response.stall_ms > client->config.timeout_ms) {
+            g_now_us += (int64_t)client->config.timeout_ms * 1000;
+            return ESP_FAIL;   // timed out before any answer
+        }
+        g_now_us += (int64_t)response.stall_ms * 1000;
         if (response.before_headers) {
             return response.err;   // ESP-IDF keeps the previous status
         }
         client->status = response.status;
+        if (client->config.event_handler) {   // as ESP-IDF does once the status line is parsed
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_STATUS_CODE, .user_data = client->config.user_data, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "status handler failed");
+        }
 
         if (response.date && client->config.event_handler) {
             esp_http_client_event_t event = {
                 .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
                 .header_key = "Date", .header_value = response.date, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
+        }
+        if (response.retry_after && client->config.event_handler) {
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_HEADER, .user_data = client->config.user_data,
+                .header_key = "Retry-After", .header_value = response.retry_after, .client = client,
             };
             CHECK(client->config.event_handler(&event) == ESP_OK, "header handler failed");
         }
@@ -420,7 +473,7 @@ static void test_mint_auth_failure_is_not_retried(void) {
 static void test_authorization_header_failure_sends_nothing(void) {
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     g_auth_fail_mask = ~0u;
     for (int i = 0; i < MAX_FAKE_RESPONSES; i++) fake_queue_response(401, "");
 
@@ -429,7 +482,7 @@ static void test_authorization_header_failure_sends_nothing(void) {
     CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
           "refresh token leg");
     CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms");
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED, "Muse account lookup");
+    CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED, "Muse account lookup");
     CHECK(g_request_count == 0, "%d requests sent without Authorization", g_request_count);
     CHECK(g_live_clients == 0, "%d clients not cleaned up", g_live_clients);
     expect_empty_tokens(&tokens);
@@ -507,7 +560,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
     };
     vm_device_tokens_t tokens = {0};
     vm_info_t vms[VM_API_MAX_VMS] = {0};
-    muse_hatch_vm_t vm = {0};
+    muse_account_vm_t vm = {0};
     vm_api_set_sdk_token("mgst_token");
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         fake_reset();
@@ -518,7 +571,7 @@ static void test_redirect_to_another_origin_is_refused(void) {
         CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED,
               "refresh token leg: %s", targets[i]);
         CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "fetch_vms: %s", targets[i]);
-        CHECK(muse_hatch_api_find_vm("access", "", &vm) == MUSE_HATCH_API_FAILED,
+        CHECK(muse_account_api_find_vm("access", "", &vm) == MUSE_ACCOUNT_API_FAILED,
               "Muse account lookup: %s", targets[i]);
         CHECK(g_request_count == 5, "%s: %d requests", targets[i], g_request_count);
         for (int j = 0; j < g_request_count; j++) {
@@ -551,6 +604,80 @@ static void test_refresh_success_via_access_token(void) {
 }
 
 // The server's clock: a strict IMF-fixdate Date header, at 2024 or later.
+// The token service takes a refresh token as its request arrives and takes it once more, never twice, so a
+// refresh that may have reached it is never sent again within a call: each one it takes is a rotation, and a
+// second answer lost would leave the device two behind (unpaired). Only a failure that proves it unused goes
+// again: connecting or writing the request failed, or a 408, 429 or 503.
+static void test_a_refresh_that_may_have_been_used_is_never_sent_again(void) {
+    static const char pair[] = "{\"access_token\":\"new-a\",\"refresh_token\":\"new-r\"}";
+    static const char *const used[] = {
+        "a read that timed out", "a closed connection", "no answer in time", "a 500", "a 502", "a 504",
+        "a 200 cut short", "a 200 without a pair",
+    };
+    for (size_t i = 0; i < sizeof(used) / sizeof(used[0]); i++) {
+        fake_reset();
+        switch (i) {
+        case 0: fake_queue_no_answer(ESP_ERR_HTTP_EAGAIN); break;
+        case 1: fake_queue_no_answer(ESP_ERR_HTTP_CONNECTION_CLOSED); break;
+        case 2: fake_queue_response(200, pair); g_responses[g_response_count - 1].stall_ms = 60000; break;
+        case 3: fake_queue_response(500, ""); break;
+        case 4: fake_queue_response(502, ""); break;
+        case 5: fake_queue_response(504, ""); break;
+        case 6: fake_queue_error(ESP_ERR_HTTP_INCOMPLETE_DATA, 200);
+                g_responses[g_response_count - 1].body = "{\"access_token\":\"new-a\",\"refr"; break;
+        default: fake_queue_response(200, "{\"ok\":true}"); break;
+        }
+        fake_queue_response(200, pair);   // what a second request would get: it must never go
+        vm_device_tokens_t tokens = {0};
+        vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+        int rc = vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method);
+        CHECK(rc == VM_API_ERR_UNANSWERED, "%s: rc=%d", used[i], rc);
+        CHECK(g_request_count == 1, "%s: sent again (%d requests)", used[i], g_request_count);
+        CHECK(g_delay_count == 0, "%s: waited to send again", used[i]);
+        expect_empty_tokens(&tokens);
+    }
+
+    // Never reached it whole, or answered unused: sent again, as before.
+    for (int i = 0; i < 5; i++) {
+        fake_reset();
+        if (i == 0) fake_queue_connect_failure();
+        if (i == 1) fake_queue_no_answer(ESP_ERR_HTTP_WRITE_DATA);
+        if (i == 2) fake_queue_response(408, "");
+        if (i == 3) fake_queue_response(429, "");
+        if (i == 4) fake_queue_response(503, "{\"type\":\"deviceSessionUnavailable\"}");
+        fake_queue_response(200, pair);
+        vm_device_tokens_t tokens = {0};
+        vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+        int rc = vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method);
+        CHECK(rc == 0 && g_request_count == 2, "unused %d: rc=%d requests=%d", i, rc, g_request_count);
+        expect_token_pair(&tokens, "new-a", "new-r");
+        vm_device_tokens_free(&tokens);
+    }
+
+    // A refusal stays a refusal, and a 4xx is final, as before.
+    vm_device_tokens_t tokens = {0};
+    vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+    fake_reset();
+    fake_queue_response(401, "");
+    CHECK(vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method) == VM_API_ERR_REVOKED,
+          "401");
+    fake_reset();
+    fake_queue_response(400, "");
+    CHECK(vm_api_refresh_device_token(NULL, "refresh", "gadget-000001", &tokens, &method) == VM_API_ERR_FAILED
+          && g_request_count == 1, "400");
+    expect_empty_tokens(&tokens);
+
+    // The VM list is a read: it still goes again after any transport failure.
+    fake_reset();
+    fake_queue_no_answer(ESP_ERR_HTTP_EAGAIN);
+    fake_queue_response(502, "");
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_request_count == 3, "fetch: count=%d requests=%d", count, g_request_count);
+    vm_list_free(vms, count);
+}
+
 static void test_http_date(void) {
     CHECK(vm_api_parse_http_date("Thu, 05 Nov 2026 09:40:00 GMT") == 1793871600, "a date");
     CHECK(vm_api_parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT") == 784111777, "RFC 7231's example");
@@ -880,6 +1007,29 @@ static void test_fetch_vms_retries_transient_failures_and_resets_response(void) 
     vm_list_free(vms, count);
 }
 
+// Each answer from the API is reported as its status comes in (the hook,
+// vm_api_on_answer()): one whose body is then cut short included, none for a
+// request that got no answer.
+static int g_answers;
+static void count_answer(void) { g_answers++; }
+static void test_answers_are_reported_as_their_status_comes_in(void) {
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    vm_api_on_answer(count_answer);
+    g_answers = 0;
+    fake_queue_response(500, "{\"error\":\"server\"}");
+    fake_queue_error(ESP_FAIL, 400);   // its body cut short
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_answers == 3, "answers reported=%d", g_answers);
+    vm_list_free(vms, count);
+    fake_reset();
+    g_answers = 0;
+    for (int i = 0; i < 4; i++) fake_queue_connect_failure();   // every attempt
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count < 0 && g_answers == 0, "no answer, none reported=%d", g_answers);
+    vm_api_on_answer(NULL);
+}
+
 static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_info_t vms[VM_API_MAX_VMS] = {0};
     fake_queue_response(408, "");
@@ -894,6 +1044,234 @@ static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_list_free(vms, count);
 }
 
+// Each wait is its backoff plus a random part of its half, so devices that
+// failed together spread out.
+static void test_retry_waits_are_jittered(void) {
+    static const struct { uint32_t random; int want[3]; } cases[] = {
+        {0, {500, 1000, 2000}},          // never under the backoff
+        {250, {750, 1250, 2250}},        // 250 % 251, % 501, % 1001
+        {1000, {747, 1499, 3000}},       // 1000 % 251 = 247, % 501 = 499, % 1001 = 1000
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        g_random = cases[i].random;
+        vm_info_t vms[VM_API_MAX_VMS] = {0};
+        fake_queue_response(500, "");
+        fake_queue_response(502, "");
+        fake_queue_connect_failure();
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+
+        int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+
+        CHECK(count == 1, "case %zu: count=%d", i, count);
+        CHECK(g_delay_count == 3, "case %zu: waits=%d", i, g_delay_count);
+        for (int n = 0; n < 3; n++) {
+            CHECK(g_delays_ms[n] == cases[i].want[n], "case %zu wait %d: %d ms, want %d", i, n,
+                  g_delays_ms[n], cases[i].want[n]);
+        }
+        vm_list_free(vms, count);
+    }
+}
+
+// A 429 or 503's Retry-After lengthens the wait, spread over the quarter
+// after it; one that doesn't fit in the call's MAX_RETRY_WAIT_MS ends the
+// retries, and any other status's is ignored.
+static void test_retry_after_is_honored(void) {
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "0";   // none: the backoff
+    fake_queue_response(500, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // not a 429 or 503
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+
+    CHECK(count == 1, "count=%d", count);
+    CHECK(g_delay_count == 3 && g_delays_ms[0] == 3000 && g_delays_ms[1] == 1000 && g_delays_ms[2] == 2000,
+          "waits=%d: %d %d %d", g_delay_count, g_delays_ms[0], g_delays_ms[1], g_delays_ms[2]);
+    vm_list_free(vms, count);
+
+    fake_reset();
+    vm_device_tokens_t tokens = {0};
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "11";
+    CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED, "a long wait fails now");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "requests=%d waits=%d", g_request_count, g_delay_count);
+    expect_empty_tokens(&tokens);
+
+    fake_reset();
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "10";   // the limit itself is waited out
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_delay_count == 1 && g_delays_ms[0] == 10000, "count=%d wait=%d", count, g_delays_ms[0]);
+    vm_list_free(vms, count);
+
+    // Devices told the same Retry-After spread out after it: over a second,
+    // or a quarter of a longer one, and never past the call's budget.
+    static const struct { const char *retry_after; uint32_t random; int want_ms; } spread[] = {
+        {"2", 1500, 2499},    // 1500 % 1001
+        {"8", 1500, 9500},    // 1500 % 2001
+    };
+    for (size_t i = 0; i < sizeof(spread) / sizeof(spread[0]); i++) {
+        fake_reset();
+        g_random = spread[i].random;
+        fake_queue_response(429, "");
+        g_responses[g_response_count - 1].retry_after = spread[i].retry_after;
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+        count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+        CHECK(count == 1 && g_delay_count == 1 && g_delays_ms[0] == spread[i].want_ms,
+              "spread %zu: count=%d wait=%d", i, count, g_delays_ms[0]);
+        vm_list_free(vms, count);
+    }
+
+    // A spread that doesn't fit the call's waits ends it: not cut to the limit,
+    // where every device would come back together.
+    fake_reset();
+    g_random = 2250;
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // 9000 + 2250
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 1 && g_delay_count == 0,
+          "past the limit: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    // Nor is a later backoff cut to what is left: a 500 after a long
+    // Retry-After isn't retried a millisecond later.
+    fake_reset();
+    g_random = 999;
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "9";   // 9000 + 999: 1 ms left
+    fake_queue_response(500, "");                          // 1000 + 498 doesn't fit
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 9999,
+          "under the backoff: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    // A Retry-After under the backoff changes nothing: the backoff is waited.
+    fake_reset();
+    fake_queue_response(500, "");
+    fake_queue_response(500, "");
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "1";
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_delay_count == 3 && g_delays_ms[2] == 2000, "short: count=%d wait=%d", count, g_delays_ms[2]);
+    vm_list_free(vms, count);
+
+    // The budget is the call's, not each wait's: a second Retry-After that no
+    // longer fits ends it, and so does any failure once it is spent.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 6000,
+          "budget: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    fake_reset();
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "10";
+    fake_queue_response(500, "");
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1,
+          "spent: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+
+    CHECK(vm_api_parse_retry_after("120") == 120, "delta-seconds");
+    CHECK(vm_api_parse_retry_after("999999999") == 86400, "capped at a day");
+    static const char *const ignored[] = {NULL, "", "-1", "1.5", " 5", "5 ", "1234567890",
+                                          "Wed, 21 Oct 2026 07:28:00 GMT"};
+    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
+        CHECK(vm_api_parse_retry_after(ignored[i]) == 0, "ignored %zu taken", i);
+    }
+}
+
+// Under a caller's budget (vm_api_budget_begin(): device.list_vms), no request
+// starts and no retry waits past it; a request in flight keeps its own
+// timeout, so a refresh is never cut short after the server issued new tokens.
+static void test_a_budget_bounds_requests_and_waits(void) {
+    static const char ok[] = "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}";
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+
+    // A server that never answers: the request keeps its own timeout, and
+    // with the budget spent nothing is retried.
+    fake_queue_response(200, ok);
+    g_responses[g_response_count - 1].stall_ms = 60000;
+    vm_api_budget_begin(10000);
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 1, "stall: count=%d requests=%d", count, g_request_count);
+    CHECK(g_timeouts_ms[0] == 15000, "timeout %d ms", g_timeouts_ms[0]);
+
+    // A wait must leave room for the request after it (2 s), so a
+    // Retry-After that would fit the call's own waits ends it under the budget.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "6";
+    int64_t start = g_now_us;
+    vm_api_budget_begin(10000);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == VM_API_ERR_FAILED && g_request_count == 2 && g_delay_count == 1 && g_delays_ms[0] == 3000,
+          "budget: count=%d requests=%d waits=%d", count, g_request_count, g_delay_count);
+    CHECK(g_now_us - start <= 10000 * 1000LL, "took %lld ms", (long long)((g_now_us - start) / 1000));
+
+    // One that fits is waited.
+    fake_reset();
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "3";
+    fake_queue_response(503, "");
+    g_responses[g_response_count - 1].retry_after = "4";
+    fake_queue_response(200, ok);
+    vm_api_budget_begin(10000);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    vm_api_budget_end();
+    CHECK(count == 1 && g_request_count == 3 && g_timeouts_ms[2] == 15000,
+          "fits: count=%d requests=%d timeout=%d", count, g_request_count, g_timeouts_ms[2]);
+    vm_list_free(vms, count);
+
+    // The budget covers every call until it ends: no refresh starts with
+    // under 2 s left.
+    fake_reset();
+    vm_device_tokens_t tokens = {0};
+    vm_token_refresh_method_t method = VM_TOKEN_REFRESH_NONE;
+    fake_queue_response(500, "");
+    g_responses[g_response_count - 1].stall_ms = 8500;
+    vm_api_budget_begin(10000);
+    CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_FAILED, "slow fetch");
+    CHECK(vm_api_refresh_device_token("access", "refresh", "id", &tokens, &method) == VM_API_ERR_FAILED,
+          "a refresh with no time left was tried");
+    vm_api_budget_end();
+    CHECK(g_request_count == 1, "requests=%d", g_request_count);
+    expect_empty_tokens(&tokens);
+
+    // A refresh that starts in time and answers past the budget still gets
+    // its tokens: the server has already replaced the old ones.
+    fake_reset();
+    fake_queue_response(401, "");
+    g_responses[g_response_count - 1].stall_ms = 7000;
+    fake_queue_response(200, "{\"access_token\":\"a2\",\"refresh_token\":\"r2\",\"expires_in\":3600}");
+    g_responses[g_response_count - 1].stall_ms = 5000;
+    vm_api_budget_begin(10000);
+    CHECK(vm_api_fetch_vms("access", vms, VM_API_MAX_VMS) == VM_API_ERR_AUTH, "refused fetch");
+    int rc = vm_api_refresh_device_token(NULL, "refresh", "id", &tokens, &method);
+    vm_api_budget_end();
+    CHECK(rc == 0 && tokens.access_token && !strcmp(tokens.access_token, "a2"), "late refresh: rc=%d", rc);
+    vm_device_tokens_free(&tokens);
+
+    // Once it ends, a call has no budget.
+    fake_reset();
+    fake_queue_response(200, ok);
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_timeouts_ms[0] == 15000, "after: count=%d timeout=%d", count, g_timeouts_ms[0]);
+    vm_list_free(vms, count);
+}
+
 static void expect_fetch_failure_for_body(const char *body) {
     fake_reset();
     vm_info_t vms[VM_API_MAX_VMS] = {0};
@@ -901,6 +1279,191 @@ static void expect_fetch_failure_for_body(const char *body) {
     int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
     CHECK(count == VM_API_ERR_FAILED, "fetch should fail for body: %s", body);
     CHECK(g_request_count == 1, "bad fetch body should send one request");
+}
+
+static void test_wake_names_the_vm_with_the_device_token(void) {
+    fake_queue_response(200, "{}");
+
+    long retry_after_s = 7;
+    int rc = vm_api_wake_vm("access", "vm-1", &retry_after_s);
+
+    CHECK(rc == 0 && retry_after_s == -1, "wake rc=%d retry_after=%ld", rc, retry_after_s);
+    CHECK(g_request_count == 1, "wake request count=%d", g_request_count);
+    expect_url(&g_requests[0], "/vm/wake");
+    CHECK(g_requests[0].method == HTTP_METHOD_POST, "wake should POST");
+    CHECK(strcmp(g_requests[0].authorization, "Bearer access") == 0, "wake authorization mismatch");
+    CHECK(strcmp(g_requests[0].content_type, "application/json") == 0, "wake content type mismatch");
+    CHECK(strcmp(g_requests[0].body, "{\"vm_id\":\"vm-1\"}") == 0, "wake body: %s", g_requests[0].body);
+    CHECK(g_live_clients == 0, "wake leaked a client");
+}
+
+// One attempt whatever the answer: the session's next unreachable connect
+// sends another. A refusal comes back as an auth failure for the caller to
+// leave alone; a limit (a 429, or a 503 that says when) and a missing wake each
+// as their own answer, never waited out here, even with a short Retry-After.
+static void test_wake_is_never_retried(void) {
+    static const struct { int status; const char *retry_after; int rc; long want; } cases[] = {
+        {401, "1", VM_API_ERR_AUTH, -1}, {403, "1", VM_API_ERR_AUTH, -1}, {404, "1", VM_API_ERR_NOT_FOUND, -1},
+        {429, "1", VM_API_ERR_LIMITED, 1}, {429, NULL, VM_API_ERR_LIMITED, -1}, {500, "1", VM_API_ERR_FAILED, -1},
+        {503, "1", VM_API_ERR_LIMITED, 1}, {503, NULL, VM_API_ERR_FAILED, -1}, {503, "soon", VM_API_ERR_FAILED, -1},
+        {429, "soon", VM_API_ERR_LIMITED, -1}, {502, "1", VM_API_ERR_FAILED, -1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        fake_queue_response(cases[i].status, "");
+        g_responses[g_response_count - 1].retry_after = cases[i].retry_after;
+        long retry_after_s = 7;
+        int rc = vm_api_wake_vm("access", "vm-1", &retry_after_s);
+        CHECK(rc == cases[i].rc, "wake HTTP %d rc=%d", cases[i].status, rc);
+        CHECK(retry_after_s == cases[i].want, "wake HTTP %d retry_after=%ld", cases[i].status, retry_after_s);
+        CHECK(g_request_count == 1, "wake HTTP %d sent %d requests", cases[i].status, g_request_count);
+        CHECK(g_delay_count == 0, "wake HTTP %d waited", cases[i].status);
+    }
+    fake_reset();
+    fake_queue_connect_failure();
+    CHECK(vm_api_wake_vm("access", "vm-1", NULL) == VM_API_ERR_FAILED, "wake without an answer");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "a failed wake was retried");
+}
+
+// A limited wake's Retry-After in either form: delta-seconds, or an HTTP-date counted from the response's own
+// Date (never this device's clock when the server sent one); none, or one that isn't either form: -1.
+static void test_wake_limit_reports_its_retry_after(void) {
+    static const struct { const char *retry_after, *date; long want; } cases[] = {
+        {"120", NULL, 120},
+        {"0", NULL, 0},
+        {"Thu, 05 Nov 2026 10:40:00 GMT", "Thu, 05 Nov 2026 09:40:00 GMT", 3600},
+        {"Thu, 05 Nov 2026 09:00:00 GMT", "Thu, 05 Nov 2026 09:40:00 GMT", 0},   // passed already
+        {NULL, NULL, -1},
+        {"soon", NULL, -1},
+        {"12s", NULL, -1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        fake_queue_response(429, "");
+        g_responses[g_response_count - 1].retry_after = cases[i].retry_after;
+        g_responses[g_response_count - 1].date = cases[i].date;
+        long retry_after_s = 7;
+        CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_LIMITED, "case %zu: not limited", i);
+        CHECK(retry_after_s == cases[i].want, "case %zu: retry_after=%ld want %ld", i, retry_after_s, cases[i].want);
+    }
+}
+
+// A limit or a 404 whose body is cut short still counts: the status and headers came in first.
+static void test_wake_answer_with_a_cut_short_body_still_counts(void) {
+    fake_queue_error(ESP_FAIL, 429);
+    g_responses[g_response_count - 1].retry_after = "3600";
+    long retry_after_s = 7;
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_LIMITED && retry_after_s == 3600,
+          "cut-short 429: retry_after=%ld", retry_after_s);
+    fake_reset();
+    fake_queue_error(ESP_FAIL, 404);
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_NOT_FOUND, "cut-short 404");
+    fake_reset();
+    fake_queue_error(ESP_FAIL, 200);
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == 0, "cut-short 200");
+    fake_reset();
+    fake_queue_error(ESP_FAIL, 500);
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_FAILED, "cut-short 500");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "a cut-short wake was retried");
+}
+
+// Under a caller's budget a wake, as every other call, doesn't start with under 2 s left.
+static void test_a_budget_bounds_the_wake(void) {
+    fake_reset();
+    vm_api_budget_begin(10000);
+    g_now_us += 8500 * 1000LL;
+    int rc = vm_api_wake_vm("access", "vm-1", NULL);
+    vm_api_budget_end();
+    CHECK(rc == VM_API_ERR_FAILED && g_request_count == 0, "spent budget: rc=%d requests=%d", rc, g_request_count);
+    fake_reset();
+    fake_queue_response(200, "{}");
+    vm_api_budget_begin(10000);
+    g_now_us += 7500 * 1000LL;
+    rc = vm_api_wake_vm("access", "vm-1", NULL);
+    vm_api_budget_end();
+    CHECK(rc == 0 && g_request_count == 1, "budget left: rc=%d requests=%d", rc, g_request_count);
+}
+
+// A wake follows a redirect only when it keeps the method and body (307, 308), within the origin, as the Linux
+// client does: a 301, 302 or 303 isn't followed.
+static void test_wake_follows_only_method_keeping_redirects(void) {
+    static const int kept[] = {307, 308}, changed[] = {301, 302, 303};
+    for (size_t i = 0; i < 2; i++) {
+        fake_reset();
+        fake_queue_redirect(kept[i], "https://api.muse.ai/vm/wake2");
+        fake_queue_response(200, "{}");
+        CHECK(vm_api_wake_vm("access", "vm-1", NULL) == 0 && g_request_count == 2, "%d not followed", kept[i]);
+    }
+    for (size_t i = 0; i < 3; i++) {
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/vm/wake2");
+        fake_queue_response(200, "{}");
+        CHECK(vm_api_wake_vm("access", "vm-1", NULL) == VM_API_ERR_FAILED && g_request_count == 1, "%d followed",
+              changed[i]);
+    }
+}
+
+// Any request with a body (mint, refresh, wake) follows a redirect only when it keeps the method and body (307,
+// 308), as the Linux client does: a 301, 302 or 303 isn't followed, and the token goes nowhere else. A GET
+// (fetch_vms) follows all of them within the origin.
+static void test_only_gets_follow_method_changing_redirects(void) {
+    static const int changed[] = {301, 302, 303};
+    vm_device_tokens_t tokens = {0};
+    for (size_t i = 0; i < 3; i++) {
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/device_token/mint/v2");
+        fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+        CHECK(vm_api_mint_device_token("token", "id", &tokens) == VM_API_ERR_FAILED && g_request_count == 1,
+              "mint followed a %d (%d requests)", changed[i], g_request_count);
+        vm_device_tokens_free(&tokens);
+
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/device_token/refresh/v2");
+        fake_queue_response(200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}");
+        CHECK(vm_api_refresh_device_token(NULL, "r", "id", &tokens, NULL) == VM_API_ERR_FAILED
+                  && g_request_count == 1,
+              "refresh followed a %d (%d requests)", changed[i], g_request_count);
+        vm_device_tokens_free(&tokens);
+
+        fake_reset();
+        vm_info_t vms[VM_API_MAX_VMS] = {0};
+        fake_queue_redirect(changed[i], "https://api.muse.ai/v2/fetch_vms");
+        fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+        int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+        CHECK(count == 1 && g_request_count == 2, "fetch_vms didn't follow a %d (count=%d requests=%d)", changed[i],
+              count, g_request_count);
+        vm_list_free(vms, count);
+    }
+}
+
+// A delta Retry-After is read whole, however long: 39 zeros then 3600 is an hour.
+static void test_wake_long_delta_retry_after(void) {
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "0000000000000000000000000000000000000003600";
+    long retry_after_s = 7;
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_LIMITED && retry_after_s == 3600,
+          "long delta: retry_after=%ld", retry_after_s);
+}
+
+static void test_retry_after_s_forms(void) {
+    CHECK(vm_api_retry_after_s("30", 0, 0) == 30, "delta");
+    CHECK(vm_api_retry_after_s("99999999999999", 0, 0) == 86400, "a long delta is capped at a day");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 0, 1793871600) == 60, "a date from this clock");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 1793871630, 1793871600) == 30,
+          "the server's Date first");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 0, 0) == -1, "a date with no clock");
+    CHECK(vm_api_retry_after_s("Fri, 06 Nov 2026 09:41:00 GMT", 0, 1793871600) == 86400, "a far date is capped");
+    CHECK(vm_api_retry_after_s("", 0, 0) == -1 && vm_api_retry_after_s(NULL, 0, 0) == -1, "none");
+    CHECK(vm_api_retry_after_s("-5", 0, 0) == -1 && vm_api_retry_after_s("1.5", 0, 0) == -1, "not a form");
+}
+
+static void test_wake_bad_inputs_do_not_send_http(void) {
+    long retry_after_s = 7;
+    CHECK(vm_api_wake_vm(NULL, "vm-1", &retry_after_s) == VM_API_ERR_FAILED && retry_after_s == -1, "NULL token");
+    CHECK(vm_api_wake_vm("", "vm-1", NULL) == VM_API_ERR_FAILED, "empty token");
+    CHECK(vm_api_wake_vm("access", NULL, NULL) == VM_API_ERR_FAILED, "NULL vm id");
+    CHECK(vm_api_wake_vm("access", "", NULL) == VM_API_ERR_FAILED, "empty vm id");
+    CHECK(g_request_count == 0, "bad wake inputs sent HTTP");
 }
 
 static void test_fetch_vms_rejects_bad_json_shapes(void) {
@@ -982,8 +1545,8 @@ static void test_set_base_url_changes_fetch_target(void) {
     // Muse voice boards have their own account client, with no base override.
     fake_reset();
     fake_queue_response(200, vm_body);
-    muse_hatch_vm_t vm = {0};
-    CHECK(muse_hatch_api_find_vm("access", "", &vm) == 0,
+    muse_account_vm_t vm = {0};
+    CHECK(muse_account_api_find_vm("access", "", &vm) == 0,
           "Muse account lookup failed");
     CHECK(g_request_count == 1, "Muse account request count=%d", g_request_count);
     expect_url(&g_requests[0], "/fetch_vms");
@@ -1137,6 +1700,7 @@ static void test_find_helpers_handle_empty_inputs(void) {
 
 int main(void) {
     RUN_TEST(test_mint_success_uses_headers_and_escaped_body);
+    RUN_TEST(test_answers_are_reported_as_their_status_comes_in);
     RUN_TEST(test_mint_bad_inputs_do_not_send_http);
     RUN_TEST(test_oversized_authorization_does_not_send_http);
     RUN_TEST(test_authorization_limit_is_unchanged);
@@ -1148,6 +1712,7 @@ int main(void) {
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);
+    RUN_TEST(test_a_refresh_that_may_have_been_used_is_never_sent_again);
     RUN_TEST(test_refresh_and_mint_carry_sdk_token);
     RUN_TEST(test_refresh_falls_back_to_refresh_token_on_401);
     RUN_TEST(test_refresh_does_not_fallback_on_403);
@@ -1164,6 +1729,19 @@ int main(void) {
     RUN_TEST(test_fetch_vms_auth_failure_is_not_retried);
     RUN_TEST(test_fetch_vms_retries_transient_failures_and_resets_response);
     RUN_TEST(test_fetch_vms_retries_temporary_http_errors);
+    RUN_TEST(test_retry_waits_are_jittered);
+    RUN_TEST(test_retry_after_is_honored);
+    RUN_TEST(test_a_budget_bounds_requests_and_waits);
+    RUN_TEST(test_wake_names_the_vm_with_the_device_token);
+    RUN_TEST(test_wake_is_never_retried);
+    RUN_TEST(test_wake_limit_reports_its_retry_after);
+    RUN_TEST(test_retry_after_s_forms);
+    RUN_TEST(test_wake_answer_with_a_cut_short_body_still_counts);
+    RUN_TEST(test_wake_long_delta_retry_after);
+    RUN_TEST(test_wake_follows_only_method_keeping_redirects);
+    RUN_TEST(test_only_gets_follow_method_changing_redirects);
+    RUN_TEST(test_a_budget_bounds_the_wake);
+    RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);
     RUN_TEST(test_each_entry_keeps_its_own_token);

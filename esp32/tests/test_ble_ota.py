@@ -23,9 +23,12 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,8 +65,7 @@ class BleOtaTest(unittest.TestCase):
             (tmp / "app_ota.inc").write_text(functions)
             (tmp / "ble_ota.inc").write_text(ota_args + "\n" + worker)
             binary = tmp / "ble-ota"
-            sanitizer = os.environ.get("HOST_SANITIZERS", "address,undefined")
-            flags = [f"-fsanitize={sanitizer}", "-fno-omit-frame-pointer"] if sanitizer else []
+            flags = sanitizer_flags()
             compiled = subprocess.run([
                 *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-D_POSIX_C_SOURCE=200809L",
                 "-Wall", "-Wextra", "-Werror", "-g", *flags,
@@ -82,7 +84,7 @@ class BleOtaTest(unittest.TestCase):
         ota = dispatch[dispatch.index('} else if (decrypted && strcmp(act, "device.ota")'):
                        dispatch.index('} else if (decrypted && strcmp(act, "unpair")')]
         self.assertLess(ota.index("a->session_generation = link_pairing_mark_provisioning_active()"),
-                        ota.index("xTaskCreate(ble_ota_task"))
+                        ota.index("helper_task_create(ble_ota_task"))
         self.assertIn("a->session_generation == 0", ota)
         self.assertIn('ble_server_send_pairing_status("error_operation_in_progress", generation)', ota)
         self.assertIn("uint32_t session_generation", (ROOT / "main/ble_server.h").read_text())

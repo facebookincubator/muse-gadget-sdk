@@ -65,7 +65,7 @@ What it does, step by step:
    used. It builds the file on your computer with warnings as errors, runs every
    animation with the address sanitizer, and renders one GIF per animation.
    Then it builds the firmware with the file, with `tools/muse/board.sh build`
-   in a copy of this tree (with the `portable/`, `protocols/` and `xplat/` beside
+   in a copy of this tree (with the `protocols/` and `xplat/` beside
    it that the build reads), reusing your own build's configuration for that board
    (`build-muse-*/sdkconfig`), or the defaults if you have no build of it yet.
    If a check finds an error in the avatar, it sends the errors back to Muse
@@ -190,7 +190,7 @@ prints the board's state. `chat+=TEXT` adds a line of a message, and
 `chat=TEXT` adds the last line and sends it (with `\n`, `\t` and `\\`
 escapes). `chat.cancel` drops the message or the turn in progress. The board
 acknowledges each line and streams the reply back as `@chat {...}` JSON
-lines, which `muse_hatch_text_turn` in `components/muse/muse_chat.h`
+lines, which `muse_chat_text_turn` in `components/muse/muse_chat.h`
 describes. A typed turn isn't spoken aloud, and pressing the talk button
 cancels it. `power` prints the battery meter as `@power {...}` and
 `power.reset` starts it over; `tools/muse/power.py` turns it into a report.

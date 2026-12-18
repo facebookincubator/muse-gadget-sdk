@@ -45,6 +45,7 @@ struct k_work_delayable {
 	struct k_work work;
 	bool pending;
 	int64_t due;
+	uint32_t seq; /* submission order: works due together run in it, as on a work queue */
 };
 struct k_work_q {
 	int unused;

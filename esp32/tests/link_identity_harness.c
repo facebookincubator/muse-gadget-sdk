@@ -74,10 +74,18 @@ bool config_set_str(const char *key, const char *value) {
 bool config_get_node_id(char *out, size_t size) {
     return config_get_str("node_id", out, size) && out[0];
 }
+config_key_lookup_t config_read_node_id(char *out, size_t size) {
+    out[0] = '\0';
+    if (find("node_id") < 0) return CONFIG_KEY_NOT_FOUND;
+    return config_get_node_id(out, size) ? CONFIG_KEY_FOUND : CONFIG_KEY_LOOKUP_ERROR;
+}
 
 // Pairing credentials (identity.c: a set-up gadget that stored no node id).
 bool config_is_provisioned(void) {
     return find("access_token") >= 0 || find("auth_token") >= 0;
+}
+config_key_lookup_t config_key_lookup(const char *key) {
+    return find(key) >= 0 ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
 }
 
 static void erase(const char *key) {
@@ -104,10 +112,10 @@ esp_err_t esp_read_mac(uint8_t *mac, int type) {
 
 // The advertised name for the build's prefix (tests/test_link_identity.py
 // builds this once per case, with EXPECT_BLE_NAME); the name never changes the
-// node id (a plain Home Link build's here; gadget ids: link_node_id_harness.c).
+// node id (node ids: link_node_id_harness.c).
 static void test_names(void) {
     identity_init();
-    CHECK(strcmp(identity_node_id(), "homelink-112233") == 0, "node_id was %s", identity_node_id());
+    CHECK(strcmp(identity_node_id(), "gadget-112233") == 0, "node_id was %s", identity_node_id());
 #ifdef EXPECT_BLE_NAME
     CHECK(strcmp(identity_ble_name(), EXPECT_BLE_NAME) == 0, "ble_name was %s, not %s",
           identity_ble_name(), EXPECT_BLE_NAME);

@@ -101,7 +101,7 @@ to another Zephyr board with a button, an LED and a PDM microphone.
 - **Setup with the Muse app.** Until it is set up, the gadget also offers
   Muse Link setup, the same Bluetooth setup the Wi-Fi gadgets use (community
   pairing v5): the app finds it, you press the button to confirm, and the app
-  sends a device token pair for its node id (`homelink-` and the end of its
+  sends a device token pair for its node id (`gadget-` and the end of its
   name). The XIAO advertises as `MuseGadget-XN54-XXXXXX` (XN54 is its Muse
   Gadget catalog code, XXXXXX the end of its Bluetooth address). The gadget tells the app it has no Wi-Fi, so the app skips that
   step. It stores the tokens and a proof key derived from them, then stops

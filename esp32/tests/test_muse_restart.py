@@ -17,10 +17,14 @@
 On the ESP32-S31 an esp_restart() can come back as ESP_RST_WDT (its own RTC
 watchdog completes it). The marker muse_restart() leaves in RTC memory makes
 that boot read as a software restart; any watchdog reset without it, and task
-or interrupt watchdogs and panics always, stay what they are.
+or interrupt watchdogs and panics always, stay what they are. On the other
+chips esp_restart() never ends in a watchdog reset, so one after the marker is
+a restart that hung and stays a watchdog. The harness is built as the firmware
+is (ESP_PLATFORM and the target's sdkconfig.h), so the header picks the rule.
 """
 
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -79,18 +83,27 @@ int main(void)
 """
 
 
+def run_harness(target: str) -> dict:
+    """The core built for an ESP-IDF target ("esp32s31", "esp32c5", ...)."""
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "h.c"
+        src.write_text(HARNESS)
+        (Path(d) / "sdkconfig.h").write_text(f"#define CONFIG_IDF_TARGET_{target.upper()} 1\n")
+        exe = Path(d) / "h"
+        subprocess.run([*cc, "-std=c11", "-Wall", "-Werror", "-DESP_PLATFORM", "-I", d,
+                        "-I", str(COMP / "include"), str(src), str(COMP / "muse_restart_core.c"), "-o", str(exe)],
+                       check=True)
+        out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
+    return dict(line.split(" ", 1) for line in out.strip().splitlines())
+
+
 class MuseRestartCoreTest(unittest.TestCase):
+    """The S31, where an RTC watchdog can end a planned restart."""
+
     @classmethod
     def setUpClass(cls) -> None:
-        cc = os.environ.get("CC", "cc")
-        with tempfile.TemporaryDirectory() as d:
-            src = Path(d) / "h.c"
-            src.write_text(HARNESS)
-            exe = Path(d) / "h"
-            subprocess.run([cc, "-std=c11", "-Wall", "-Werror", "-I", str(COMP / "include"), str(src),
-                            str(COMP / "muse_restart_core.c"), "-o", str(exe)], check=True)
-            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
-        cls.out = dict(line.split(" ", 1) for line in out.strip().splitlines())
+        cls.out = run_harness("esp32s31")
 
     def test_marker_only_when_written(self) -> None:
         self.assertEqual(self.out["garbage_valid"], "0")
@@ -124,6 +137,28 @@ class MuseRestartCoreTest(unittest.TestCase):
         expect = list(range(16))
         expect[7] = 3
         self.assertEqual(both, expect)
+
+
+class MuseRestartOtherChipsTest(unittest.TestCase):
+    """Every chip but the S31 (the default build, a C5): a watchdog reset after
+    a planned restart's marker is that restart hanging, and stays a watchdog."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.out = run_harness("esp32c5")
+
+    def test_marked_watchdog_stays_a_watchdog(self) -> None:
+        self.assertEqual(list(map(int, self.out["effective0"].split())), list(range(16)))
+        marked = list(map(int, self.out["effective1"].split()))
+        self.assertEqual(marked, list(range(16)))          # software stays software, watchdog (7) stays
+
+    def test_failure_marker_after_a_software_reset_only(self) -> None:
+        fail = list(map(int, self.out["effective2_0"].split()))
+        expect = list(range(16))
+        expect[3] = 4                                       # esp_restart() out of a panic: the panic
+        self.assertEqual(fail, expect)                      # a watchdog (7) after it stays a watchdog
+        both = list(map(int, self.out["effective2_1"].split()))
+        self.assertEqual(both, list(range(16)))
 
 
 if __name__ == "__main__":

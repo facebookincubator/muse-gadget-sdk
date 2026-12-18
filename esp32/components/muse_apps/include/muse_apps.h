@@ -68,7 +68,7 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
 
 /* The console's app lines (tools/muse/app.py): "app.begin", then "app+=B64"
  * pieces of a .wasm file and "app=B64" (the last piece, then run it) or
- * "app.put=PATH" (write it to the VM, in an app's folder:
+ * "app.put=PATH" (write it, a .wasm file or any other, to the VM, in an app's folder:
  * workspace/gadgets/apps/NAME/...) or "app.install.upload=[ID[:ICON:COLOR]
  * [NAME]]" (install it). "app.install=PATH", or "app.install=ID[:ICON:COLOR]
  * PATH [NAME]" (ID "-" for the manifest's), installs one from the VM;
@@ -78,7 +78,7 @@ cJSON *muse_apps_command(const char *command, cJSON *params, const char *request
  * key, for bench tests; "app.stop" closes the app. "files.put=PATH [NAME]",
  * "files.list", "files.remove=NAME" and, after an upload, "files.upload=NAME"
  * handle the gadget's own files.
- * "app.status", "app.logs" and "app.api=PART" answer as the commands do;
+ * "app.status", "app.logs", "app.api=PART" and "app.api.lvgl=PART" (lvgl.capabilities.json) answer as the commands do;
  * app.api requires a part and returns no runtime discovery. "app.event=TYPE,A,B" hands the app an input event, as a touch
  * or press would, and "app.press=talk|second,down|up" presses or releases a
  * button as the board would, through the app view (long presses, the exit
@@ -89,8 +89,8 @@ bool muse_apps_console(const char *line);
 /* The gadget was unpaired: removes every installed app and file, so the next
  * owner's gadget doesn't carry the last one's. false: its mark, which a
  * restart before the wipe is done needs, wasn't recorded (the wipe still
- * starts). */
-bool muse_apps_forget_all(void);
+ * starts); *no_room (if not NULL) then says NVS had no room for it. */
+bool muse_apps_forget_all(bool *no_room);
 
 /* The gadget is moving to another VM: the running app stops, so one VM's
  * app doesn't carry on with the next VM. */

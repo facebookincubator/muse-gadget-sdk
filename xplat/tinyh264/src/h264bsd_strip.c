@@ -29,7 +29,8 @@
  *     rows <= r-2 are filtered and row r-2's filtering has finished changing
  *     row r-3 (its top edge reaches 3 lines up): row r-3 is final.
  *
- * The ring holds K + 2 rows (K = stripMode). When row r would not fit, the K
+ * The ring holds K + 2 rows (K = stripMode), or the picture's rows if fewer.
+ * When row r would not fit, the K
  * oldest rows (all final) go to stripRowFn, the two live rows (r-2 filtered,
  * r-1 unfiltered) move to the front, and the picture pointers are re-based
  * so that the rest of the decoder keeps addressing rows by their picture
@@ -60,7 +61,12 @@
 
 #if H264BSD_STRIP
 
-static u32 ring_rows(const storage_t *s) { return s->stripMode + 2; }
+/* K + 2 rows, but never more than the picture has (no row ever moves then) */
+static u32 ring_rows(const storage_t *s)
+{
+    u32 k = s->stripMode + 2, h = s->currImage->height;
+    return k < h ? k : h;
+}
 
 /* Re-point the picture at the ring for slot 0 = picture row stripBase. */
 H264BSD_COLD_FN static void rebase(storage_t *s)

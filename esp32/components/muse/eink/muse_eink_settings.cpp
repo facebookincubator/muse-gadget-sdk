@@ -30,6 +30,7 @@
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 
 #include "muse_eink_priv.h"
 
@@ -69,7 +70,7 @@ static const Rect BACK = {8, 8, 56, 48};
 #define SHOWN_MAX 96
 #define TEXT_MAX (MUSE_TOKEN_MAX + 1)
 
-enum Page { HOME, WIFI, HATCH, BLE, SOUND, SLEEP, BATTERY, POWER, PROXY, TEXT, PAGE_COUNT };
+enum Page { HOME, WIFI, MUSE, BLE, SOUND, SLEEP, BATTERY, POWER, PROXY, TEXT, PAGE_COUNT };
 
 enum : ActionId {
     ACT_NAV = ACTION_SETTINGS_BASE,
@@ -79,12 +80,12 @@ enum : ActionId {
     ACT_WIFI_AP,
     ACT_WIFI_SAVED,
     ACT_WIFI_OTHER,
-    ACT_HATCH_RESET,
-    ACT_HATCH_HOST,
-    ACT_HATCH_VM,
-    ACT_HATCH_TOKEN,
-    ACT_HATCH_SDK,
-    ACT_HATCH_TEST,
+    ACT_MUSE_RESET,
+    ACT_MUSE_HOST,
+    ACT_MUSE_VM,
+    ACT_MUSE_TOKEN,
+    ACT_MUSE_SDK,
+    ACT_MUSE_TEST,
     ACT_BLE_SW,
     ACT_BLE_FORGET,
     ACT_SPK_SW,
@@ -327,7 +328,7 @@ static void slider(Column &c, const char *text, const char *value, int lo, int h
 /* ─── The pages' state, read by their ticks ─────────────────────────────── */
 
 /* Home. */
-static char s_home_wifi[48], s_home_hatch[48], s_home_ble[16], s_home_sound[24], s_home_sleep[24], s_home_battery[24],
+static char s_home_wifi[48], s_home_muse[48], s_home_ble[16], s_home_sound[24], s_home_sleep[24], s_home_battery[24],
     s_about[96];
 
 /* Wi-Fi. */
@@ -352,9 +353,9 @@ static network_proxy_config_t s_proxy_edit;
 static bool s_proxy_saving;
 
 /* Muse. */
-static char s_link_status[128], s_link_reset_lbl[24] = "Reset pairing", s_hatch_status[128];
-static char s_hatch_host[MUSE_HOST_MAX + 1], s_hatch_vm[MUSE_VM_MAX + 1], s_hatch_token[16], s_hatch_sdk[24];
-static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us;
+static char s_link_status[128], s_link_reset_lbl[24] = "Reset pairing", s_muse_status[128];
+static char s_muse_host[MUSE_HOST_MAX + 1], s_muse_vm[MUSE_VM_MAX + 1], s_muse_token[16], s_muse_sdk[24];
+static int64_t s_link_reset_armed_us, s_sdk_token_bad_us, s_host_bad_us, s_token_bad_us;
 
 /* Bluetooth. */
 static char s_ble_status[96];
@@ -421,7 +422,7 @@ static void show(Page p)
         s_shown_scan_gen = UINT32_MAX;
         s_saved_n = -1;
         s_forget_armed = -1;
-    } else if (p == HATCH) {
+    } else if (p == MUSE) {
         s_link_reset_armed_us = 0;
         strlcpy(s_link_reset_lbl, "Reset pairing", sizeof(s_link_reset_lbl));
     } else if (p == BATTERY) {
@@ -514,18 +515,18 @@ static void on_other_ssid(const char *ssid)
     open_text(ssid, "", true, MUSE_PASS_MAX, "Empty if it's open", on_wifi_pass, WIFI);
 }
 
-static void on_hatch_host_done(const char *text)
+static void on_muse_host_done(const char *text)
 {
-    s_host_bad_us = muse_settings_set_hatch_host(text) ? 0 : esp_timer_get_time();
+    s_host_bad_us = muse_settings_set_server_host(text) ? 0 : esp_timer_get_time();
 }
-static void on_hatch_vm_done(const char *text) { muse_settings_set_hatch_vm(text); }
+static void on_muse_vm_done(const char *text) { muse_settings_set_vm_id(text); }
 
-static void on_hatch_token_done(const char *text)
+static void on_muse_token_done(const char *text)
 {
-    if (text[0]) muse_settings_set_hatch_token(text, false);
+    if (text[0]) s_token_bad_us = muse_settings_set_device_token(text, false) == ESP_OK ? 0 : esp_timer_get_time();
 }
 
-static void on_hatch_sdk_token_done(const char *text)
+static void on_muse_sdk_token_done(const char *text)
 {
     if (text[0] && !muse_link_sdk_token_set(text)) s_sdk_token_bad_us = esp_timer_get_time();
 }
@@ -546,7 +547,7 @@ static void text_ready(void)
     close_text();
     if (done && text) done(text);
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }
@@ -626,7 +627,7 @@ static void on_action(const ActionEvent &e, void *)
         g_app->clearTapFlash();
         open_text("Other network", "", false, MUSE_SSID_MAX, "Network name", on_other_ssid, WIFI);
         break;
-    case ACT_HATCH_RESET:
+    case ACT_MUSE_RESET:
         /* Two taps within a few seconds: this wipes Wi-Fi and the Muse app pairing. */
         if (s_link_reset_armed_us && now - s_link_reset_armed_us < 5000000) {
             SET(s_link_reset_lbl, "Resetting...");
@@ -636,31 +637,31 @@ static void on_action(const ActionEvent &e, void *)
             SET(s_link_reset_lbl, "Tap again to reset");
         }
         break;
-    case ACT_HATCH_HOST: {
+    case ACT_MUSE_HOST: {
         char host[MUSE_HOST_MAX + 1];
-        muse_settings_hatch_host(host);
+        muse_settings_server_host(host);
         g_app->clearTapFlash();
-        open_text("Muse server", host, false, MUSE_HOST_MAX, "Empty for the default", on_hatch_host_done, HATCH);
+        open_text("Muse server", host, false, MUSE_HOST_MAX, "Empty for the default", on_muse_host_done, MUSE);
         break;
     }
-    case ACT_HATCH_VM: {
+    case ACT_MUSE_VM: {
         char vm[MUSE_VM_MAX + 1];
-        muse_settings_hatch_vm(vm);
+        muse_settings_vm_id(vm);
         g_app->clearTapFlash();
-        open_text("VM ID", vm, false, MUSE_VM_MAX, "Optional", on_hatch_vm_done, HATCH);
+        open_text("VM ID", vm, false, MUSE_VM_MAX, "Optional", on_muse_vm_done, MUSE);
         break;
     }
-    case ACT_HATCH_TOKEN:
+    case ACT_MUSE_TOKEN:
         g_app->clearTapFlash();
-        open_text("Device token", "", true, MUSE_TOKEN_MAX, "Empty keeps the current one", on_hatch_token_done, HATCH);
+        open_text("Device token", "", true, MUSE_TOKEN_MAX, "Empty keeps the current one", on_muse_token_done, MUSE);
         break;
-    case ACT_HATCH_SDK:
+    case ACT_MUSE_SDK:
         g_app->clearTapFlash();
         open_text("SDK token", "", true, 48 /* mgst_ and 43 more */, "Empty keeps the current one; a new one restarts",
-                  on_hatch_sdk_token_done, HATCH);
+                  on_muse_sdk_token_done, MUSE);
         break;
-    case ACT_HATCH_TEST: muse_hatch_test(); break;
-    case ACT_BLE_SW: muse_settings_set_ble_on(!muse_settings_ble_on()); break;
+    case ACT_MUSE_TEST: muse_chat_test(); break;
+    case ACT_BLE_SW: muse_ble_phone_setup(!muse_settings_ble_on()); break;   /* on: the setup window too */
     case ACT_BLE_FORGET: muse_ble_forget_all(); break;
     case ACT_SPK_SW: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;
     case ACT_VOLUME:
@@ -726,9 +727,9 @@ static void tick_home(void)
     muse_wifi_status(&w);
     static const char *const WIFI_VALUES[] = {"Off", "Not set", "Joining", "", "Failed", "Not nearby"};
     SET(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    SET(s_home_hatch, muse_hatch_state_name(h.state));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    SET(s_home_muse, muse_chat_state_name(h.state));
     muse_ble_status_t b;
     muse_ble_status(&b);
     SET(s_home_ble, b.state == MUSE_BLE_OFF ? "Off" : (b.state == MUSE_BLE_CONNECTED ? "Connected" : "On"));
@@ -833,10 +834,10 @@ static void tick_wifi(void)
     }
 }
 
-static void tick_hatch(void)
+static void tick_muse(void)
 {
     char buf[128];
-    const char *paired = !muse_link_hatch_linked()        ? "not paired"
+    const char *paired = !muse_link_vm_linked()        ? "not paired"
                          : muse_link_sdk_token_changed() ? "paired with another SDK token, pair again to use this one"
                                                          : "paired";
     snprintf(buf, sizeof(buf), "Muse app: %s\n%s", paired, muse_link_state_name(muse_link_state()));
@@ -845,28 +846,33 @@ static void tick_hatch(void)
         s_link_reset_armed_us = 0;
         SET(s_link_reset_lbl, "Reset pairing");
     }
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    if (h.detail[0]) snprintf(buf, sizeof(buf), "%s\n%s", muse_hatch_state_name(h.state), h.detail);
-    else strlcpy(buf, muse_hatch_state_name(h.state), sizeof(buf));
-    layout_changed |= SET_NOTE(s_hatch_status, buf);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    if (h.detail[0]) snprintf(buf, sizeof(buf), "%s\n%s", muse_chat_state_name(h.state), h.detail);
+    else strlcpy(buf, muse_chat_state_name(h.state), sizeof(buf));
+    layout_changed |= SET_NOTE(s_muse_status, buf);
     if (layout_changed) {
         navigation_changed();
         s_link_reset_armed_us = 0;
         SET(s_link_reset_lbl, "Reset pairing");
     }
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
-    muse_settings_hatch_host(host);
-    muse_settings_hatch_vm(vm);
+    muse_settings_server_host(host);
+    muse_settings_vm_id(vm);
     if (s_host_bad_us && esp_timer_get_time() - s_host_bad_us < 5000000) {
-        SET(s_hatch_host, "Not allowed");
+        SET(s_muse_host, "Not allowed");
     } else {
         s_host_bad_us = 0;
-        SET(s_hatch_host, host);
+        SET(s_muse_host, host);
     }
-    SET(s_hatch_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
+    SET(s_muse_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. */
-    SET(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" : muse_link_hatch_linked() ? "Set" : "Not set");
+    if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
+        SET(s_muse_token, "Not saved");   /* the store refused it */
+    } else {
+        s_token_bad_us = 0;
+        SET(s_muse_token, muse_settings_device_token_len() ? "Set here" : muse_link_vm_linked() ? "Set" : "Not set");
+    }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256, as the
      * firmware logs it (main/token_fp.h; the LVGL Settings do the same). */
@@ -875,10 +881,10 @@ static void tick_hatch(void)
     bool sdk = muse_link_sdk_token_fp(&sdk_len, sdk_fp);
     if (sdk) snprintf(buf, sizeof(buf), sdk_fp[0] ? "Set, %u chars, %s" : "Set, %u chars", sdk_len, sdk_fp);
     if (s_sdk_token_bad_us && esp_timer_get_time() - s_sdk_token_bad_us < 5000000) {
-        SET(s_hatch_sdk, "Not a token");
+        SET(s_muse_sdk, "Not a token");
     } else {
         s_sdk_token_bad_us = 0;
-        SET(s_hatch_sdk, sdk ? buf : "Not set");
+        SET(s_muse_sdk, sdk ? buf : "Not set");
     }
 }
 
@@ -1001,7 +1007,7 @@ bool settings_tick(void)
     case HOME: tick_home(); break;
     case WIFI: tick_wifi(); break;
     case PROXY: tick_proxy(); break;
-    case HATCH: tick_hatch(); break;
+    case MUSE: tick_muse(); break;
     case BLE: tick_ble(); break;
     case SOUND: tick_sound(); break;
     case SLEEP: tick_sleep(); break;
@@ -1032,7 +1038,7 @@ static void title(Screen &screen, const char *text, bool back)
 static void page_home(Column &c)
 {
     row(c, LV_SYMBOL_WIFI, "Wi-Fi", s_home_wifi, ACT_NAV, WIFI);
-    row(c, LV_SYMBOL_HOME, "Muse", s_home_hatch, ACT_NAV, HATCH);
+    row(c, LV_SYMBOL_HOME, "Muse", s_home_muse, ACT_NAV, MUSE);
     row(c, LV_SYMBOL_BLUETOOTH, "Bluetooth", s_home_ble, ACT_NAV, BLE);
     row(c, LV_SYMBOL_VOLUME_MAX, "Sound", s_home_sound, ACT_NAV, SOUND);
     row(c, LV_SYMBOL_EYE_CLOSE, "Sleep", s_home_sleep, ACT_NAV, SLEEP);
@@ -1079,16 +1085,16 @@ static void page_proxy(Column &c)
     note(c, "Cloud connections use this network's proxy. Local traffic stays direct.");
 }
 
-static void page_hatch(Column &c)
+static void page_muse(Column &c)
 {
     note(c, s_link_status);
-    button(c, s_link_reset_lbl, ACT_HATCH_RESET);
-    note(c, s_hatch_status);
-    row(c, nullptr, "Server", s_hatch_host, ACT_HATCH_HOST);
-    row(c, nullptr, "VM ID", s_hatch_vm, ACT_HATCH_VM);
-    row(c, nullptr, "Device token", s_hatch_token, ACT_HATCH_TOKEN);
-    row(c, nullptr, "SDK token", s_hatch_sdk, ACT_HATCH_SDK);
-    button(c, "Test connection", ACT_HATCH_TEST);
+    button(c, s_link_reset_lbl, ACT_MUSE_RESET);
+    note(c, s_muse_status);
+    row(c, nullptr, "Server", s_muse_host, ACT_MUSE_HOST);
+    row(c, nullptr, "VM ID", s_muse_vm, ACT_MUSE_VM);
+    row(c, nullptr, "Device token", s_muse_token, ACT_MUSE_TOKEN);
+    row(c, nullptr, "SDK token", s_muse_sdk, ACT_MUSE_SDK);
+    button(c, "Test connection", ACT_MUSE_TEST);
     note(c, "Pair with the Muse app to use your account; a device token here overrides it, and a long one is "
             "easier to send over Bluetooth. The VM ID picks one of your VMs. The SDK token is from "
             "gadgets.muse.ai; one set here replaces the firmware's. "
@@ -1100,12 +1106,8 @@ static void page_ble(Column &c)
     switch_row(c, "Phone setup", s_ble_on, ACT_BLE_SW);
     note(c, s_ble_status);
     button(c, "Forget paired phones", ACT_BLE_FORGET);
-#if CONFIG_MUSE_GADGET_TEST_BUILD
-    note(c, "When on, Muse is visible to phones nearby. Open tools/muse/ble_setup.html in Chrome, "
-            "connect, and enter the code Muse shows to pair.");
-#else
-    note(c, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app.");
-#endif
+    note(c, "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app, "
+            "or open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair.");
 }
 
 static void page_sound(Column &c)
@@ -1258,7 +1260,7 @@ void settings_screen(Screen &screen)
     case HOME: page_home(c); break;
     case WIFI: page_wifi(c); break;
     case PROXY: page_proxy(c); break;
-    case HATCH: page_hatch(c); break;
+    case MUSE: page_muse(c); break;
     case BLE: page_ble(c); break;
     case SOUND: page_sound(c); break;
     case SLEEP: page_sleep(c); break;

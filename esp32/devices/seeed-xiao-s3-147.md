@@ -33,9 +33,10 @@ screen, capacitive touch, a PDM microphone and two user buttons.
 
 ## What it does with Muse
 
-The Muse avatar, touch settings, BLE pairing, Wi-Fi, USR1 push-to-talk,
-Chinese, Japanese and Korean captions, and USR2 screen sleep and wake.
-Replies from Muse are text on the screen.
+The Muse avatar, touch settings, BLE pairing, Wi-Fi, USR1 push-to-talk, and
+USR2 screen sleep and wake. Replies from Muse are text on the screen.
+Chinese, Japanese and Korean captions are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+([CJK captions](README.md#cjk-captions)).
 
 The board has a microphone and no speaker, so it runs as a microphone-only
 gadget: Settings > Sound shows the microphone gain and level, and replies are
@@ -79,11 +80,10 @@ touch interrupt.
 
 ## Build and flash
 
-Use ESP-IDF v6.0.3. From `esp32/`:
+Use ESP-IDF v6.0.3, with your SDK token in its own file (`../README.md`,
+Build). From `esp32/`:
 
 ```sh
-tools/muse/board.sh build xiao147
-idf.py -B build-muse-seeed-xiao-s3-147 menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
 tools/muse/board.sh build xiao147
 tools/muse/board.sh flash xiao147
 ```
@@ -93,7 +93,8 @@ With several native-USB boards attached, pass the board's USB serial number
 
 ## Pair and use
 
-1. In the Muse app, turn on **Settings > Devices > Developer mode**, tap
+1. In the Muse app, turn on **Allow community devices** (**Settings > Devices >
+   Developer mode**), tap
    **Add Device** and pick the `MuseGadget-XXXXXX` the screen shows.
 2. Press **USR1** to confirm pairing, then choose a 2.4 GHz Wi-Fi network.
 3. Hold **USR1** while you speak and release it to send. The reply appears on

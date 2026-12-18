@@ -58,6 +58,7 @@ static struct {
     bool sleep_never_charged;   /* Display > Sleep when charged: Never; Always by default */
     bool ble_on, wifi_on, haptics, developer;
     muse_talk_mode_t talk;
+    int rotation;   /* Display > Rotation: clockwise quarter turns */
     bool clock_set, clock_24h;
     int hour, min;
     bool call_available;
@@ -124,6 +125,13 @@ int muse_settings_sleep_s(void) { return s.sleep_s; }
 void muse_settings_set_sleep_s(int secs) { s.sleep_s = secs; sim_stubs_settings_writes++; }
 bool muse_settings_sleep_when_charged(void) { return !s.sleep_never_charged; }
 void muse_settings_set_sleep_when_charged(bool always) { s.sleep_never_charged = !always; sim_stubs_settings_writes++; }
+int muse_settings_rotation(void) { return s.rotation; }
+esp_err_t muse_settings_set_rotation(int quarter_turns)
+{
+    s.rotation = quarter_turns & 3;
+    sim_stubs_settings_writes++;
+    return ESP_OK;
+}
 bool muse_settings_ble_on(void) { return s.ble_on; }
 void muse_settings_set_ble_on(bool on) { s.ble_on = on; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
@@ -135,20 +143,20 @@ void muse_settings_set_haptics(bool on) { s.haptics = on; sim_stubs_settings_wri
 unsigned sim_stubs_settings_writes;
 bool muse_settings_developer(void) { return s.developer; }
 void muse_settings_set_developer(bool on) { s.developer = on; sim_stubs_settings_writes++; printf("@developer %s\n", on ? "on" : "off"); }
-void muse_settings_factory_reset(void) { s.developer = false; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return s.talk; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { s.talk = mode; sim_stubs_settings_writes++; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
-size_t muse_settings_hatch_token_len(void) { return 0; }
-bool muse_settings_set_hatch_host(const char *host) { (void)host; return true; }
-void muse_settings_set_hatch_vm(const char *vm) { (void)vm; }
-esp_err_t muse_settings_set_hatch_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) { strcpy(out, "hatch.metaaivm.com"); }
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+size_t muse_settings_device_token_len(void) { return 0; }
+bool muse_settings_set_server_host(const char *host) { (void)host; return true; }
+void muse_settings_set_vm_id(const char *vm) { (void)vm; }
+esp_err_t muse_settings_set_device_token(const char *token, bool append) { (void)token; (void)append; return ESP_OK; }
 void muse_settings_set_wifi(const char *ssid, const char *pass) { (void)ssid; (void)pass; }
 
 /* ---- audio, battery, voice ---- */
 void muse_audio_set_mic_gain(int db) { (void)db; }
 void muse_audio_set_volume(int volume) { (void)volume; }
+int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 void muse_battery_read(muse_battery_t *out) { memset(out, 0, sizeof(*out)); }
 void muse_battery_reset(void) {}
 muse_battery_level_t muse_battery_low_level(void) { return MUSE_BATTERY_LEVEL_OK; }
@@ -170,9 +178,9 @@ bool muse_touch_tap_obj(lv_obj_t *obj, int ms, muse_touch_gesture_t *g) { (void)
 bool muse_touch_slide_obj(lv_obj_t *slider, int value, muse_touch_gesture_t *g) { (void)slider; (void)value; (void)g; return false; }
 
 /* ---- Link, chat, Wi-Fi, BLE ---- */
-const char *muse_hatch_state_name(muse_hatch_state_t state) { return state == MUSE_HATCH_REACHABLE ? "Connected" : "Not set up"; }
-void muse_hatch_test(void) {}
-bool muse_link_hatch_linked(void) { return true; }
+const char *muse_chat_state_name(muse_chat_state_t state) { return state == MUSE_CHAT_REACHABLE ? "Connected" : "Not set up"; }
+void muse_chat_test(void) {}
+bool muse_link_vm_linked(void) { return true; }
 bool muse_link_token_stored(void) { return sim_services_paired(); }
 void muse_link_reset_setup(void) {}
 bool g_sim_no_sdk_token;   /* scenario key sdk_token=0: a gadget without its SDK token */

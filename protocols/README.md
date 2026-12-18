@@ -61,8 +61,12 @@ Gadgets add:
   `"none"`; absent means `"required"`, which is what every firmware without
   this change sends. `mgcommands: 1` says the device also serves the
   musegadgets service. ESP32 BLE-only builds and the Zephyr gadget send
-  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets `wifi: "optional"`;
-  other firmware omits both.
+  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets and boards on the
+  portable Link setup core built with its Wi-Fi step (`MGLS_ENABLE_WIFI`,
+  `xplat/mg_link_setup/INTEGRATION.md` section 10) `wifi: "optional"`;
+  other firmware omits both. Those Wi-Fi boards also list, in `wifi_auth`,
+  the kinds `provision_v2`'s `auth` takes (below); firmware without the list
+  ignores `auth`.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
   - `required`: required, as before. `password` may be the empty string:
@@ -73,9 +77,75 @@ Gadgets add:
   - `none`: must be absent or empty, else the device answers
     `error_wifi_unsupported` and stores nothing.
 
+  An optional `auth` names the network's kind: `"open"`, `"owe"` (Enhanced
+  Open), `"psk"` (WPA2-Personal or better) or `"sae"` (WPA3-Personal only:
+  the device joins it with WPA3 and protected management frames, never a
+  WPA2 access point). The device saves it with the network (`"psk"` may be
+  raised to `"sae"` after a join, below). `"open"` and `"owe"` take an empty
+  `password`, `"psk"` and `"sae"` a nonempty one; a
+  mismatch, or a name the firmware doesn't know, answers `wifi_failed`
+  (`unsupported_security`). Absent or `null`, a `password` means a secured
+  network, and an empty one joins only a network the device's own scan shows
+  open or OWE: no access point under that name asks for a password, in a
+  scan for that name (or, when none answers it, in the scan the app listed),
+  and the device hasn't saved it as secured. One the device saved as OWE
+  stays OWE, whatever open access point has its name. Otherwise the device
+  answers `wifi_failed` (`unsupported_security`, or `not_found` when no scan
+  heard the name), as for a failed join: the app can send another network. A
+  missing or unreadable saved password never makes a network open. In
+  `wifi_scan_result`, `secure` says whether the network asks for a password
+  (false for an OWE network). A password with no kind means `"sae"` where the
+  device saved the network so, or its scans heard every access point asking
+  for a password speaking WPA3 alone. A `"psk"` network joined at an access
+  point that speaks WPA3 alone becomes `"sae"` (saved so, its reconnects held
+  to WPA3) only where the scans heard it that way too, every access point
+  asking for a password under its name speaking WPA3 alone, and once the
+  connection is held to WPA3.
+
+  A setup that fails puts the device's saved networks back as they were.
+  Where the setup checks the VM before it commits (boards without the full
+  UI), a network over which Muse doesn't answer at all (a captive portal's)
+  fails it as `wifi_failed` with reason `muse_unreachable`, and the network
+  isn't kept. Where it can't (full-UI boards restart to reach Muse; a gadget
+  set up again), the new network is on trial: kept once Muse answers over it,
+  else, after 2 minutes on it without an answer (added up over its
+  connections since the device started, however often it drops and
+  rejoins), or more than 5 joins of it without one (counted across
+  restarts), the networks saved before come back (until the device has been
+  on it, nothing is decided). A gadget's re-setup a power cut stops puts them
+  back at the next boot, with its old setup, and nothing keeps its network
+  until they are. A first setup has none to go back to, so it keeps its
+  network.
+
+  Unpairing forgets the saved networks with the pairing. Every unpair and
+  reset (the BLE `unpair`, the Muse removing the device, a revoked device
+  token, the device's own reset, and a boot that finishes one) erases every
+  saved network's name and password and a Wi-Fi trial's records, so none of
+  the owner's networks stays for whoever has the device next; a new setup
+  brings its own. Setting a device up again isn't an unpair: the network the
+  setup brings, and the trial above, follow these rules. The Linux client and
+  the Zephyr gadgets store no Wi-Fi.
+
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
   and a re-setup (below) ignores `ota_url` whatever its Wi-Fi.
+- **`wifi_failed`** may say why. The encrypted status gains an optional
+  `reason` (`{"type":"status","status":"wifi_failed","reason":"wrong_password"}`),
+  as far as the Wi-Fi driver told the firmware:
+  - `not_found`: no network with that name in range.
+  - `wrong_password`: the network refused the password. A very weak signal
+    can end the same way, so word it as likely.
+  - `unsupported_security`: the network is there, but not with security
+    this join can use (no password sent for a secured network, a password
+    for an open one, or a mode the chip doesn't speak).
+  - `no_ip`: joined, but no address in time.
+  - `timeout`: nothing heard back in time.
+  - `muse_unreachable`: joined, but Muse didn't answer over the network (a
+    captive portal, a network without internet).
+
+  It is absent when the firmware can't tell, and on firmware before this
+  change; an app treats an absent or unknown `reason` as a plain
+  `wifi_failed`. The session may try again either way (Gadget setup v2).
 - **Token-only provisioning** stores, in one commit, the token pair, the
   token proof key K (mgcommands.h, Token proof), the setup-complete marker and
   a marker that Wi-Fi was skipped, so boot recovery keeps a setup without
@@ -96,6 +166,29 @@ token proof on every musegadgets connection. Apps key K by the BLE
 peripheral they ran Link setup with, so gadget firmware must advertise Link
 setup and the musegadgets service from the same identity address (ESP32
 uses one public-address advertiser that takes turns between the two UUIDs).
+
+### Which VM a set-up device connects to
+
+`provision_v2` may carry `preferred_vm_id`: the `vm_id` of the VM the Muse
+app was connected to during setup, 1 to 64 printable ASCII bytes with no
+spaces. A device that reaches its VM itself (any `wifi` but `"none"`) saves
+it with the endpoints, and each time it connects picks, first match wins:
+
+1. the VM its device key is bound to, when setup sent one, and nothing else;
+2. the VM `device.set_vm` picked;
+3. `preferred_vm_id`, while `fetch_vms` lists it;
+4. the account's default VM (`default: true`), else the first listed.
+
+A value that isn't a VM id is ignored, never refused, and a VM that a reset
+replaced is passed over for the default rather than retried. A setup without
+the field erases the one an earlier setup saved; `device.reset_vm` and
+unpairing erase it too. Firmware and clients that predate it ignore it, as
+they ignore any field they don't know. It is not `vm_id`, which belongs to
+the device key and must come with `device_key`, `device_key_id` and
+`vm_kind`: sent alone, `vm_id` makes a device-key build refuse the setup with
+`error_invalid_device_key`. The ESP32 firmware follows all four rules
+(`main/vm_connect.h`, `vm_select_unbound()`). The Linux client has no device
+key or `device.set_vm`, so only 3 and 4 apply there (`service.select_vm()`).
 
 ### Gadget setup v2
 
@@ -134,27 +227,50 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `device_family: "gadget"` (link.register), and so does the Linux client:
   every ESP32 build, the Home Link builds without BLE gadget audio, the
   Wi-Fi-only builds and the C5 DevKitC-1 build included. Only firmware Muse
-  ships for its own Home Link products (no capability bit 1, not a
-  `MuseGadget-*` device) registers `"link"`; built on this SDK, it names
-  that family with `MUSE_DEVICE_FAMILY` (ESP32
+  ships for its own Home Link products (none of this SDK's boards: no
+  capability bit 1, not a `MuseGadget-*` device) registers `"link"`; built on
+  this SDK, it names that family with `MUSE_DEVICE_FAMILY` (ESP32
   `docs/product-integration.md`), which no build of the SDK itself sets. A set-up device keeps its node id (Node ids,
   below). `model_id` is the board's own lowercase id on every build (ESP32
   `CONFIG_MUSE_DEVICE_MODEL_ID` from the board's overlay; `DEVICE.md`). A
   catalog product code appears only in the advertised name, never as the
   model id. The apps' re-pair and Forget rules and their Devices lists tell
   gadgets from Muse's own devices by this family, never by the id.
-- **Node ids.** Release firmware offers `node_id` `homelink-<id>` in
-  `device_info`, as a plain Home Link does. A build switch (ESP32
-  `CONFIG_MUSE_GADGET_NODE_ID_PREFIX`, on in bench builds; Linux
-  `MUSEGADGET_GADGET_NODE_ID=1`) makes a gadget's new setup offer
-  `gadget-<id>` instead (the same six lowercase hex digits). The id is
-  stored with K in the setup's commit, so a gadget set up earlier keeps its
-  `homelink-<id>` and keeps working until it is set up again; with the
-  switch on, the next `provision_v2` that commits, a re-provisioning
-  included, gives it `gadget-<id>`. A stored id is never renamed. Apps pass
-  the id through. A credentials-only gadget
-  registers no node. `device_info.model` stays `"hatch_link"`, Link
-  setup's literal.
+- **Node ids.** Every gadget built with this SDK (ESP32, Zephyr, the
+  portable setup library and the Linux client) offers `node_id`
+  `gadget-<id>` in `device_info` (six lowercase hex digits from its
+  address). Only firmware Muse ships for its own Home Link products, whose
+  devices hold the Home Link device token, offers `homelink-<id>`
+  (`esp32/docs/product-integration.md`). The id in use is the one the stored
+  setup names, never a guess: each target records it with the credentials
+  (ESP32 and Linux the id itself, with K in the commit; Zephyr and the
+  portable setup library a flag naming its form, `FLAG_GADGET_NODE`, and
+  `MGLS_CRED_GADGET_NODE` or `MGLS_CRED_OWN_NODE` (the board's own id)),
+  and it stays in use until the device is set up again: a
+  gadget set up earlier with `homelink-<id>` keeps it, and its next
+  `provision_v2` that commits, a re-provisioning included, gives it
+  `gadget-<id>`. A stored id is never renamed, and one that can't be read is
+  never taken for none: no device token goes out (a mint, a refresh,
+  `link.register`) until it reads. That is the one rule on every target; where
+  the record names no id, the device is set up again once:
+  - **Zephyr:** every record names its form. The flag has been in the record
+    since the first Zephyr gadget, clear for a `homelink-<id>` setup, so one
+    set up before gadgets offered `gadget-<id>` keeps working as
+    `homelink-<id>`.
+  - **ESP32 and Linux:** setups from before ids were stored record none (their
+    tokens were issued for `homelink-<id>`, which no record says). ESP32
+    firmware clears them at boot once an update still to be verified is kept
+    (until then they're unused), and the Linux client refuses them. Home Link
+    firmware, whose own id that is, keeps them.
+  - **Portable setup library:** a version 1 record names none, since versions
+    before the flag stored either form, so the board erases it: every board
+    set up before version 2 is set up again once.
+
+  A record that reads but names no id fails closed into a new setup, never a
+  token used under an id it wasn't issued for. One that can't be read is not
+  that: it erases nothing and sends no device token until it reads, as above.
+  Apps pass the id through. A credentials-only gadget registers no
+  node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new
   connection or the one the app already has (the app finds it by its
@@ -168,17 +284,26 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   made with the old K on a live musegadgets connection no longer counts. A
   setup that fails or is abandoned before the commit (a refused
   `provision_v2`, a storage error, a timeout, a disconnect, a power loss)
-  leaves the old token pair and K, and the gadget stays set up. Nothing has
+  leaves the old token pair and K, and the gadget stays set up. On an ESP32
+  gadget, one that commits but can't finish erasing what the last owner left
+  beside the setup answers `error_storage` too: their pair is gone by then, so
+  the gadget unpairs rather than keep a setup the app was told wasn't stored
+  (if even the unpair can't be stored yet, it's held and finished before
+  anything else is saved). Nothing has
   to be forgotten, reset or cleared first; hold-to-reset and clear (the
   token proof's, or the sealed session's on a device that declares
   `mg_session_cap_sealed_clear`) still work. ESP32 gadgets keep the old
   setup aside in a journal until the commit (`config_store.h`), Zephyr
-  gadgets in a second slot. A session whose `provision_v2`
+  gadgets in a second slot. A Zephyr gadget whose commit holds but can't
+  finish erasing the last owner's settings answers `error_storage` and
+  unpairs, ending that session; while their settings, or the set itself,
+  can't be erased it keeps the new set with that erase owed, and saves
+  neither settings nor the clock until it's done. A session whose `provision_v2`
   committed (`auth_ok` went out) is used up: another `provision_v2` on it
   gets `error_pairing_confirm_required` and changes nothing, so every setup,
   first or again, takes a new `pairing_client_hello` and a new confirmation. An
-  attempt that failed committed nothing, and its session may try again where
-  the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
+  attempt that failed keeps nothing of itself, and its session may try again
+  where the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
 - **The press.** `pairing_policy` is always `confirm_press`. Setup and
   re-setup are confirmed by one press on the unit: one press of the confirm
   key named on the screen or in the docs ("Press <key> to pair"), or on

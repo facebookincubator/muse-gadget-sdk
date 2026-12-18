@@ -195,7 +195,7 @@ else()
   execute_process(COMMAND ${GIT_EXECUTABLE} -C ${_mg_src} tag --points-at HEAD
                   OUTPUT_VARIABLE _mg_tags OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   execute_process(COMMAND ${GIT_EXECUTABLE} -C ${_mg_src} status --porcelain --
-                          zephyr protocols xplat esp32/main portable
+                          zephyr protocols xplat esp32/main
                   OUTPUT_VARIABLE _mg_dirty OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(DEFINED MG_BUILD_NUMBER)
     set(_mg_count ${MG_BUILD_NUMBER})

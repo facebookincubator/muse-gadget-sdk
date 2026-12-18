@@ -16,17 +16,14 @@
 
 The gates that have no host harness: the release build's proof switch for get_settings, the Nordic UART log
 mirror and the owner words. mg_proto_harness's test_owner_reads (test_mg_ble) runs the get_unix_time and
-get_settings gates (its rows checked against the mg-session-v1 vector here); test_factory_test_access runs the
-factory press's. Test, bench and automation builds are unchanged; identity and status reads stay open.
+get_settings gates; test_factory_test_access runs the factory press's. Test, bench and automation builds are unchanged; identity and status reads stay open.
 """
 
-import json
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
-VECTORS = ROOT.parent / "protocols" / "test-vectors" / "mg-session-v1.json"
 RELEASE = "#if !CONFIG_MUSE_GADGET_AUTOMATION && !CONFIG_MUSE_GADGET_TEST_BUILD"
 
 
@@ -43,8 +40,11 @@ class EveryOwnerContentRead(unittest.TestCase):
     def test_the_log_mirror(self) -> None:
         ble = (MG / "mg_ble.c").read_text()
         self.assertIn("s_nus_owner = !NUS_MIRROR_RELEASE || !s_set_up || mg_proto_proof_matched(&s_proto);", ble)
-        self.assertIn("if (s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()))) {",
-                      body(ble, "static int nus_vprintf("))
+        self.assertIn("return s_nus_sub && s_nus_ring && (s_nus_owner || (reply && reply == xTaskGetCurrentTaskHandle()));",
+                      body(ble, "static bool nus_gate("))
+        # A line that waited for the log tee is checked again with the ring held: the link that wanted it may be
+        # gone, and a new, unproven central connected.
+        self.assertIn("if (gen != s_nus_gen || !nus_gate()) {", body(ble, "static void nus_line("))
         # Identity and status stay open: only status, version, guard? and ota? reply to an unproven central, from the
         # handler's own task; a new link starts with an empty ring.
         acc = body(ble, "static int nus_access(")
@@ -65,16 +65,6 @@ class EveryOwnerContentRead(unittest.TestCase):
         self.assertIn("bool owner = mg_unlock_owner_ok_in(line, mg_proto_proof_matched(&s_proto), s_set_up, true);", cmd)
         self.assertLess(cmd.index(RELEASE), cmd.index("mg_unlock_owner_ok_in("))
 
-    def test_the_settings_vector_is_the_harness(self) -> None:
-        ex = [e for e in json.loads(VECTORS.read_text())["settings"]["exchanges"]
-              if e["name"] == "the owner's content without the proof, release build"][0]
-        h = (ROOT / "tests" / "mg_proto_harness.c").read_text()
-        fn = body(h, "static void test_owner_reads(void)")
-        for st in ex["steps"]:
-            if "write" in st:
-                self.assertIn(f'"{st["write"]}"', fn, st.get("note"))
-                for n in st["notify"]:
-                    self.assertIn(f'"{n}"', fn, st.get("note"))
 
 
 if __name__ == "__main__":

@@ -65,13 +65,15 @@ cmake --build esp32/simulator/build --parallel
 
 CMake uses a compatible system SDL2 when available and otherwise downloads
 the pinned SDL 2.32.10 archive. By default it always downloads pinned LVGL
-9.5.0 because the production UI needs version-specific private APIs and the
-fonts and drivers enabled by this simulator's configuration. Set
-`-DMUSE_SIM_FETCH_DEPS=OFF` only when both compatible system packages are
-available and LVGL was built with that configuration. After one successful
-fetch, CMake's
-`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` option reuses the populated dependency
-cache without network access. Installing SDL2 with Homebrew is optional.
+9.6.0 because the production UI needs version-specific private APIs and the
+fonts and drivers enabled by this simulator's configuration. The build also
+fixes LVGL 9.6.0's image transform (`../cmake/lvgl_transform_fix.cmake`)
+and draw buffer sizes (`../cmake/lvgl_draw_buf_fix.cmake`), which means
+compiling LVGL itself, so `-DMUSE_SIM_FETCH_DEPS=OFF` refuses a
+system LVGL of that version and is useful only for a system SDL2. To build
+without network access, run one successful fetch and then use CMake's
+`-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, which reuses the populated dependency
+cache. Installing SDL2 with Homebrew is optional.
 Add `-DMUSE_SIM_EMOJI=ON` to show emoji in captions, as the firmware's
 `CONFIG_MUSE_EMOJI` does.
 
@@ -87,19 +89,22 @@ CTest uses SDL's dummy video driver, validates command-line and scenario error
 handling, renders every included scenario twice, and checks that each pair of
 framebuffer captures is identical while different scenarios remain distinct.
 
-It also checks C6 bezel clipping against the original floating-point hook:
-360 complete framebuffer comparisons across translations, indicator angles,
-4/16/32/48/64-line strips, and both RGB565 byte orders. The integer fallback is
-checked over every radius 1–1024. These are pixel/geometry regressions, not
-measurements of C6 gesture FPS.
+It also checks the C6 bezel clipping's integer ring widths (the table and the
+integer fallback) against the floating-point bounds over every radius 1–1024.
+These are geometry regressions, not measurements of C6 gesture FPS.
 
 ## The v1.0 screens and the ring's cost
 
-`MUSE_SIM_BOARD=stopwatch|w175|watcher|mosaico|c6` picks the panel (466 round,
-466 round with side keys, 412 round, 480 rounded square, 368x448). `render_screens.sh OUT_DIR`
-renders every v1.0 screen of those four boards (home with and without the
-clock, unpaired, mic ring, muted, captions, low battery, charging, Call
+`MUSE_SIM_BOARD=stopwatch|w175|watcher|mosaico|c6|wg1200` picks the panel (466 round,
+466 round with side keys, 412 round, 480 rounded square, 368x448, the WeatherXM
+WG1200's 480 square). `render_screens.sh OUT_DIR`
+renders every v1.0 screen of the StopWatch, Watcher, Mosaico and C6
+(home with and without the clock, unpaired, mic ring, muted, captions, low battery, charging, Call
 unavailable, Status, Settings and its pages) into `OUT_DIR/<code>/`.
+`wg1200` is a size check only: the WG1200 firmware builds without BLE gadget
+audio, so it draws the face, not the v1.0 home, and has no passcode or Live
+call. Its Sound page (the buzzer) and its weather and notification cards
+aren't in the simulator.
 Scenario keys it adds:
 `clock=HH:MM[/24]|none`, `call=none|asked|connecting|live|unavailable`,
 `talk=both|screen|button` (Settings > Talk; the simulator starts on both, the firmware on button), `bench.out=true|false` (the bench switch on for the connected central: "Bench" in the top row), `subs=TEXT` (a muted reply's subtitles as the phone sends them, all shown now; `subs.ms=N` paces its words), `subs.more=TEXT` (the same reply's next words: the tall band grows and scrolls), `subs=off`, `volume=N` (as restored at boot: no change shown), `phone.volume=N` and `bench.volume=N` (a speaker change made from outside, the phone's set_settings or the console's `vol=N`: the gadget shows it), `device.volume=N` (the gadget's own change), `ssid=NAME` (Wi-Fi connected to NAME: the Status row's name, to

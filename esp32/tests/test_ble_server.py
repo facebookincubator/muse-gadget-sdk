@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAKS = "0" if sys.platform == "darwin" else "1"   # Apple's ASan aborts with LeakSanitizer on
@@ -50,8 +51,7 @@ class BleServerTest(unittest.TestCase):
             path = tmp / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        sanitizer = os.environ.get("HOST_SANITIZERS", "address,undefined")
-        flags = [f"-fsanitize={sanitizer}", "-fno-omit-frame-pointer"] if sanitizer else []
+        flags = sanitizer_flags()
         cls.binary = tmp / "ble-server"
         compiled = subprocess.run([
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
@@ -80,6 +80,11 @@ class BleServerTest(unittest.TestCase):
         # Plaintext ota, device.ota and unpair get error_encryption_required; decrypted ones wait for the press.
         self.scenario("sensitive_gate")
 
+    def test_setup_passes_on_the_vm_the_phone_named(self) -> None:
+        # provision_v2's preferred_vm_id reaches the application when it is a VM id, and is dropped otherwise
+        # without refusing the setup.
+        self.scenario("preferred_vm")
+
     def test_encrypted_replies_leave_whole_in_counter_order(self) -> None:
         # An encrypted status and an encrypted JSON reply from two tasks at once: neither's record can go out
         # before an earlier counter's, nor between another record's chunks.
@@ -96,6 +101,12 @@ class BleServerTest(unittest.TestCase):
 
     def test_safe_on_the_public_address_refuses_link_writes(self) -> None:
         self.scenario("safe_link_write")
+
+    def test_provision_carries_the_networks_kind_as_the_app_names_it(self) -> None:
+        self.scenario("provision_auth")
+
+    def test_no_setup_on_a_setup_marker_that_cant_be_read(self) -> None:
+        self.scenario("unknown_marker")
 
 
 if __name__ == "__main__":

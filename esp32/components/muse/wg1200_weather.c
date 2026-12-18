@@ -1416,7 +1416,8 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
     bool loaded = false;
 
     nvs_handle_t h = 0;
-    if (nvs_open(WG1200_NS, NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t muse_ns = nvs_open(WG1200_NS, NVS_READONLY, &h);
+    if (muse_ns == ESP_OK) {
         if (nvs_get_blob(h, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
             sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
             !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
@@ -1425,14 +1426,23 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
         nvs_close(h);
     }
 
-    if (!loaded && stock_nvs_mounted) {
+    /* The stock record seeds Muse's only at Muse's first boot on this station, before its own namespace exists
+     * (made just below). An owner change erases Muse's copy (muse_owner_keys.h) and leaves the namespace, so a
+     * later cold boot never brings the last owner's day back from stock. */
+    bool first_boot = muse_ns == ESP_ERR_NVS_NOT_FOUND;
+    if (first_boot && nvs_open(WG1200_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    bool from_stock = false;
+    if (!loaded && stock_nvs_mounted && first_boot) {
         nvs_handle_t fh = 0;
         sz = sizeof(blob);
         if (__real_nvs_open_from_partition("nvs", "settings", NVS_READONLY, &fh) == ESP_OK) {
             if (nvs_get_blob(fh, WG1200_KEY_DAILY, &blob, &sz) == ESP_OK &&
                 sz == sizeof(blob) && blob.magic == DAILY_PRECIP_NVS_MAGIC &&
                 !isnan(blob.baseline_cml) && blob.baseline_cml >= 0.0f) {
-                loaded = true;
+                loaded = from_stock = true;
             }
             nvs_close(fh);
         }
@@ -1447,6 +1457,7 @@ static void init_rain_tracking_state(bool stock_nvs_mounted)
         ESP_LOGI(TAG, "Restored daily rain from NVS (day=%ld, sta=0x%08lX, baseline=%.2f, daily=%.2f mm)",
                  (long)blob.day_idx, (unsigned long)blob.station_id,
                  blob.baseline_cml, blob.cached);
+        if (from_stock) save_daily_precip_muse_nvs();   /* Muse's own from here: a later cold boot reads it */
     }
 }
 

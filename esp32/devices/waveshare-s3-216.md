@@ -49,8 +49,8 @@ tools/muse/board.sh build s3-216        # -> build-muse-waveshare-s3-216/muse-ga
 tools/muse/board.sh flash s3-216        # finds the port by its USB serial number (the chip's MAC)
 ```
 
-Set `CONFIG_GADGET_SDK_TOKEN` in `build-muse-waveshare-s3-216/sdkconfig`
-before building (see `../AGENTS.md`). The build uses `devices/sdkconfig.muse` and
+Put your SDK token in its own file before building (see `../AGENTS.md`,
+Build). The build uses `devices/sdkconfig.muse` and
 `devices/sdkconfig.muse-waveshare-s3-216` with the 16 MB `partitions_muse.csv`;
 the app takes about 2.1 MB of its 4 MB slot. The console and flashing both go
 through the chip's own USB port (`/dev/cu.usbmodem*`). Reflashing keeps
@@ -60,11 +60,10 @@ The board ships with Waveshare's factory demo. Back up the flash before the
 first Muse flash; the whole 16 MB takes about two minutes:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 "$BK/waveshare-2.16-factory.bin")
+tools/flash_backup.py waveshare-s3-216 --chip esp32s3 -p PORT -b 921600 0 0x1000000
 ```
 
-To go back, `python -m esptool --chip esp32s3 -p PORT write-flash 0 "$BK/waveshare-2.16-factory.bin"`.
+To go back, `python -m esptool --chip esp32s3 -p PORT write-flash 0 ~/.local/share/muse-gadgets/backups/waveshare-s3-216-MAC.bin`.
 The factory partition table is a different layout (factory app at `0x20000`,
 `ota_0` at `0x620000`, two 3 MB data partitions after it), so restore the
 whole image, not just the app.

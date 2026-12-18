@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 from pixel_test_sanitizers import ASAN_OPTIONS
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -43,7 +45,7 @@ class PixelCompilerIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stage=Path(tmp);(stage/'test.c').write_text(HARNESS);exe=stage/'compiler-c-test'
             subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g',
-                            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                            '-Wall','-Wextra','-Werror',*sanitizer_flags(),
                             '-I',str(ROOT/'components/muse'),str(stage/'test.c'),
                             str(ROOT/'components/muse/muse_pixel_art.c'),'-o',str(exe)],check=True)
             for kind in ('robot','animal','plant','logo'):

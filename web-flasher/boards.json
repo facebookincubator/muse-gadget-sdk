@@ -159,6 +159,7 @@
     "name": "OpenGND S1",
     "usb": [
       "303a:1001"
-    ]
+    ],
+    "erase": false
   }
 ]

@@ -49,6 +49,7 @@ from musegadget.voice_call import (CATCH_UP_RATE, FRAME_BYTES, MAX_PLAYBACK_BYTE
 log = logging.getLogger(__name__)
 FRAME_48K_BYTES = 1920  # 20 ms of mono 48 kHz PCM16
 FRAME_SECONDS = 0.02
+WATCH_SECONDS = 0.1  # how often the watchdog looks
 ECHO_TAIL_SECONDS = 0.3
 # Muse's audio carries low-level noise between replies; only louder audio is activity.
 REPLY_ACTIVITY_RMS = 300
@@ -56,6 +57,9 @@ REPLY_ACTIVITY_RMS = 300
 
 class CallRejected(ConnectionError):
     pass
+
+
+PAIRING_GONE = "this call's pairing is gone; nothing more is sent on it"
 
 
 # Microphone RMS that counts as speech for the idle timer, as in voice calls.
@@ -275,7 +279,7 @@ class VideoCall:
 
         async def pace(frame: bytes) -> None:
             nonlocal deadline
-            self.media.send_audio(frame)
+            self._send_audio(frame)
             if queued_source:
                 step = FRAME_SECONDS / CATCH_UP_RATE if source.backlog_bytes > FRAME_BYTES else FRAME_SECONDS
                 deadline = max(deadline + step, time.monotonic() - FRAME_SECONDS)
@@ -315,12 +319,28 @@ class VideoCall:
         # Keep a quiet microphone running so Muse can end the turn and reply.
         deadline = time.monotonic()
         while True:
-            self.media.send_audio(silence)
+            self._send_audio(silence)
             deadline += FRAME_SECONDS
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
 
+    def _owned(self) -> bool:
+        # The session's pairing check (LinkSession.owned(), voice-call's owner_guard). A session with none is always
+        # its pairing's.
+        owned = getattr(self.session, "owned", None)
+        return owned is None or owned()
+
+    def _send_audio(self, frame: bytes) -> None:
+        # Media goes straight to the call's endpoint, not through the session, so it asks the session's pairing check
+        # itself: once that pairing is removed or replaced, no more microphone audio goes, and the call ends.
+        if not self._owned():
+            raise ConnectionError(PAIRING_GONE)
+        self.media.send_audio(frame)
+
     async def _watchdog(self, started: float) -> None:
         while True:
+            if not self._owned():
+                # The input may be waiting for audio: the call ends now, not at its next frame.
+                raise ConnectionError(PAIRING_GONE)
             now = time.monotonic()
             if self.media.lost.is_set() or now - self.media.last_media > self.media_timeout:
                 self.reason = "media_lost"
@@ -331,7 +351,7 @@ class VideoCall:
             if now >= self._playing_until and now - self._activity >= self.idle_timeout:
                 self.reason = "idle_timeout"
                 return
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(WATCH_SECONDS)
 
     async def _cleanup(self) -> None:
         try:

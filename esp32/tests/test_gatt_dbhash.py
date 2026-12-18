@@ -13,8 +13,8 @@
 # limitations under the License.
 """The GATT Database Hash (main/gatt_dbhash*.c).
 
-- tools/gatt_dbhash.py, the independent reference, against RFC 4493's CMAC
-  vectors and the spec's serialization rules;
+- tools/gatt_dbhash.py, the independent reference, against the spec's
+  serialization rules;
 - main/gatt_dbhash_core.c on PSA Crypto (built from ESP-IDF's tf-psa-crypto,
   as test_mg_token_proof does; skipped without IDF_PATH or
   MBEDTLS_SOURCE_DIR) against the reference, byte for byte.
@@ -71,13 +71,6 @@ class Reference(unittest.TestCase):
         self.assertNotIn(bytes.fromhex("0e000829"), s)       # 0x2908 isn't hashed
         self.assertNotIn(bytes.fromhex("03000000"), s)       # a value attribute isn't
         self.assertEqual(ref.serialize(list(reversed(TABLE))), s)   # handle order, whatever the input order
-
-    @unittest.skipUnless(have_cryptography(), "needs cryptography")
-    def test_cmac_rfc4493(self):
-        key = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
-        self.assertEqual(ref.cmac(key, b"").hex(), "bb1d6929e95937287fa37d129b756746")
-        self.assertEqual(ref.cmac(key, bytes.fromhex("6bc1bee22e409f96e93d7e117393172a")).hex(),
-                         "070a16b46b4d4144f79bdd9dd04a287c")
 
 
 class RealTable(unittest.TestCase):

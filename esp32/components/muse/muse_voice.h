@@ -49,12 +49,26 @@ typedef enum {
 } muse_voice_view_t;
 muse_voice_view_t muse_voice_call_view(void);
 bool muse_voice_in_call(void);
+/* Full-duplex calls (muse_board_t.echo_cancelled): attenuate the uplink while Muse talks unless a talker stands clear
+ * of its echo residue (muse_vc_talk_frame). Off by default: the uplink goes at full level, the mic shut only while the
+ * canceller converges on a new reply. Any task. */
+void muse_voice_set_duplex_gate(bool on);
 /* A reply plays on the gadget now: a musegadgets client's stream_audio
  * reaching the speaker, or a Live call's subtitles band on screen
  * (it holds a lit panel until it ends; it never wakes a dark one). Any task. */
 bool muse_voice_reply_holds_panel(void);
 bool muse_voice_ptt_call(void);
 bool muse_voice_ptt_enabled(void);   /* next press, not the current call */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+/* Asked on the voice task when a push-to-talk press starts a call: true starts that call hands-free instead (an open
+ * mic and Muse's turn-taking: no holding to talk, no pre-roll), as boards without push-to-talk start theirs (a tap
+ * on the talk key included). Not asked for a gadget that's locked, during a phone's call, for a waking tap that
+ * interrupted a reply, or for a press on the screen or a touch pad, which may turn out a swipe (push-to-talk then).
+ * No default: with the hooks on, the firmware defines it, in any of its files (a missing one fails the link, never a
+ * silent default in its place). It runs on the voice task (its stack in PSRAM: no flash reads or writes) and must
+ * answer at once; a C++ definition needs C linkage (extern "C"). */
+bool muse_voice_call_handsfree(void);
+#endif
 const char *muse_voice_call_label(void);   /* NULL outside a PTT call */
 const char *muse_voice_call_hint(void);    /* yellow button, NULL outside PTT */
 /* Bounded best effort before software poweroff; suppresses new calls until
@@ -99,6 +113,18 @@ bool muse_voice_reply_waiting(void);
 /* Voice notes recorded out of Muse's reach wait to go, the oldest from the
  * last half hour: worth keeping Wi-Fi up for. */
 bool muse_voice_notes_waiting(void);
+
+/* How many voice notes are saved to send later (PSRAM only: a restart drops them). Any task. */
+int muse_voice_notes_saved(void);
+
+/* The gadget changed hands (a Link setup's owner change): every note recorded so far, one being recorded included, was
+ * the last owner's, and none of them goes. Any task: it wakes the voice task, which drops them at once. Notes recorded
+ * after it stay. */
+void muse_voice_notes_forget(void);
+
+/* A voice note over Wi-Fi is under way (recorded, going up, or its reply on
+ * its way; a saved note going up too) or a call is on. Any task. */
+bool muse_voice_wifi_busy(void);
 
 /* The talk input was let go (input task): a musegadgets client gets
  * button_up only if the press passed the hold threshold and its button_down

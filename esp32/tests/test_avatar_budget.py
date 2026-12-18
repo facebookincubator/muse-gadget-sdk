@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also w
 from test_avatar_context import function  # noqa: E402
 from pixel_test_sanitizers import ASAN_OPTIONS  # noqa: E402
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MIB = 1024 * 1024
@@ -445,7 +446,7 @@ class AvatarBudget(unittest.TestCase):
         ops = re.search(r'^static const avatar_request_ops_t s_ops = \{.*?\};\n', source, re.S | re.M).group()
         image_type = re.findall(r'typedef struct \{ muse_avatar_image_t view;[^\n]+\} image_t;', source)[1]
         names = ('const muse_avatar_image_t *muse_avatar_acquire(', 'void muse_avatar_release(',
-                 'static void publish(', 'static image_t *new_image(', 'static bool busy(',
+                 'static void publish(', 'static image_t *new_image(', 'static bool busy_with_reserve(', 'static bool busy(',
                  'static bool cancelled(', 'static void *request_alloc(size_t n) {',
                  'static bool request_stop(', 'static void request_yield(void) {')
         functions = '\n'.join(function(source, name) for name in names)
@@ -478,6 +479,7 @@ class AvatarBudget(unittest.TestCase):
         cls.corrupt.write_bytes(bytes(data))
         cjson = require_cjson(cjson_dir())
         repo = str(ROOT).replace('\\', '/')
+        san = ' '.join(sanitizer_flags())
         cmake = f'''cmake_minimum_required(VERSION 3.24)
 project(avatar_budget_tests C)
 set(CMAKE_C_STANDARD 11)
@@ -488,8 +490,8 @@ foreach(matte 0 1)
   target_include_directories(budget_${{matte}} PRIVATE "{cls.stage}" "{repo}/main" "{repo}/components/muse"
                              "{str(cjson).replace(chr(92), '/')}")
   target_compile_definitions(budget_${{matte}} PRIVATE ESP_PLATFORM=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=${{matte}} _POSIX_C_SOURCE=200809L)
-  target_compile_options(budget_${{matte}} PRIVATE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(budget_${{matte}} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_compile_options(budget_${{matte}} PRIVATE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable {san})
+  target_link_options(budget_${{matte}} PRIVATE {san})
   include("{repo}/cmake/avatar_webp.cmake")
   muse_avatar_add_webp(budget_${{matte}})
   target_link_libraries(budget_${{matte}} PRIVATE m)

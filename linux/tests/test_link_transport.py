@@ -94,7 +94,7 @@ def test_noise_connection_omits_compression_and_carries_control_and_chat(monkeyp
                 assert services[request.stream_id] == {0}
                 assert json.loads(request.value.body) == {
                     "message": "porch light on", "session_id": "side-1",
-                    "output_modality": "text", "device_id": "homelink-abcdef",
+                    "output_modality": "text", "device_id": "gadget-abcdef",
                 }
             finally:
                 stop.set()

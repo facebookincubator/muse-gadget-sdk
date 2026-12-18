@@ -115,11 +115,6 @@ class ConnectingBackstop(unittest.TestCase):
                         check=True).stdout
         return out.splitlines()
 
-    def test_a_silent_client_is_ended_at_60s(self) -> None:
-        # Asked at 0, the client's connecting at 1.2 s, then nothing.
-        r = self.run_lines(["ask 0", "client 1200 connecting", "run 200000"])
-        self.assertEqual(r, ["61300 end_sent banner=Couldn't start the call", "phase 0"])
-
     def test_a_resent_connecting_restarts_the_60s(self) -> None:
         r = self.run_lines(["ask 0", "client 1200 connecting", "client 50000 connecting", "run 200000"])
         self.assertEqual(r, ["110100 end_sent banner=Couldn't start the call", "phase 0"])

@@ -89,18 +89,18 @@ static std::string g_device_host = "device-host.example";  // device's provision
 static bool g_device_found = true;
 static int g_device_calls;
 
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) {
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) {
     strlcpy(out, g_muse_host.c_str(), MUSE_HOST_MAX + 1);
 }
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) {
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]) {
     strlcpy(out, g_muse_token.c_str(), MUSE_TOKEN_MAX + 1);
 }
-size_t muse_settings_hatch_token_len(void) { return g_muse_token.size(); }
-bool muse_link_hatch_linked(void) { return true; }
+size_t muse_settings_device_token_len(void) { return g_muse_token.size(); }
+bool muse_link_vm_linked(void) { return true; }
 
-// Stands in for app_hatch_vm_credentials(): device's bearer plus its host.
-bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name,
+// Stands in for app_vm_credentials(): device's bearer plus its host.
+bool muse_link_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name,
                         size_t name_cap, char **vm_token, char *host, size_t host_cap,
                         muse_device_auth_t *auth) {
     (void)want_vm;
@@ -116,7 +116,7 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
     return true;
 }
 
-int muse_hatch_api_find_vm(const char *device_token, const char *want_vm, muse_hatch_vm_t *out) {
+int muse_account_api_find_vm(const char *device_token, const char *want_vm, muse_account_vm_t *out) {
     (void)want_vm;
     strlcpy(out->vm_id, "vm-muse", sizeof(out->vm_id));
     out->vm_token = strdup(device_token);
@@ -128,7 +128,7 @@ static const char *device_auth_error(noise_device_key_auth_result_t result) {
     return "Device needs pairing again";
 }
 
-static muse_hatch_vm_t s_vm;
+static muse_account_vm_t s_vm;
 static bool s_vm_direct;
 static muse_device_auth_t s_vm_auth;
 @HOST_DECL@
@@ -223,10 +223,10 @@ class MuseChatHostTest(unittest.TestCase):
 
     def test_the_muse_server_setting_is_read_only_for_a_muse_token(self) -> None:
         chat = CHAT.read_text()
-        self.assertEqual(chat.count("muse_settings_hatch_host("), 1)
+        self.assertEqual(chat.count("muse_settings_server_host("), 1)
         resolve = body(chat, "static bool resolve_vm(char *err, size_t err_cap)")
         own = resolve[resolve.index("char *token = static_cast<char *>(malloc(MUSE_TOKEN_MAX + 1));"):]
-        self.assertIn("muse_settings_hatch_host(host);", own)
+        self.assertIn("muse_settings_server_host(host);", own)
         connect = body(chat, "static bool ensure_connected(void)")
         self.assertNotIn("s_host", connect)
         dial = body(chat, "static bool connect_once(char *err, size_t err_cap, int *http_status)")
@@ -234,7 +234,7 @@ class MuseChatHostTest(unittest.TestCase):
 
     def test_device_hands_out_its_control_session_host(self) -> None:
         app = (ROOT / "main" / "app.c").read_text()
-        task = body(app, "static void hatch_vm_task(void *arg)")
+        task = body(app, "static void vm_credentials_task(void *arg)")
         host = task.index("noise_ctrl_get_host(req->host, req->host_cap)")
         self.assertLess(host, task.index("req->vm_token = strdup(token);"))
         self.assertLess(task.index("operation_gate_take("), host)

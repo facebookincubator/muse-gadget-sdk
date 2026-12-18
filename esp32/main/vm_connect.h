@@ -74,6 +74,27 @@ static inline const vm_info_t *vm_find_bound(const vm_info_t *vms, int count,
     return NULL;
 }
 
+// The entry a device without a device key connects to, first match wins:
+//   1. picked_url: the VM device.set_vm chose, by its URL;
+//   2. setup_vm_id: the VM the phone was connected to during setup;
+//   3. the account's default VM, else the first listed (as vm_find_default()).
+// A choice fetch_vms no longer lists (a reset replaced that VM, say) is passed
+// over rather than retried: unlike a device key, neither is a binding.
+static inline const vm_info_t *vm_select_unbound(const vm_info_t *vms, int count,
+                                                 const char *picked_url,
+                                                 const char *setup_vm_id) {
+    if (!vms || count <= 0) return NULL;
+    for (int i = 0; picked_url && *picked_url && i < count; i++) {
+        if (vms[i].vm_url && strcmp(vms[i].vm_url, picked_url) == 0) return &vms[i];
+    }
+    const vm_info_t *setup = vm_find_bound(vms, count, setup_vm_id);
+    if (setup) return setup;
+    for (int i = 0; i < count; i++) {
+        if (vms[i].is_default) return &vms[i];
+    }
+    return &vms[0];
+}
+
 // Resolve the (vm_id, auth_token) pair for one fetch_vms entry.
 //
 // Returns false when the entry cannot supply both, and writes nothing. That is

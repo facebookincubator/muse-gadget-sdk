@@ -18,11 +18,21 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef int esp_err_t;
 
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_HTTP_CONNECT 0x7002              /* connecting failed (the TLS handshake and a proxy's tunnel too) */
+#define ESP_ERR_HTTP_WRITE_DATA 0x7003           /* writing the request failed */
+#define ESP_ERR_HTTP_FETCH_HEADER 0x7004         /* reading the answer's headers failed */
+#define ESP_ERR_HTTP_INVALID_TRANSPORT 0x7005    /* no transport for the URL's scheme */
+#define ESP_ERR_HTTP_CONNECTING 0x7006           /* not connected yet */
+#define ESP_ERR_HTTP_EAGAIN 0x7007               /* a read timed out before any data */
+#define ESP_ERR_HTTP_CONNECTION_CLOSED 0x7008    /* the server closed the connection */
+#define ESP_ERR_HTTP_INCOMPLETE_DATA 0x700c      /* the body ended short of its length */
+#define ESP_ERR_HTTP_REDIRECT_DOWNGRADE 0x700d   /* an HTTPS origin's redirect off https, refused */
 
 typedef enum {
     HTTP_METHOD_GET = 0,
@@ -33,6 +43,7 @@ typedef enum {
     HTTP_EVENT_ERROR = 0,
     HTTP_EVENT_HEADERS_SENT = 2,
     HTTP_EVENT_ON_HEADER = 3,
+    HTTP_EVENT_ON_STATUS_CODE = 5,
     HTTP_EVENT_ON_DATA = 4,
     HTTP_EVENT_REDIRECT = 7,
 } esp_http_client_event_id_t;
@@ -81,5 +92,12 @@ int esp_http_client_get_status_code(esp_http_client_handle_t client);
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client);
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len);
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t client);
+esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len);
+int64_t esp_http_client_fetch_headers(esp_http_client_handle_t client);
+int esp_http_client_read(esp_http_client_handle_t client, char *buffer, int len);
+bool esp_http_client_is_complete_data_received(esp_http_client_handle_t client);
+esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms);
+esp_err_t esp_http_client_close(esp_http_client_handle_t client);
+esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t client);
 
 const char *esp_err_to_name(esp_err_t err);

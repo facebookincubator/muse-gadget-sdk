@@ -13,8 +13,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,6 +92,6 @@ int main(void) {
             (stage / 'context.c').write_text(harness + image_type + '\nstatic image_t *s_image;\n' + functions + main)
             exe = str(stage / 'context')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                '-fsanitize=address,undefined', '-I', tmp, '-I', str(ROOT / 'components/muse'),
+                *sanitizer_flags(), '-I', tmp, '-I', str(ROOT / 'components/muse'),
                 str(stage / 'context.c'), '-o', exe], check=True)
             subprocess.run([exe], check=True)

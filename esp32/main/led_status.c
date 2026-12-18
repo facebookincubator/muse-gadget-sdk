@@ -35,9 +35,11 @@
 #elif CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
 #include "led_strip.h"
 #include "soc/spi_pins.h"
-#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
 #include "driver/gpio.h"
 #include "led_strip.h"
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+#include "xvf3800.h"
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
 #include "driver/i2c_master.h"
 #include "pixel_font.h"
@@ -122,6 +124,19 @@ static const char *TAG = "link.led";
 #endif
 #define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
 // How long the ring stays green after connecting before it goes dark.
+#define RING_CONNECTED_MS    3000
+#elif CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
+// FutureProofHomes Satellite1: 24 WS2812 LEDs in a ring on GPIO21, GRB,
+// driven directly over RMT like the Voice PE ring. No power switch: the
+// HAT schematic (rev6.1, LED sheet) powers the ring from +5V directly.
+#define RING_GPIO            21
+#define RING_LEDS            24
+#define LED_STRIP_RMT_RES_HZ (10 * 1000 * 1000)
+// How long the ring stays green after connecting before it goes dark.
+#define RING_CONNECTED_MS    3000
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+// The XVF3800 owns the ring; this is only its logical size.
+#define RING_LEDS            12
 #define RING_CONNECTED_MS    3000
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
 // ESP32-C3 with a 0.42 inch SSD1306 OLED on I2C: the status and the agent's
@@ -210,7 +225,7 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_V_RES        480
 // Lines per DMA bounce buffer (two, in internal RAM). They keep the panel fed
 // while PSRAM is busy, and save a cache flush of the frame buffer per draw.
-#define LCD_BOUNCE_LINES 10
+#define LCD_BOUNCE_LINES 20
 #define EXP_ADDR         0x20
 #define EXP_ADDR_ALT     0x39  // some boards
 #define EXP_REG_OUT0     0x02
@@ -329,6 +344,11 @@ static led_voice_t s_voice = LED_VOICE_IDLE;
 static float s_level = 0;
 static int s_volume = 0;
 static int64_t s_volume_until = 0;
+// The wake word was just turned on or off (led_status_show_wake_word).
+static bool s_wake_on = false;
+static int64_t s_wake_until = 0;
+// Listening for "Hey Muse" (led_status_set_wake_listening).
+static volatile bool s_wake_listening = false;
 #endif
 
 typedef struct {
@@ -343,6 +363,17 @@ static const rgb_t COLOR_YELLOW   = {80,  50,  0};
 static const rgb_t COLOR_GREEN    = {0,   80,  0};
 static const rgb_t COLOR_RED      = {80,  0,   0};
 static const rgb_t COLOR_PURPLE   = {60,  0,   60};
+#if CONFIG_HOMEHUB_VOICE
+// Listening for "Hey Muse": a faint blue where a connected ring would be dark.
+static const rgb_t COLOR_LISTENING = {0,  0,   8};
+#endif
+// A connected ring once its green has gone.
+static inline rgb_t connected_dark(void) {
+#if CONFIG_HOMEHUB_VOICE
+    if (s_wake_listening) return COLOR_LISTENING;
+#endif
+    return COLOR_OFF;
+}
 // The bench switch on for the connected central (led_status_set_bench): a blue double flash
 // 30/100/30 ms every 4 s, the lowest priority.
 static const rgb_t COLOR_BENCH    = {0,   0,   80};
@@ -442,7 +473,7 @@ static bool led_hw_init(void) {
     ESP_LOGI(TAG, "LED status ready: addressable RGB (GPIO=%d)", LED_STRIP_GPIO);
     return true;
 }
-#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
 static led_strip_handle_t s_strip = NULL;
 // Steady frames shown since the ring last turned green for "connected".
 static int s_connected_frames = 0;
@@ -466,9 +497,10 @@ static void led_hw_set_color(rgb_t c) {
     ring_fill(c);
 }
 
-// Connected: green for a moment, then dark until something happens.
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
 static void led_hw_set_connected(void) {
-    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
     if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
 }
 
@@ -492,8 +524,13 @@ static bool led_hw_init(void) {
     led_strip_rmt_config_t rmt_cfg = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = LED_STRIP_RMT_RES_HZ,
-        // Four RMT memory blocks, so the 12 LEDs go out without refills.
+        // Four RMT memory blocks, so the 12 LEDs go out without refills;
+        // eight blocks for the Satellite1's 24 LEDs.
+#if CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
+        .mem_block_symbols = 384,
+#else
         .mem_block_symbols = 192,
+#endif
     };
     if (err == ESP_OK) err = led_strip_new_rmt_device(&strip_cfg, &rmt_cfg, &s_strip);
     if (err != ESP_OK) {
@@ -502,6 +539,61 @@ static bool led_hw_init(void) {
     }
 
     ESP_LOGI(TAG, "LED status ready: %d addressable LED(s) (GPIO=%d)", RING_LEDS, RING_GPIO);
+    return true;
+}
+#elif CONFIG_HOMEHUB_LED_BACKEND_XVF3800
+// The XVF3800 drives the 12 WS2812 LEDs itself; this backend sends it colours.
+static int s_connected_frames = 0;
+static int s_effect = -1;
+static bool s_ring_powered;
+
+static void ring_effect(int effect) {
+    // The XMOS may still be booting at led_hw_init(): ask for ring power again
+    // once it answers.
+    if (!s_ring_powered) s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
+    if (effect != s_effect && xvf3800_led_effect((uint8_t)effect) == ESP_OK) {
+        s_effect = effect;
+    }
+}
+
+static void ring_show(const rgb_t *px) {
+    uint8_t rgb[RING_LEDS * 3];
+    for (int i = 0; i < RING_LEDS; i++) {
+        rgb[3 * i] = px[i].r;
+        rgb[3 * i + 1] = px[i].g;
+        rgb[3 * i + 2] = px[i].b;
+    }
+    if (xvf3800_led_ring(rgb, RING_LEDS) == ESP_OK) ring_effect(XVF3800_LED_RING);
+}
+
+static void ring_fill(rgb_t c) {
+    rgb_t px[RING_LEDS];
+    for (int i = 0; i < RING_LEDS; i++) px[i] = c;
+    ring_show(px);
+}
+
+static void led_hw_set_color(rgb_t c) {
+    s_connected_frames = 0;
+    if (xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK) ring_effect(XVF3800_LED_SOLID);
+}
+
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
+static void led_hw_set_connected(void) {
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
+    if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
+}
+
+static bool led_hw_init(void) {
+    if (xvf3800_init() != ESP_OK) {
+        ESP_LOGE(TAG, "XVF3800 I2C init failed");
+        return false;
+    }
+    s_ring_powered = xvf3800_ring_power(true) == ESP_OK;
+    (void)xvf3800_led_brightness(128);
+    (void)xvf3800_led_colour(0, 0, 0);
+    ring_effect(XVF3800_LED_SOLID);
+    ESP_LOGI(TAG, "LED status ready: XVF3800 12-LED ring (I2C 0x%02x)", XVF3800_I2C_ADDR);
     return true;
 }
 #elif CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306
@@ -1346,7 +1438,7 @@ static bool led_hw_init(void) {
 #endif
 
 #if !CONFIG_HOMEHUB_DISPLAY
-#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if !(CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
 static void led_hw_set_connected(void) {
     led_hw_set_color(COLOR_GREEN);
 }
@@ -1366,7 +1458,7 @@ static void led_hw_set_dimmed(rgb_t c, float level) {
 static void blink(rgb_t c, int on_ms, int off_ms) {
     led_hw_set_color(c);
     vTaskDelay(pdMS_TO_TICKS(on_ms));
-    led_hw_set_color(COLOR_OFF);
+    led_hw_set_color(connected_dark());   // between blinks, the listening cue if it listens (a reconnect)
     vTaskDelay(pdMS_TO_TICKS(off_ms));
 }
 
@@ -1392,7 +1484,7 @@ static void led_wait(int ms) {
 #endif
 }
 
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
 #define VOICE_FRAME_MS 40
 // Three 200 ms flashes.
 #define VOICE_ERROR_FRAMES 30
@@ -1431,7 +1523,20 @@ static bool voice_render(void) {
     float level = s_level;
     int volume = s_volume;
     bool show_volume = esp_timer_get_time() < s_volume_until;
+    bool wake_on = s_wake_on;
+    bool show_wake = esp_timer_get_time() < s_wake_until;
     xSemaphoreGive(s_mutex);
+    if (show_wake) {
+        // Listening on: the whole ring blue. Off: one blue LED at the top (a
+        // single LED goes dark).
+        rgb_t px[RING_LEDS] = {0};
+        for (int i = 0; i < RING_LEDS; i++) {
+            if (wake_on || (i == 0 && RING_LEDS > 1)) px[i] = COLOR_BLUE;
+        }
+        ring_show(px);
+        led_wait(VOICE_FRAME_MS);
+        return true;
+    }
     if (show_volume) {
         // Over any state; the state's animation picks up where it was.
         rgb_t px[RING_LEDS];
@@ -1526,7 +1631,7 @@ static void led_task(void *arg) {
         led_wait(200);
         continue;
 #endif
-#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
         if (voice_render()) {   // the voice states and the volume win over the bench cue
             s_prompt_shown = false;   // ...and over the update's confirm pattern: a press then isn't the update's
             continue;
@@ -1643,7 +1748,7 @@ bool led_status_init(void) {
 
     led_hw_set_color(COLOR_ORANGE);
     // 2026-09-20: increase margin; measured only 904 bytes free with a 2048-byte stack.
-#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+#if CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1
     // The RMT ring driver takes about 2 KB of the task's stack per frame.
     const uint32_t stack = 4096;
 #else
@@ -1707,6 +1812,21 @@ void led_status_show_volume(int percent) {
     xSemaphoreGive(s_mutex);
     if (s_task) xTaskNotifyGive(s_task);
 }
+
+void led_status_show_wake_word(bool on) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_wake_on = on;
+    s_wake_until = esp_timer_get_time() + VOICE_VOLUME_MS * 1000LL;
+    xSemaphoreGive(s_mutex);
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void led_status_set_wake_listening(bool on) {
+    if (s_wake_listening == on) return;
+    s_wake_listening = on;
+    if (s_task) xTaskNotifyGive(s_task);
+}
 #endif
 
 bool led_status_display_info(int *width, int *height) {
@@ -1743,10 +1863,11 @@ bool led_status_display_round(void) {
 #endif
 }
 
-void led_status_draw_done(void) {
+bool led_status_draw_done(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_HOMEHUB_DISPLAY_COMMANDS
     muse_ui_image_done();
 #endif
+    return true;
 }
 
 #if CONFIG_HOMEHUB_DISPLAY

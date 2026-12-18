@@ -579,6 +579,21 @@ u32 h264bsdCompareSeqParamSets(seqParamSet_t *pSps1, seqParamSet_t *pSps2)
                 return 1;
             }
         }
+#if H264BSD_LOWMEM || H264BSD_LIMITS
+        /* OPT: the VUI fields the low-memory modes and the limits read: the
+         * motion vector reach sizes the in-place margin, the reordering and
+         * DPB size decide what the DPB holds */
+        if (pSps1->vuiParametersPresentFlag &&
+            (pSps1->vuiParameters->bitstreamRestrictionFlag !=
+                 pSps2->vuiParameters->bitstreamRestrictionFlag ||
+             pSps1->vuiParameters->log2MaxMvLengthVertical !=
+                 pSps2->vuiParameters->log2MaxMvLengthVertical ||
+             pSps1->vuiParameters->numReorderFrames !=
+                 pSps2->vuiParameters->numReorderFrames ||
+             pSps1->vuiParameters->maxDecFrameBuffering !=
+                 pSps2->vuiParameters->maxDecFrameBuffering))
+            return 1;
+#endif
 
         return 0;
     }

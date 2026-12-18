@@ -542,8 +542,9 @@ int mg_audio_start_turn_held(void)
 	if (err) {
 		return err;
 	}
-	/* The clip format, so it can always become a clip; its own
-	 * change_data_type announces SBC at go-live, whatever audio_codec says
+	/* The default clip format, so it can always become a clip (an SBC clip
+	 * with CONFIG_MG_CLIP_LC3_16KBPS too: clip_info carries its codec); its
+	 * own change_data_type announces SBC at go-live, whatever audio_codec says
 	 * (both apps decode by the announced type). */
 	submit_gated(MG_AUDIO_LIVE, mg_data_type_audio_sbc, MG_AUDIO_DEFAULT_SAMPLE_RATE_HZ, 0,
 		     true, 0, true, MG_AUDIO_GATE_TURN);

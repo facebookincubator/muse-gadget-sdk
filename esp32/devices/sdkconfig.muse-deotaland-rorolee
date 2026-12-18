@@ -50,8 +50,6 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 # Button menu.
 CONFIG_LV_FONT_MONTSERRAT_12=y
-# Replies are mostly Chinese.
-CONFIG_MUSE_CJK_FONT=y
 
 # Screen off on battery: light sleep between button presses, as on the AIPI
 # (see sdkconfig.muse-aipi). The board's 32 kHz crystal (GPIO 15 and 16) is

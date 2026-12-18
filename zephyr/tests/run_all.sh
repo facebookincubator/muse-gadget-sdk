@@ -106,32 +106,31 @@ fi
 if [ "$what" = bsim ] || [ "$what" = all ]; then
 	echo "== bsim: building"
 	# gadget-lc3clips: offline clips in LC3 16 kb/s (CONFIG_MG_CLIP_LC3_16KBPS,
-	# off by default). gadget-homelink: the default node id
-	# (CONFIG_MG_NODE_ID_GADGET=n, as release images), set up end to end, with
-	# the board hooks' stand-in (bsim/hooks.conf: tests/board_hooks.c through
+	# off by default). gadget-hooks: set up end to end with the board hooks'
+	# stand-in (bsim/hooks.conf: tests/board_hooks.c through
 	# tests/app_ext.cmake and Kconfig.ext, the board's audio source,
 	# CONFIG_MG_SMP_GATE_BOARD).
 	bsim_build gadget "$app" -DEXTRA_CONF_FILE=tests/bsim/gadget.conf &&
 		bsim_build gadget-lc3clips "$app" -DEXTRA_CONF_FILE=tests/bsim/gadget.conf \
 			-DCONFIG_MG_CLIP_LC3_16KBPS=y &&
-		bsim_build gadget-homelink "$app" \
-			-DEXTRA_CONF_FILE="tests/bsim/gadget.conf;tests/bsim/hooks.conf" \
-			-DCONFIG_MG_NODE_ID_GADGET=n &&
+		bsim_build gadget-hooks "$app" \
+			-DEXTRA_CONF_FILE="tests/bsim/gadget.conf;tests/bsim/hooks.conf" &&
 		bsim_build central "$app/tests/bsim/central" &&
-		for s in offline setup offline-lc3clips setup_homelink; do
+		for s in offline setup offline-lc3clips setup-hooks; do
 			g=$out/gadget/zephyr/zephyr.exe
 			sc=$s
 			if [ "$s" = offline-lc3clips ]; then
 				g=$out/gadget-lc3clips/zephyr/zephyr.exe
 				sc=offline
-			elif [ "$s" = setup_homelink ]; then
-				g=$out/gadget-homelink/zephyr/zephyr.exe
+			elif [ "$s" = setup-hooks ]; then
+				g=$out/gadget-hooks/zephyr/zephyr.exe
+				sc=setup
 			fi
 			"$here/bsim/run.sh" "$g" "$out/central/zephyr/zephyr.exe" "$sc" 40 \
 				> "$out/bsim_$s.log" 2>&1 || fail=1
 			grep -E "INFO: \(|Test end|ERROR" "$out/bsim_$s.log" | sed 's/^d_0[01]: //'
 			tail -1 "$out/bsim_$s.log"
-			if [ "$s" = setup_homelink ]; then
+			if [ "$s" = setup-hooks ]; then
 				# The app called the board's hooks.
 				for h in "board hooks: reset cause" "board hooks: setup state: not set up" \
 					"board hooks: setup state: set up"; do

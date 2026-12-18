@@ -34,6 +34,8 @@ static char *s_display, *s_previous_display;
 static bool s_transition;
 static bool s_visible;
 static uint32_t s_revision;
+static uint32_t s_epoch;   /* the account the copy shown is from (muse_review_snapshot_t.epoch) */
+static uint32_t s_withdrawn;   /* muse_review_snapshot_t.withdrawn when the copy shown was taken */
 static muse_latest_reply_font_t s_font_for;
 #if LV_USE_SNAPSHOT
 static atomic_int s_bench_action;
@@ -83,8 +85,11 @@ static void load_reply(void)
         }
     }
     muse_review_snapshot_t snapshot;
+    memset(s_display, 0, MUSE_REVIEW_CAP);   /* nothing of an earlier copy stays past the new one */
     muse_review_snapshot(s_display, MUSE_REVIEW_CAP, &snapshot);
     s_revision = snapshot.revision;
+    s_epoch = snapshot.epoch;
+    s_withdrawn = snapshot.withdrawn;
     if (snapshot.available) {
         prepare_display(s_display, snapshot.shortened);
         lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
@@ -134,6 +139,8 @@ static void new_reply_cb(lv_event_t *event)
     s_previous_display = s_display;
     s_display = incoming;
     s_revision = snapshot.revision;
+    s_epoch = snapshot.epoch;
+    s_withdrawn = snapshot.withdrawn;
     /* Put the new answer before the old one. Offset the viewport by the same
      * amount, so tapping doesn't jump the text under the reader's finger.
      * Scrolling to zero then brings the new answer into view naturally. */
@@ -229,7 +236,13 @@ void muse_latest_reply_set_visible(bool visible)
         lv_anim_delete(s_scroll, scroll_reply);
         finish_transition(NULL);
     }
-    if (visible && !s_visible && (!s_display || !s_revision)) load_reply();
+    if (visible && !s_visible) {
+        muse_review_snapshot_t snapshot;
+        muse_review_snapshot(NULL, 0, &snapshot);
+        /* The kept answer forgotten (another account, muse_review_forget()): the copy shown goes with it, whatever
+         * the new account has stored since. */
+        if (!s_display || !s_revision || snapshot.epoch != s_epoch || snapshot.withdrawn != s_withdrawn) load_reply();
+    }
     s_visible = visible;
 }
 
@@ -256,6 +269,10 @@ void muse_latest_reply_tick(void)
     if (!s_visible || s_transition) return;
     muse_review_snapshot_t snapshot;
     muse_review_snapshot(NULL, 0, &snapshot);
+    if (snapshot.epoch != s_epoch || snapshot.withdrawn != s_withdrawn) {
+        load_reply();   /* forgotten while shown, or a reply in it taken back */
+        return;
+    }
     lv_obj_set_flag(s_new, LV_OBJ_FLAG_HIDDEN,
                     !snapshot.available || snapshot.revision == s_revision);
 }

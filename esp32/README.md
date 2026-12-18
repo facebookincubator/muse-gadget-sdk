@@ -92,9 +92,11 @@ commands outside the sandbox.
 This firmware is built with Espressif's ESP-IDF, **version 6.0.3**. Other
 versions aren't supported. If you already have it installed, skip ahead.
 
-On macOS, install the prerequisites first with `brew install cmake ninja
-dfu-util python3`. On Linux, follow
-[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup.html).
+Espressif's v6 guides lead with their new installer (EIM). These steps use the
+`install.sh` setup instead, which v6.0.3 still supports. On macOS, install the
+prerequisites first with `brew install cmake ninja dfu-util python3`. On Linux,
+follow
+[Espressif's prerequisites](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32c5/get-started/linux-macos-setup-legacy.html#for-linux-users).
 Then:
 
 ```sh
@@ -112,15 +114,25 @@ in it, then its `install.sh` again. Delete each build directory's generated
 
 ### 2. Build
 
-From this directory, set your SDK token, then build:
+Put your SDK token in its own file outside the repository, readable only by
+you: `~/.config/muse-gadgets/sdkconfig.sdk_token` (directory 0700, file
+0600), holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`. Never put it in
+a build directory's `sdkconfig`, in `idf.py menuconfig` or in a file in the
+repository. Then, from this directory:
 
 ```sh
-idf.py menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-idf.py build
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`.
+`build/muse-gadget.bin`. For another board, use its command or setup page
+from [Boards](#boards): `tools/board.sh` and `tools/muse/board.sh` add the
+file to every build when it's there (`MUSE_SDK_TOKEN_FRAGMENT` names another
+file), mask the token in their output, and replace the token a build
+directory was configured with when the file's differs. A build by hand keeps
+the token its directory was configured with: after changing the file, delete
+the `CONFIG_GADGET_SDK_TOKEN` line from its `sdkconfig`. An image built with
+the token holds it: don't share the image or its build directory.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -137,26 +149,35 @@ other than its current one.
 
 ### 3. Flash
 
-Plug in the board and flash it:
+Plug in the board. For the DevKitC-1 build in `build/`, flash it with:
 
 ```sh
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
 Replace the port with your board's. On macOS, `ls /dev/cu.usb*` lists the
-connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`. The
-monitor shows the device's log; press `Ctrl-]` to quit. If flashing can't
-connect, hold **BOOT**, tap **RESET**, release **BOOT**, and try again.
+connected ports; on Linux, look for `/dev/ttyACM*` or `/dev/ttyUSB*`, and if
+you can't open it, add yourself to the `dialout` group (`uucp` on some
+distributions) and log in again. The monitor shows the device's log; press
+`Ctrl-]` to quit. If flashing can't connect, hold **BOOT**, tap **RESET**,
+release **BOOT**, and try again.
 
-Reflashing keeps your pairing and Wi-Fi settings. To start completely fresh,
-run `idf.py -p PORT erase-flash` first.
+Flash any other board as [`devices/README.md`](devices/README.md) and its
+setup page say, and read them before the first flash: some boards need a backup
+or an erase first (the SenseCAP Watcher's factory data, the AI Passport's stock
+layout), and some have their own installer.
+
+Reflashing keeps your pairing and Wi-Fi settings. To start a DevKitC-1
+completely fresh, run `idf.py -p PORT erase-flash` first.
 
 ### 4. Set it up with Muse
 
-In the Muse app, turn on **Settings > Devices > Developer mode**, then add the
-device (**Settings > Devices > Add Device**, the **+** icon in the top right).
-It shows up as `MuseGadget-XXXXXX`. On boards with a status light, orange means
-ready for setup and blue means the app is waiting for button confirmation.
+In the Muse app, turn on **Allow community devices** under **Settings >
+Devices > Developer mode**, then add the device (**Settings > Devices > Add
+Device**, the **+** icon in the top right).
+It shows up as `MuseGadget-XXXXXX`. On boards with a status light, breathing
+orange means ready for setup and breathing blue means the app is waiting for
+button confirmation.
 When the device asks you to confirm, briefly press its pairing button. On
 display boards, follow the on-screen prompt instead: it may show a pairing code
 to enter in the app, or ask you to press the button.
@@ -166,6 +187,7 @@ not apply to it. Use the display and its BOOT button for setup.
 
 | Status light | What it means |
 |---|---|
+| Orange | Starting up, or the Muse app is connected for setup |
 | Orange, breathing | Ready for setup |
 | Blue, breathing | Press the button to confirm pairing |
 | Blue | Joining Wi-Fi and connecting to Muse |
@@ -225,8 +247,10 @@ error) after the keeper writes and reads back the value. Headless boards answer
 `saved` after readback; the change applies to subsequent cloud connections.
 
 The encrypted BLE `provision_v2` object optionally accepts the same `proxy`
-object. An absent field preserves the saved setting for that SSID; an explicit
-`{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
+object. An absent field preserves the saved setting for that SSID, unless the
+network changed between secured and not (open or OWE now, or the reverse): a
+proxy stays with the network it was set up for, so that one gets none. An
+explicit `{"type":"off"}` clears it. Invalid fields produce `error_invalid_proxy` before
 Wi-Fi or credentials change. The Muse phone app needs its own change to send
 this field. An `api_url`, `api_url_v2` or `noise_host` other than the Muse
 app's produces `error_invalid_host`, also before anything changes, unless the
@@ -277,8 +301,8 @@ the separate FreeInk UI.
 Boards marked UI run the full on-screen UI: an animated avatar, push-to-talk and
 settings. Audio and image support vary by board, so check the feature table in
 [`devices/`](devices). The others show status on a light, a ring or a simple
-status screen. The experimental reSpeaker XVF3800 profile uses app prompts and
-serial logs because its vendor LED ring is not a Muse status indicator.
+status screen. The experimental reSpeaker XVF3800 profile shows its status on the
+board's 12-LED ring, which the XVF3800 drives over I2C.
 
 | Board | What you get | Build it |
 |---|---|---|
@@ -296,12 +320,14 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-S3-ePaper-1.54G | Status on a 1.54" e-paper, four colours, push-to-talk | `tools/board.sh waveshare-s3-epaper-154g build` |
 | Seeed reTerminal E1001 | Status on a 7.5" e-paper, black and white images | `tools/board.sh reterminal-e1001 build` |
 | Seeed reTerminal E1002 | Status on a 7.3" e-paper, six-colour images | `tools/board.sh reterminal-e1002 build` |
+| Seeed reTerminal E1002, daily wake | The same, on battery: deep sleep outside a morning window (`docs/power/reterminal-e1002-daily-wake.md`) | `tools/board.sh reterminal-e1002-daily build` |
 | Seeed reTerminal E1003 | Status on a 10.3" e-paper, black and white images | `tools/board.sh reterminal-e1003 build` |
 | Seeed reTerminal Sticky (experimental) | 3.97" portrait e-paper UI on FreeInk, touch, PDM voice notes, battery, SD and SHT40 | `tools/board.sh reterminal-sticky build` |
 | Seeed reTerminal Sticky Link status (experimental) | 3.97" e-paper status screen and SHT40 only; no Muse UI | `tools/board.sh reterminal-sticky-link build` |
 | Home Assistant Voice Preview Edition | Status on the LED ring, push-to-talk, volume dial | `tools/board.sh home-assistant-voice build` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | Single RGB LED, BOOT push-to-talk; 16 kHz XMOS I2S required | [Setup](devices/seeed-respeaker-lite.md) |
-| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | No Muse status LED, BOOT push-to-talk; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | 12-LED ring, BOOT push-to-talk, opt-in "Hey Muse" wake word; 16 kHz I2S-slave XMOS 1.0.9 baseline | [Setup](devices/seeed-respeaker-xvf3800.md) |
+| FutureProofHomes Satellite1 (experimental) | 24-LED ring status, action push-to-talk, opt-in "Hey Muse" wake word; 48 kHz I2S | [Setup](devices/satellite1.md) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Waveshare ESP32-S3-Touch-LCD-1.85B | UI, touch, settings; push-to-talk and images (unverified) | `tools/muse/board.sh build 185b` |
@@ -323,12 +349,16 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-C6-Touch-AMOLED-1.8, BLE only | UI, push-to-talk to the Muse app over BLE, no Wi-Fi | `tools/muse/board.sh build c6ble` |
 | Seeed SenseCAP Watcher | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
 | [Seeed Wio Tracker L2 (IPS, experimental)](devices/seeed-wio-tracker-l2.md) | Touch UI, U/B push-to-talk, ES8311 speaker and ES7243E mic (hardware verification pending) | `tools/muse/board.sh build l2` |
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED Display, 2.05" module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED Display, 1.75" round module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED Display, 2.16" square module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Stack-Chan | UI, touch, PWR push-to-talk, settings, images, pan/tilt head and base LEDs | `tools/muse/board.sh build stackchan`, see [setup](devices/m5stack-stackchan.md) |
@@ -339,6 +369,7 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | Waveshare ESP32-S3-Touch-LCD-1.46 (also 1.46B, 1.46C) | UI, touch, hold-the-face or BOOT push-to-talk, settings, images | `tools/muse/board.sh build 146` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.43 | UI, touch, settings, images; no built-in audio | `tools/muse/board.sh build 143` |
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
+| LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
@@ -354,9 +385,10 @@ serial logs because its vendor LED ring is not a Muse status indicator.
 | DFRobot UNIHIKER K10 | UI, A push-to-talk, B menu, RGB status LEDs | [K10 setup](devices/dfrobot-unihiker-k10.md), `tools/muse/board.sh build k10` |
 | WeatherXM WG1200 | 4" 480×480 touch UI, text replies, buzzer, BMP390 + SX1262 LoRa weather sensors, images, dual-boot | [WG1200 setup](devices/wxm-wg1200.md), `tools/muse/board.sh build wg1200` |
 | OpenGND S1 | UI, touch, knob push-to-talk, volume crown, battery | `tools/muse/board.sh build opengnd-sku01` |
+| Waveshare ESP32-S3-RLCD-4.2 | UI on a 4.2" reflective LCD, BOOT push-to-talk, musegadgets BLE audio; voice unverified | `tools/muse/board.sh build rlcd42` |
 
-See [`devices/`](devices) for each board's hardware, features, and where to
-buy one.
+See [`devices/`](devices) for each board's hardware, features, and product
+page.
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
@@ -438,7 +470,8 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md)).
+and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
+or LVGL 9.6's own API, [`LVGL.md`](components/muse_apps/sdk/LVGL.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
 for one, and [`AGENTS.md`](AGENTS.md#webassembly-apps) how it works.
@@ -474,7 +507,11 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
-The wake word (off by default; no board overlay enables it) runs its model
+On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
+and listening is turned on over USB: the web flasher's Device settings, or
+`wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
+
+The wake word (off by default; on the full UI no board overlay enables it) runs its model
 with the ExecuTorch runtime and ESP-NN delegate
 and TensorFlow Lite Micro's microfrontend, which come from the ESP
 Component Registry only into builds with `MUSE_WAKEWORD_ENABLE`;
@@ -488,7 +525,7 @@ answer as captions (Voice PE and reSpeaker Lite replies show up in the Muse app)
 A talk press counts once it has been held 250 ms (the hold contract), timed
 from the press itself, on a lit screen or a dark one.
 From the key- or touch-down the mic records into a 400 ms pre-roll (360 ms on
-the Cardputer ADV and the AI Passport) with the red mic ring on, so the first
+the Cardputers ADV and v1.1 and the AI Passport) with the red mic ring on, so the first
 words are kept, and boards with a vibration motor buzz once the press counts.
 A shorter press is a tap: nothing is sent, and the screen hints "Hold to talk"
 (a tap on the home screen's hold region plays the happy animation instead).
@@ -512,14 +549,16 @@ Two things you can change:
 
 To talk with Muse live instead (experimental), turn on "Live voice calls with
 Muse" under Muse in `idf.py menuconfig` (`CONFIG_MUSE_REALTIME_VOICE`). It's
-offered on boards with the full UI and PSRAM and on the Voice PE and reSpeaker
-Lite. The DevKitC-1 and other boards without a mic and speaker don't have it,
-and builds without it don't change. With it on:
+offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
+Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
+speaker don't have it, and builds without it don't change. With it on:
 
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
-  speaker button (mute outside a call) in every build; red stays power. Use **Settings > Sound > Voice notes** for
+  speaker button (mute outside a call) with live calls and on the Muse Gadgets
+  BLE builds; the Wi-Fi build without live calls talks on blue and mutes on
+  yellow. Red stays power. Use **Settings > Sound > Voice notes** for
   the old note-and-text mode. Interrupting playback does not cancel detached
   background work, whose results may arrive later.
 - **Other boards:** tap the talk button to start a call, press again to hang up;
@@ -527,12 +566,16 @@ and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
+- When you hang up, the "Call ended" message clears ten seconds after it is
+  first on show (a screen that was covered, by Settings say, shows it whole on
+  return). A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the
   connection drops mid-call, the gadget ends that call on Muse when it
   reconnects (not after a power loss or restart: Muse ends it a minute or so
-  later).
+  later, unless the platform keeps it with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL`).
 - On the Voice PE, the mute switch hangs up, and nothing the mic picked up
   after it went on is sent.
 - Muse doesn't say hello unless you turn that on
@@ -662,18 +705,35 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
+  One table row is ours: [`components/minimp3/README.md`](components/minimp3/README.md) says which.
 - [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
   Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
 - [`main/pixel_font.c`](main/pixel_font.c), the Adafruit GFX font, is
   BSD-2-Clause, as its header says.
+- [`tests/vectors/lvgl/transform_rows_9.6.0.c`](tests/vectors/lvgl/transform_rows_9.6.0.c)
+  and [`image_area_9.6.0.c`](tests/vectors/lvgl/image_area_9.6.0.c), LVGL
+  9.6.0's image-transform row walks and `lv_image_buf_get_transformed_area`,
+  kept verbatim as the fixtures for
+  [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), are MIT
+  and retain LVGL's notice.
+- [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
+  [`snapshot_9.6.0.c`](tests/vectors/lvgl/snapshot_9.6.0.c) and
+  [`display_9.6.0.c`](tests/vectors/lvgl/display_9.6.0.c), LVGL 9.6.0's
+  `src/draw/lv_draw_buf.c`, `src/draw/snapshot/lv_snapshot.c` and
+  `src/display/lv_display.c`, kept verbatim as the fixtures for
+  [`cmake/lvgl_draw_buf_fix.cmake`](cmake/lvgl_draw_buf_fix.cmake), are MIT and
+  retain LVGL's notice.
 - [`components/muse/boards/echoear_display_init.h`](components/muse/boards/echoear_display_init.h),
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
 - [`main/epd_ssd1677.c`](main/epd_ssd1677.c), the reTerminal Sticky SSD1677
-  driver based on the Seeed-reTerminal-E10xx-Firmware refresh sequence (the
-  Sticky's Link status profile), is MIT and retains the source's copyright and
-  license notice.
+  and SSD2677 driver based on the Seeed-reTerminal-E10xx-Firmware refresh
+  sequences (the Sticky's Link status profile), is MIT and retains the source's
+  copyright and license notice.
+- [`components/muse/eink/freeink_idf_shim/SPI.h`](components/muse/eink/freeink_idf_shim/SPI.h),
+  FreeInk's ESP-IDF `SPI.h` with two accessors added, is MIT and retains
+  FreeInk's notice.
 - [`main/uc8179_gray4_lut.h`](main/uc8179_gray4_lut.h) adapts the Seeed_GFX2
   UC8179 four-gray waveforms and retains the MIT license and copyright notice.
 - [`main/epd_it8951.c`](main/epd_it8951.c), the reTerminal E1003 IT8951
@@ -722,15 +782,22 @@ their upstream licenses:
 - [`components/muse/boards/waveshare_s3_185b_init.h`](components/muse/boards/waveshare_s3_185b_init.h),
   the Waveshare 1.85B panel initialization tables from Waveshare's BSP, is
   Apache-2.0, as its header says.
+- [`components/muse/boards/waveshare_s3_rlcd42_init.h`](components/muse/boards/waveshare_s3_rlcd42_init.h),
+  the Waveshare RLCD-4.2 panel initialization sequence from Waveshare's
+  example for the board, is Apache-2.0, as its header says.
 - The CO5300 initialization sequence in
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
-  the font embedding exception), Noto Sans SC (SIL OFL 1.1) and Montserrat
-  Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat Medium
-  and SemiBold (SIL OFL 1.1); see its README.
+  the font embedding exception; see
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
+  Sans SC (SIL OFL 1.1; see
+  [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
+  Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
+  Medium and SemiBold (SIL OFL 1.1; see
+  [`LICENSE-montserrat.txt`](components/muse/fonts/LICENSE-montserrat.txt)); see its README.
 - [`components/muse/fonts/muse_font_emoji_16.c`](components/muse/fonts/muse_font_emoji_16.c),
   the captions' emoji (`CONFIG_MUSE_EMOJI`), are 190 Twemoji v16.0.1 graphics
   by Twitter, Inc, jdecked and other contributors, scaled to 16 px: CC-BY 4.0.
@@ -739,7 +806,8 @@ their upstream licenses:
 - [`main/fonts/epaper_154g_caption_font.h`](main/fonts/epaper_154g_caption_font.h),
   the Waveshare 1.54G's reply font, is a subset of GNU Unifont 16.0.04 (SIL OFL
   1.1, or GPL-2.0+ with the font embedding exception); see
-  [`main/fonts/README.md`](main/fonts/README.md).
+  [`main/fonts/README.md`](main/fonts/README.md) and
+  [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt).
 - [`components/muse/eink/fonts/`](components/muse/eink/fonts/), the e-ink UI's
   fonts, are subsets of Montserrat (SIL OFL 1.1), unscii (public domain) and
   Font Awesome 5 Free (SIL OFL 1.1); see its README.
@@ -758,6 +826,13 @@ their upstream licenses:
   ([`cmake/avatar_webp.cmake`](cmake/avatar_webp.cmake)), is BSD-3-Clause
   under Google's copyright, with Google's patent grant. See
   [`licenses/libwebp.txt`](licenses/libwebp.txt).
+- libopus 1.6.1's CELT encoder and decoder, built in with the opt-in Opus over
+  musegadgets BLE (`CONFIG_MUSE_GADGET_BLE_OPUS`) from the release archive
+  fetched at build time and checked against its SHA-256
+  ([`components/libopus/opus_config.cmake`](components/libopus/opus_config.cmake)),
+  are BSD-3-Clause under Xiph.Org's and the other contributors' copyright,
+  with the patent licenses its `COPYING` names. See
+  [`licenses/libopus.txt`](licenses/libopus.txt).
 - [`components/muse_wakeword/models/hey_muse.pte`](components/muse_wakeword/models),
   the opt-in wake word model, was trained for this SDK on public-domain, CC0
   and CC BY data; [`ATTRIBUTION.md`](components/muse_wakeword/models/ATTRIBUTION.md)
@@ -782,6 +857,12 @@ their upstream licenses:
   regression corpus, holds frames of an x264 encode of Big Buck Bunny
   (c) 2008 Blender Foundation, CC BY 3.0; see its
   [`README.md`](tests/vectors/h264/regress/README.md).
+- [`../xplat/mg_link_setup/third_party/micro-ecc`](../xplat/mg_link_setup/third_party/micro-ecc),
+  the P-256 code that `tests/test_muse_passcode.py` builds with
+  `xplat/mg_link_setup`'s builtin crypto backend (the firmware doesn't build
+  it), is kmackay/micro-ecc at `541b3a78`, BSD-2-Clause under Kenneth
+  MacKay's copyright. See
+  [`LICENSE.txt`](../xplat/mg_link_setup/third_party/micro-ecc/LICENSE.txt).
 
 - The OLIGHKER [`card_font.h`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h)
   and [`epd420_cjk.bin`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin)

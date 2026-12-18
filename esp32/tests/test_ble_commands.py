@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ class BleCommandsTest(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             built = subprocess.run(
                 [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-D_DEFAULT_SOURCE", "-DCJSON_NESTING_LIMIT=16",
                  "-I", str(ROOT / "tests" / "ble_commands_fakes"),
                  "-I", str(ROOT / "main"), "-I", str(JSON),

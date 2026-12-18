@@ -19,9 +19,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +38,7 @@ class WsMaskTest(unittest.TestCase):
                 binary = Path(tmp) / "ws_mask"
                 built = subprocess.run(
                     [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", opt,
-                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                     *sanitizer_flags(),
                      "-I", str(ROOT / "main"), str(ROOT / "tests" / "ws_mask_harness.c"),
                      "-o", str(binary)],
                     capture_output=True, text=True)

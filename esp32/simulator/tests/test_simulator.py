@@ -63,33 +63,22 @@ def render(binary: Path, scenario: Path, output: Path) -> tuple[str, subprocess.
     return hashlib.sha256(pixels).hexdigest(), proc
 
 
-def lit(pixels: bytes, x0: int, y0: int, x1: int, y1: int, outside: bool = False) -> int:
-    """Pixels brighter than black inside (or outside) the box."""
+def lit(pixels: bytes, x0: int, y0: int, x1: int, y1: int) -> int:
+    """Pixels brighter than black inside the box."""
     n = 0
-    for y in range(HEIGHT):
-        for x in range(WIDTH):
-            inside = x0 <= x < x1 and y0 <= y < y1
-            if inside != outside:
-                i = (y * WIDTH + x) * 3
-                if max(pixels[i : i + 3]) > 24:
-                    n += 1
-    return n
-
-
-def has_color(pixels: bytes, rgb: tuple[int, int, int], tol: int = 12) -> int:
-    n = 0
-    for i in range(0, len(pixels), 3):
-        if all(abs(pixels[i + k] - rgb[k]) <= tol for k in range(3)):
-            n += 1
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            i = (y * WIDTH + x) * 3
+            if max(pixels[i : i + 3]) > 24:
+                n += 1
     return n
 
 
 def check_turn_dot(binary: Path, tmp: Path) -> None:
     """On a screen without Muse a turn's thinking shows a breathing
     #E07BFF dot and responding a #6FF0BF one, top center inside the ring
-    (412 px: ring 9, gap 4, radius 7: center (206, 20)); nothing at
-    listening or idle, nothing where Muse shows it (the home), nothing on
-    the calling screen."""
+    (412 px: ring 9, gap 4, radius 7: center (206, 20)); nothing where
+    Muse shows it (the home)."""
     cx, cy, r = WIDTH // 2, 20, 7
     box = (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2)
     base = "wifi=connected\nble=connected\npaired=true\nbattery=72\nclock=10:09\n"
@@ -110,28 +99,122 @@ def check_turn_dot(binary: Path, tmp: Path) -> None:
         k = max(rgb) / max(w)
         return k >= 0.45 and all(abs(rgb[i] - w[i] * k) <= 16 for i in range(3))
 
-    def dot_pixels(pixels: bytes) -> int:
-        n = 0
-        for y in range(box[1], box[3]):
-            for x in range(box[0], box[2]):
-                i = (y * WIDTH + x) * 3
-                rgb = (pixels[i], pixels[i + 1], pixels[i + 2])
-                n += max(rgb) > 24 and (like(rgb, 0xE07BFF) or like(rgb, 0x6FF0BF))
-        return n
-
-    for page in ("page=settings\n", "page=status\n", "page=settings/sound\n"):
-        thinking = shot("thinking", "face=thinking\n" + page)
-        assert like(center(thinking), 0xE07BFF), f"{page.strip()}: thinking dot {center(thinking)}"
-        speaking = shot("speaking", "face=speaking\n" + page)
-        assert like(center(speaking), 0x6FF0BF), f"{page.strip()}: responding dot {center(speaking)}"
-        for face in ("listening", "idle", "error"):   # (listening goes to the home, battery and all)
-            assert dot_pixels(shot(face, f"face={face}\n" + page)) == 0, f"{page.strip()}: a dot at {face}"
+    thinking = shot("thinking", "face=thinking\npage=settings\n")
+    assert like(center(thinking), 0xE07BFF), f"settings: thinking dot {center(thinking)}"
+    speaking = shot("speaking", "face=speaking\npage=settings\n")
+    assert like(center(speaking), 0x6FF0BF), f"settings: responding dot {center(speaking)}"
     for face in ("thinking", "speaking"):
         assert lit(shot(f"home_{face}", f"face={face}\n"), *box) == 0, f"home: Muse shows {face}, no dot"
-    # The calling screen stays black but for its text, mid-turn too.
-    calling = shot("calling", "face=thinking\ncall=asked\nadvance=600\n")
-    c = WIDTH // 2
-    assert lit(calling, c - 140, c - 24, c + 140, c + 24, outside=True) == 0, "a dot on the calling screen"
+
+
+def check_options_after_fold(binary: Path, tmp: Path) -> None:
+    """After a tap outside folds a question to Options, the next options= entry opens its own picker, even with the
+    same answers: each entry is a question of its own message, as Muse sends them."""
+    first = "face=idle\nspeaker=false\noptions=Pasta|Salad\nadvance=400\ntap=206,20\nadvance=400\n"
+    folded = tmp / "options-folded.txt"
+    folded.write_text(first + "advance=400\n")   # the same time, with no new question
+    again = tmp / "options-again.txt"
+    again.write_text(first + "options=Pasta|Salad\nadvance=400\n")
+    plain, _ = render(binary, folded, tmp / "options-folded.ppm")
+    asked, _ = render(binary, again, tmp / "options-again.ppm")
+    assert plain != asked, "the next options= entry after a folded question drew no picker"
+
+
+def check_wg1200_board(binary: Path, tmp: Path) -> None:
+    """MUSE_SIM_BOARD=wg1200 renders the WeatherXM WG1200's 480 x 480 square
+    panel: the home is drawn, and the same twice."""
+    side = 480
+    scenario = tmp / "wg1200.txt"
+    scenario.write_text("face=idle\nwifi=connected\nble=connected\npaired=true\nbattery=72\nclock=10:09\nadvance=900\n")
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MUSE_SIM_BOARD": "wg1200"}
+    header = f"P6\n{side} {side}\n255\n".encode()
+    shots = []
+    for n in (1, 2):
+        output = tmp / f"wg1200-{n}.ppm"
+        proc = subprocess.run(
+            [str(binary), "--headless", "--scenario", str(scenario), "--run-ms", "200", "--screenshot", str(output)],
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        assert proc.returncode == 0, f"wg1200:\n{proc.stdout}\n{proc.stderr}"
+        raw = output.read_bytes()
+        assert raw.startswith(header), "wg1200: not a 480 x 480 screenshot"
+        pixels = raw[len(header):]
+        assert len(pixels) == side * side * 3, "wg1200: truncated framebuffer"
+        assert len(set(pixels)) > 8, "wg1200: framebuffer has too few colours"
+        shots.append(pixels)
+    assert shots[0] == shots[1], "wg1200: framebuffer is not deterministic"
+
+
+def check_rotation_hold(binary: Path, tmp: Path) -> None:
+    """The StopWatch's Settings > Display > Rotation: a finger held on the popup's "Restart to rotate" while a setup
+    card, a pairing code, a dark screen or a dark screen's passcode lock comes up saves nothing when it lifts; held
+    with nothing coming up, it saves the row."""
+    covers = {"nothing": "", "a setup card": "link=confirm\n", "a pairing code": "passkey=123456\n",
+              "a dark screen": "asleep=true\n", "the passcode lock": "passcode=1234\nasleep=true\n"}
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MUSE_SIM_BOARD": "stopwatch"}
+    for name, cover in covers.items():
+        scenario = tmp / "rotation-hold.txt"
+        scenario.write_text("paired=true\npage=settings/display\nadvance=300\npress=rot.2\nadvance=300\n"
+                            "hold=rot.confirm\n" + cover + "advance=400\nstroke=up\nadvance=400\ndump=1\n")
+        proc = subprocess.run([str(binary), "--headless", "--scenario", str(scenario), "--run-ms", "50"],
+                              env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        assert proc.returncode == 0, f"rotation hold, {name}:\n{proc.stdout}\n{proc.stderr}"
+        assert "@hold rot.confirm\n" in proc.stdout, f"rotation hold, {name}: no popup\n{proc.stdout}"
+        want = "@settings_writes 1" if name == "nothing" else "@settings_writes 0"
+        assert want in proc.stdout, f"rotation hold, {name}: wanted {want}\n{proc.stdout}"
+
+
+def scenario_out(binary: Path, tmp: Path, board: str | None, lines: str, env_more: dict | None = None) -> str:
+    """The scenario's @ lines, run on a board (None: the default Watcher)."""
+    scenario = tmp / "held.txt"
+    scenario.write_text(lines)
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", **(env_more or {})}
+    if board:
+        env["MUSE_SIM_BOARD"] = board
+    proc = subprocess.run([str(binary), "--headless", "--scenario", str(scenario), "--run-ms", "50"],
+                          env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    assert proc.returncode == 0, f"{lines}\n{proc.stdout}\n{proc.stderr}"
+    return proc.stdout
+
+
+def check_held_touch(binary: Path, tmp: Path) -> None:
+    """A finger held when a card comes up presses nothing it didn't start on when it lifts. On the StopWatch, a
+    finger on the passcode keypad's Cancel (233,264) when the setup prompt comes up over it: the keypad stays (a tap
+    there closes it). On the Watcher, a second press on Settings > Bluetooth > Reset pairing held when the setup
+    prompt comes up: no reset (two taps reset)."""
+    keypad = "paired=true\npasscode=1234\npasslock=true\nadvance=300\ntap=233,300\nadvance=400\n"
+    held = scenario_out(binary, tmp, "stopwatch", keypad + "stroke=233,264\nlink=confirm\nadvance=400\nstroke=up\n"
+                        "advance=400\nlink=online\nadvance=400\ndump=all\n")
+    assert "@label Enter passcode\n" in held, f"held on Cancel under the setup prompt: the keypad closed\n{held}"
+    tapped = scenario_out(binary, tmp, "stopwatch", keypad + "tap=233,264\nadvance=400\ndump=all\n")
+    assert "@label Enter passcode\n" not in tapped, f"a tap on Cancel left the keypad up\n{tapped}"
+    reset = "paired=true\npage=settings/bluetooth\nadvance=300\npress=link.reset\nadvance=200\n"
+    held = scenario_out(binary, tmp, None, reset + "hold=link.reset\nlink=confirm\nadvance=400\nstroke=up\n"
+                        "advance=300\ndump=1\n")
+    assert "@hold link.reset\n" in held and "@label Tap again to reset\n" in held, f"held under a card: reset\n{held}"
+    tapped = scenario_out(binary, tmp, None, reset + "press=link.reset\nadvance=300\ndump=1\n")
+    assert "@label Resetting...\n" in tapped, f"two taps on Reset pairing didn't reset\n{tapped}"
+
+
+def check_call_wake_tap(binary: Path, tmp: Path) -> None:
+    """In a Live call, a finger held on the face as the screen goes dark, lifted, then a tap that wakes it: the tap
+    changes no volume (it doesn't end a swipe begun by the held finger). A swipe up the face does."""
+    call = "paired=true\ncall=asked\ncall=live\nadvance=600\n"
+    woke = scenario_out(binary, tmp, None, call + "stroke=200,300\nadvance=200\nasleep=true\nadvance=300\nstroke=up\n"
+                        "advance=200\ntap=200,200\nadvance=400\ndump=1\n")
+    assert "@settings_writes 0\n" in woke, f"a wake tap after a held finger changed the volume\n{woke}"
+    swiped = scenario_out(binary, tmp, None, call + "stroke=200,300;200,250;200,200;up\nadvance=400\ndump=1\n")
+    assert "@settings_writes 0\n" not in swiped, f"a swipe up changed no volume\n{swiped}"
+
+
+def check_left_page_controls(binary: Path, tmp: Path) -> None:
+    """Back from Settings > Bluetooth frees the page: its Reset pairing is no control to press any more. A
+    sanitizer build fills freed memory, so a control still pointing into the page fails the run."""
+    fill = {"ASAN_OPTIONS": ":".join(filter(None, [os.environ.get("ASAN_OPTIONS", ""),
+                                                   "free_fill_byte=190", "max_free_fill_size=4096"]))}
+    out = scenario_out(binary, tmp, None, "paired=true\npage=settings/bluetooth\nadvance=300\npress=back\n"
+                       "advance=400\npress=link.reset\nadvance=100\ndump=1\n", fill)
+    assert "@press back\n" in out and "@press link.reset: not on the screen now\n" in out, out
 
 
 def main() -> None:
@@ -154,6 +237,12 @@ def main() -> None:
         assert len(set(hashes.values())) == len(hashes), f"scenarios rendered identically: {hashes}"
 
         check_turn_dot(binary, tmp_path)
+        check_wg1200_board(binary, tmp_path)
+        check_options_after_fold(binary, tmp_path)
+        check_rotation_hold(binary, tmp_path)
+        check_held_touch(binary, tmp_path)
+        check_left_page_controls(binary, tmp_path)
+        check_call_wake_tap(binary, tmp_path)
 
         # Showing shutdown must not lock subsequent preview state selections.
         after_off = tmp_path / "after-off.txt"

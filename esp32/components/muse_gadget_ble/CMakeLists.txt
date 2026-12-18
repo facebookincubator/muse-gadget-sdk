@@ -17,7 +17,7 @@
 # README.md. Without the option it builds nothing; its headers stay available
 # so callers compile unchanged.
 set(protocols "../../../protocols")
-set(portable "../../../portable")
+set(xplat "../../../xplat")
 if(CONFIG_MUSE_GADGET_BLE_AUDIO)
     set(srcs "haptics/mg_haptics.c" "haptics/mg_haptic_test.c" "mg_ble.c" "mg_linkpol.c" "mg_voice.c" "mg_proto.c" "mg_codec.c" "mg_route.c" "mg_queue.c" "mg_play.c" "mg_chain.c"
         "mg_resample.c" "mg_token_proof.c" "mg_unlock.c" "mg_ui.c" "mg_lct.c" "mg_lct_fmt.c" "mg_session.c"
@@ -25,13 +25,19 @@ if(CONFIG_MUSE_GADGET_BLE_AUDIO)
         # seal, vendored unchanged, on this component's token proof crypto;
         # and the credentials-only device session (layer 2) a Wi-Fi
         # gadget runs (mg_proto.c, cfg.creds_session).
-        "${portable}/mg_device_session/src/mg_session_seal.c" "mg_seal_crypto.c"
-        "${portable}/mg_device_session/src/mg_device_session.c")
+        "${xplat}/mg_device_session/src/mg_session_seal.c" "mg_seal_crypto.c"
+        "${xplat}/mg_device_session/src/mg_device_session.c")
     # Which link closes our code asked for: a 0x216 disconnect without one was NimBLE's own (mg_link_close.h).
     list(APPEND srcs "mg_link_close.c")
+    # Links whose own GATT request went unanswered, in a row, are a dead host (mg_link_answer.h).
+    list(APPEND srcs "mg_link_answer.c")
     set(mg_link_close 1)
     if(CONFIG_MUSE_GADGET_BLE_HID)
         list(APPEND srcs "mg_hogp.c")
+    endif()
+    if(CONFIG_MUSE_GADGET_BLE_OPUS)
+        # Opus (mg_opus.h) over libopus's CELT layer (components/libopus), and its check (>opus.bench).
+        list(APPEND srcs "mg_opus.c" "mg_opus_bench.c")
     endif()
     if(CONFIG_MUSE_GADGET_BLE_SMP)
         # Firmware updates over BLE (MCUmgr SMP): the SMP
@@ -52,12 +58,20 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include" ${protocols}
-    PRIV_INCLUDE_DIRS "." "smp" "haptics" "seal" "${portable}/mg_device_session/include"
+    PRIV_INCLUDE_DIRS "." "smp" "haptics" "seal" "${xplat}/mg_device_session/include"
     LDFRAGMENTS "linker.lf"   # CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM
     REQUIRES muse_vstream   # video: the receive ring every transport shares (mg_video.h)
-    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 muse_restart muse_image_id
+    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
                  secure_random   # every security draw (op_random, unlock_rng)
 )
+if(CONFIG_MUSE_GADGET_BLE_OPUS)
+    # mg_opus.c calls libopus's CELT layer (celt.h, not part of its public API): built with the
+    # library's own configuration, which only this file sees, from the release components/libopus fetched.
+    include("${CMAKE_CURRENT_LIST_DIR}/../libopus/opus_config.cmake")
+    mg_opus_fetch()
+    set_source_files_properties(mg_opus.c PROPERTIES COMPILE_DEFINITIONS "${MG_OPUS_DEFS}"
+                                INCLUDE_DIRECTORIES "${MG_OPUS_INCLUDES}")
+endif()
 if(srcs)
     # mg_session_cap_sealed_clear in layer 2 too, as mg_ble.c's MG_SEALED_CLEAR.
     if(CONFIG_MUSE_GADGET_SEALED_CLEAR)

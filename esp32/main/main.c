@@ -34,6 +34,7 @@
 #include "error_report.h"
 #endif
 #include "link_events.h"
+#include "reset_reason.h"
 #if CONFIG_MUSE_POWER_TEST
 #include "muse_power_test.h"
 #endif
@@ -111,7 +112,7 @@ void app_main(void) {
 #if CONFIG_HOMEHUB_SUPPORT_BUG_REPORT
     if (!diagnostic_log_init()) {
         ESP_LOGW("link.main",
-                 "support log capture disabled: PSRAM unavailable");
+                 "support log capture disabled: no PSRAM or no memory");
     }
 #endif
     if (!link_events_init()) {
@@ -123,6 +124,10 @@ void app_main(void) {
     muse_boot_mark("app_main");
     ESP_LOGI("link.main", CONFIG_GADGET_PRODUCT_NAME " starting");
     muse_restart_log_boot("link.main");   /* how it began: an intentional restart, a crash, power-on */
+    muse_restart_why_t why;
+    bool planned = muse_restart_boot_intentional(&why, NULL);
+    link_events_record(LINK_EVENT_BOOT, "reset=%s%s%s", reset_reason_name(esp_reset_reason()),
+                       planned ? " planned=" : "", planned ? muse_restart_why_name(why) : "");
     /* Before any app code: a crash loop escapes to the ROM's download
      * mode (USB host attached) or SAFE mode (no Muse UI or audio; BLE setup
      * and update stay). CONFIG_MUSE_BOOTGUARD, muse_bootguard.h. */

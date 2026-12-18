@@ -49,7 +49,7 @@ typedef void (*image_fetch_done_cb)(const image_fetch_result_t *result, void *us
 #define IMAGE_FETCH_DEFAULT_ROW 0
 #endif
 
-// Download an image over HTTP(S) and draw it as it arrives, starting at
+// Download an image over HTTPS and draw it as it arrives, starting at
 // `row`, with the status on top. Takes a baseline JPEG, shrunk 1/2, 1/4 or
 // 1/8 as needed to fit and centred across, or raw RGB565 (high byte first)
 // in whole screen-width rows. On boards with the full UI, `row` may also be

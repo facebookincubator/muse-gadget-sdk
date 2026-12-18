@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -48,7 +49,7 @@ class MirrorAudio(unittest.TestCase):
                 (folder / name).write_text(text)
             exe = folder / 'audio-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(MUSE), '-I' + str(MIRROR), str(MIRROR / 'muse_mirror_audio.c'), str(MUSE / 'muse_adpcm.c'),
                 str(ROOT / 'tests/muse_mirror_audio_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True,
@@ -104,7 +105,7 @@ int main(int argc, char **argv) {
             (folder / 'main.c').write_text(main)
             exe = folder / 'adpcm'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(MUSE), '-I' + str(MIRROR), str(MIRROR / 'muse_mirror_audio.c'), str(MUSE / 'muse_adpcm.c'), str(folder / 'main.c'),
                 '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True,

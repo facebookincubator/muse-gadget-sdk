@@ -75,18 +75,19 @@ export function sha256Hex(bytes) {
 
 // ---- Masking secrets: esp32/tools/redact.py's rule, line for line ----------
 
-// JSON keys whose values are secrets (redact.py SECRET_KEYS).
-const SECRET_KEYS = [
-  "sdk_token", "access_token", "refresh_token", "auth_token", "device_token", "token",
-  "hatch_token", "password", "passphrase", "psk", "wifi_password", "proof_key", "secret",
-].sort();
+// JSON keys whose values are secrets: redact.py's SECRET_KEY_PATTERN, the same
+// text (a token, secret, password, passphrase or PSK, or a named key or
+// scalar, any of them with _hex).
+export const SECRET_KEY_PATTERN =
+  "(?:[a-z0-9]+_)*(?:token|secret|password|passphrase|psk)(?:_hex)?" +
+  "|(?:[a-z0-9]+_)+(?:key|scalar)(?:_hex)?";
 
 const SDK_TOKEN = /mgst_[A-Za-z0-9_-]{4,}/g;
 const BEARER = /\b(Bearer\s+(?:hatch_refresh:)?|hatch_refresh:)([A-Za-z0-9._~+/=-]{8,})/g;
 // A value runs to its own closing quote, past escaped ones and the other
 // quote; one never closed is masked to the end of its line.
 const JSON_FIELD = new RegExp(
-  `(["'](?:${SECRET_KEYS.join("|")})["']\\s*:\\s*)(?:"((?:[^"\\\\\\r\\n]|\\\\.)*)("?)|'((?:[^'\\\\\\r\\n]|\\\\.)*)('?))`,
+  `(["'](?:${SECRET_KEY_PATTERN})["']\\s*:\\s*)(?:"((?:[^"\\\\\\r\\n]|\\\\.)*)("?)|'((?:[^'\\\\\\r\\n]|\\\\.)*)('?))`,
   "gi",
 );
 const CONSOLE_SET = /((?:^|[>\s])(?:sdk_token|hatch\.token\+?|token)=)(\S+)/gi;

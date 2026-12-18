@@ -20,6 +20,9 @@
 extern "C" {
 #endif
 
+// The crash-report interface main calls. error_report.c implements it, unless
+// a product names its own component in PRODUCT_ERROR_REPORT_COMPONENT.
+
 // Call once at boot, before any task that can send. If the previous boot ended
 // in a panic, watchdog, brownout, power-glitch, CPU-lockup or eFuse reset,
 // queues one summary of it in place of any still queued, then arms the
@@ -28,13 +31,13 @@ extern "C" {
 // power loss discards it.
 void error_report_init(void);
 
-// The queued link.error_report message as heap JSON the caller frees, or NULL
-// when nothing is queued. It stays queued until error_report_mark_sent().
+// The queued link.error_report message as cJSON's printed text, which the
+// caller frees with cJSON_free, or NULL when nothing is queued. It stays queued until error_report_mark_sent().
 char *error_report_pending_json(void);
 void error_report_mark_sent(void);
 
-// Drops a queued report unsent. A factory reset calls it, since the device may
-// change hands; nothing may be sending the report at the time.
+// Drops a queued report unsent. A factory reset and an unpair call it, since
+// the device may change hands; nothing may be sending the report at the time.
 void error_report_discard(void);
 
 // Panic-handler entry: stores into retained RAM without locking, logging or

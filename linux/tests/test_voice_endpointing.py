@@ -64,7 +64,7 @@ def test_automatic_endpointing_preserves_caller_item_and_actual_playback(quiet, 
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic", mic_threshold=500)
+            call = VoiceCall(session, device_id="gadget-synthetic", mic_threshold=500)
             task = asyncio.create_task(call.run(microphone(), output, realtime_input=realtime))
             media, start = await admit(vm)
             assert base64.b64decode((await next_event(vm))["audio"]) == TONE
@@ -99,7 +99,7 @@ def test_unlinked_committed_item_cannot_alias_current_speech():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(silent_source(), output))
             media, start = await admit(vm)
             events = [speech("caller"), transcript("caller"), committed("manual-item")]

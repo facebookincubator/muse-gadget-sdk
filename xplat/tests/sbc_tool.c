@@ -157,6 +157,8 @@ static int digest(void)
         struct sbc_frame fr = frame_of(cfg[c].msbc, cfg[c].nblocks, cfg[c].bitpool);
         int ns = fr.nblocks * fr.nsubbands;
         for (int kind = 0; kind < SIG_KINDS; kind++) {
+            if (kind == 1)
+                continue;   /* +-1 LSB codes the same bits as silence (kind 0) in every configuration */
             for (int i = 0; i < NF * ns; i++)
                 in[i] = sig_sample(kind, i, 16000);
             int size = run(fr, in, NF, out, stream);

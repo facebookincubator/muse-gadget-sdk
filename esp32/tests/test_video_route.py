@@ -49,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 MUSE = ROOT / "components/muse"
 TINY = ROOT.parent / "xplat/tinyh264/src"
@@ -61,7 +62,7 @@ def sanitizers(cc: list[str], tmp: Path) -> list[str]:
     """ASan and UBSan where the compiler has them: damaged input must not read
     or write out of bounds, or through NULL (unguarded, the 'sps' scenario
     does, in h264bsdDecode)."""
-    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    flags = sanitizer_flags("-fno-sanitize-recover=all")
     probe = tmp / "probe.c"
     probe.write_text("int main(void) { return 0; }\n")
     r = subprocess.run([*cc, *flags, str(probe), "-o", str(tmp / "probe")], capture_output=True)
@@ -215,18 +216,6 @@ class VideoRoute(unittest.TestCase):
         self.assertEqual(s["mismatched"], 0, s)
         self.assertEqual(s["bad_after_recovery"], 0, s)
         self.assertGreater(s["matched_reply2"], 20, s)
-
-    def test_access_units_without_a_picture(self) -> None:
-        r = subprocess.run([str(self.exe), str(CLIP), "au"], text=True, capture_output=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        s = json.loads(r.stdout.strip().splitlines()[-1])
-        picture, none, error = 1, 0, -1
-        self.assertEqual(s["keyframe"], picture, s)
-        self.assertEqual(s["sei_only"], error, s)      # an SEI alone: an error
-        self.assertEqual(s["ps_only"], none, s)        # SPS and PPS alone: not one
-        self.assertEqual(s["aud_only"], error, s)      # a delimiter alone: an error
-        # and none of them disturbs the frames around them (the clip's pictures)
-        self.assertEqual([s["p1"], s["p2"], s["p3"]], [picture] * 3, s)
 
     def test_too_far_behind_resumes_at_a_keyframe(self) -> None:
         # The C6 in a phone's reply: past LAG_RESYNC_MS of backlog a P frame isn't

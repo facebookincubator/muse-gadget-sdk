@@ -31,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_crypto  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,9 @@ SOURCES = (
 
 
 def _thread_sanitizer(cxx: list[str], tmp: Path) -> list[str]:
-    flags = ["-fsanitize=thread", "-fno-omit-frame-pointer"]
+    flags = sanitizer_flags(kinds="thread")
+    if not flags:
+        return []
     probe = tmp / "tsan_probe"
     built = subprocess.run(
         [*cxx, "-std=c++17", *flags, "-o", str(probe), "-x", "c++", "-"],

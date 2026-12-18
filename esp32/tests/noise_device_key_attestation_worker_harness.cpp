@@ -35,6 +35,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -56,7 +58,8 @@ static void fail_at(const char *file, int line, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
-    exit(1);
+    fflush(stderr);
+    _exit(1);  // parked tasks are never joined: no static destructors under them
 }
 
 #define CHECK(cond, ...)                                         \
@@ -133,8 +136,8 @@ struct fake_task {
     std::thread thread;
     std::mutex mu;
     std::condition_variable cv;
+    bool suspend_asked = false;
     bool parked = false;
-    bool deleted = false;
     std::atomic<unsigned> priority{0};
     TaskFunction_t fn = nullptr;
     void *arg = nullptr;
@@ -166,32 +169,46 @@ extern "C" BaseType_t xTaskCreateWithCaps(TaskFunction_t fn, const char *name,
     task->thread = std::thread([task] {
         t_self = task;
         task->fn(task->arg);
-        std::lock_guard<std::mutex> lock(task->mu);
-        if (!task->parked) g_task_returned = true;
+        g_task_returned = true;  // a FreeRTOS task never returns
     });
+    task->thread.detach();
     if (out) *out = task;
     return pdPASS;
+}
+
+// Stops the calling task for good: nothing here resumes a task, and a deleted
+// one never runs again.
+static void park(fake_task *self, std::unique_lock<std::mutex> &lock) {
+    self->parked = true;
+    self->cv.notify_all();
+    self->cv.wait(lock, [] { return false; });
+}
+
+// Between FreeRTOS calls (never inside one, as outside a critical section): a
+// task being deleted stops here.
+static void scheduling_point() {
+    fake_task *self = t_self;
+    if (!self) return;
+    std::unique_lock<std::mutex> lock(self->mu);
+    if (self->suspend_asked) park(self, lock);
 }
 
 extern "C" void vTaskSuspend(TaskHandle_t task) {
     fake_task *self = t_self;
     CHECK(self && (task == nullptr || task == self), "only self-suspension is modelled");
     std::unique_lock<std::mutex> lock(self->mu);
-    self->parked = true;
-    self->cv.notify_all();
-    self->cv.wait(lock, [self] { return self->deleted; });
+    park(self, lock);
 }
 
+// As IDF 6.0.3 does (esp_additions/idf_additions.c, prvTaskDeleteWithCaps):
+// suspend the task, wait until it is off every core, then free it. Here it
+// stops at its next scheduling point or its own suspend, wherever it is.
 extern "C" void vTaskDeleteWithCaps(TaskHandle_t task) {
     CHECK(task && task != t_self, "a worker must not delete itself");
-    {
-        std::lock_guard<std::mutex> lock(task->mu);
-        task->deleted = true;
-        task->cv.notify_all();
-    }
-    task->thread.join();
-    delete task;
-    g_live_tasks--;
+    std::unique_lock<std::mutex> lock(task->mu);
+    task->suspend_asked = true;
+    task->cv.wait(lock, [task] { return task->parked; });
+    g_live_tasks--;  // its thread stays parked: freed, it never runs again
 }
 
 extern "C" UBaseType_t uxTaskPriorityGet(TaskHandle_t task) {
@@ -242,9 +259,15 @@ extern "C" BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) {
 }
 
 extern "C" BaseType_t xSemaphoreGive(SemaphoreHandle_t s) {
-    std::lock_guard<std::mutex> lock(s->mu);
-    s->given = true;
-    s->cv.notify_all();
+    scheduling_point();
+    {
+        // Its taker returns only once the give has let go of the semaphore, as
+        // IDF's take re-enters the queue's critical section before returning.
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->given = true;
+        s->cv.notify_all();
+    }
+    scheduling_point();
     return pdTRUE;
 }
 
@@ -270,9 +293,12 @@ extern "C" BaseType_t xTimerPendFunctionCall(PendedFunction_t fn, void *arg1, ui
         std::this_thread::sleep_for(std::chrono::milliseconds(ticks < 5 ? ticks : 5));
         return pdFAIL;
     }
-    std::lock_guard<std::mutex> lock(g_timer_mu);
-    g_timer_queue.push_back([fn, arg1, arg2] { fn(arg1, arg2); });
-    g_timer_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(g_timer_mu);
+        g_timer_queue.push_back([fn, arg1, arg2] { fn(arg1, arg2); });
+        g_timer_cv.notify_all();
+    }
+    scheduling_point();  // the timer task may delete it now
     return pdPASS;
 }
 
@@ -299,6 +325,9 @@ enum class Mode {
 };
 
 static std::atomic<Mode> g_mode{Mode::Accept};
+// The caller's `cancelled`; with g_finish_cancels, an accepting verifier sets
+// it as it finishes.
+static std::atomic<bool> g_cancel{false}, g_finish_cancels{false};
 static std::atomic<bool> g_release{false}, g_verifying{false}, g_stall_saw_expiry{false};
 static std::atomic<int> g_verify_calls{0};
 static std::mutex g_seen_mu;
@@ -336,6 +365,10 @@ extern "C" void noise_device_key_attestation_verify_until(noise_device_key_attes
         case Mode::Accept:
             touch();
             *res = {true, "ok", 1787100000ull, false};
+            if (g_finish_cancels) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(g_verify_calls % 3 * 25));
+                g_cancel = true;
+            }
             break;
         case Mode::Cooperative:
             while (!expired(expired_ctx)) {
@@ -532,8 +565,6 @@ static void test_stalled_worker_is_abandoned_and_cleans_up() {
     expect_quiet("after the reap", 0);
 }
 
-static std::atomic<bool> g_cancel{false};
-
 static bool cancel_requested(void *arg) {
     return static_cast<std::atomic<bool> *>(arg)->load();
 }
@@ -560,6 +591,24 @@ static void test_cancel_returns_promptly() {
     // Long before its deadline, so only the caller's stop can say this.
     CHECK(g_stall_saw_expiry, "a cancelled worker's expiry check must report the stop");
     g_mode = Mode::Accept;
+}
+
+// The verifier finishes just as the caller gives up: either verdict, and the
+// job and the worker are freed once, after the give.
+static void test_finished_as_the_caller_gives_up() {
+    g_mode = Mode::Accept;
+    g_finish_cancels = true;
+    noise_device_key_attestation_worker_ctx_t ctx = {cancel_requested, &g_cancel};
+    for (int i = 0; i < 20; i++) {
+        g_cancel = false;
+        Call call(in_ms(5000));
+        Outcome out = verify(call, &ctx);
+        CHECK(is(out.result, true, "ok", false) || is(out.result, false, "cancelled", true),
+              "finished at the cancel: %s", out.result.error);
+        call.release();
+        expect_quiet("finished at the cancel");
+    }
+    g_finish_cancels = false;
 }
 
 static void test_local_failures_leak_nothing() {
@@ -612,6 +661,7 @@ int main() {
     test_cooperative_verifier_stops_at_the_deadline();
     test_stalled_worker_is_abandoned_and_cleans_up();
     test_cancel_returns_promptly();
+    test_finished_as_the_caller_gives_up();
     test_local_failures_leak_nothing();
     CHECK(g_unbounded_waits == 0, "%d unbounded semaphore waits", g_unbounded_waits.load());
     CHECK(!g_task_returned, "a worker returned from its task function instead of parking");

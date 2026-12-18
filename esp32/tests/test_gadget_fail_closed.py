@@ -58,14 +58,17 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         # The legacy pair (no marker) is promoted only where there's no proof key to have (setup_boot.h).
         decide = (ROOT / "main" / "setup_boot.h").read_text()
         self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;", decide)
-        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", APP)
-        boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", APP)
+        boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
-        clear = boot.index('if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {')   # a read error never clears
+        boot.index('config_key_lookup_t proof_entry = GADGET_PROOF ? config_key_lookup("mg_proof_k") : CONFIG_KEY_FOUND;')
+        boot.index("bool proof_key_gone = proof_entry == CONFIG_KEY_NOT_FOUND;")   # a read error never clears
+        clear = boot.index("bool no_proof_key = setup_complete && proof_key_gone;")
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
-        tail = boot[clear:]
-        # Not an owner reset: the device key stays for the next pairing.
-        self.assertLess(tail.index("config_clear_unfinished_setup()"), tail.index("setup_complete = false;"))
+        # Never an owner reset: the device key stays for the next pairing (config_unpair()). How it goes (an update to
+        # verify kept first, else left for the next boot): test_link_token_refusal.py's gadget profile.
+        decide = fn(APP, "static unusable_setup_t unusable_setup_at_boot(")
+        self.assertIn("boot_forget_owner(why)", decide)
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('config_set_str("mg_proof_k", hex)'), commit.index("config_mark_setup_complete()"))
@@ -90,10 +93,10 @@ class AnUnreadableKeyOrMarkerFailsClosed(unittest.TestCase):
         self.assertIn("return have || atomic_load(&s_key_unreadable);", su)
         self.assertIn("mg_token_proof_wipe(k, sizeof(k));", su)
         store = (ROOT / "main" / "config_store.c").read_text()
-        f = store[store.index("bool config_setup_complete_or_unreadable(void) {"):]
+        f = store[store.index("config_setup_t config_setup_state(void) {"):]
         f = f[:f.index("\n}\n")]
-        self.assertIn("case CONFIG_KEY_NOT_FOUND: return false;", f)
-        self.assertIn("default: return true;", f)
+        self.assertIn("case CONFIG_KEY_NOT_FOUND: return CONFIG_SETUP_UNSET;", f)
+        self.assertIn("default: return CONFIG_SETUP_UNKNOWN;", f)
 
 
 class SafeRefusesTheMuseGattOnThePublicAddress(unittest.TestCase):
@@ -116,9 +119,10 @@ class ALateRevocationNeverUnpairsANewerPair(unittest.TestCase):
         f = fn(APP, "static bool ensure_access_token_ready_with_gate_held(")
         rev = f[f.index("if (rc == VM_API_ERR_REVOKED) {"):]
         self.assertIn("bool same = refresh_token_unchanged_locked(refresh);", rev)
-        self.assertIn('if (same) handle_device_token_revoked_unlocked("device token refresh");', rev)
+        self.assertIn('handle_device_token_revoked_unlocked("device token refresh");', rev)
         self.assertLess(rev.index("session_tokens_lock_take();"), rev.index("bool same = "))
-        self.assertLess(rev.index("if (same) handle_device_token_revoked_unlocked"), rev.index("session_tokens_lock_give();"))
+        self.assertLess(rev.index("if (same) {"), rev.index("handle_device_token_revoked_unlocked("))
+        self.assertLess(rev.index("handle_device_token_revoked_unlocked("), rev.index("session_tokens_lock_give();"))
         self.assertIn("access_expires_from(tokens.expires_in_s, tokens.server_date_s), refresh);", f)
 
 
@@ -134,20 +138,20 @@ class ThePairLocksCantFailToAllocate(unittest.TestCase):
         self.assertNotIn("xSemaphoreCreateMutex()", run)
 
 
-class AFirstAccountTokenKeepsItsParts(unittest.TestCase):
+class AnAccountTokenKeepsItsParts(unittest.TestCase):
     def test_the_parts_follow_on_one_connection(self) -> None:
         # On an unset gadget, a token's first part (hatch.token) made it set up, so the gate refused the
         # rest (hatch.token+): a 181-character token kept only 180 (a wireless line; the wired console skips the
-        # window).
+        # window). The parts now stay in RAM until an empty hatch.token+ saves the whole token.
         src = (ROOT / "components" / "muse" / "muse_ble.c").read_text()
         run = src[src.index("static void run_command(char *cmd, muse_line_origin_t origin)"):]
         run = run[:run.index("\n}\n")]
         self.assertLess(run.index("bool was_set_up = set_up();"), run.index("muse_ble_gate_allows(cmd, was_set_up,"))
-        self.assertIn('bool part = s_token_parts && !strcmp(cmd, "hatch.token+");', run)
+        self.assertIn('bool part = s_token_parts && s_token_buf && !strcmp(cmd, "hatch.token+");', run)
         self.assertLess(run.index("s_token_parts = false;"), run.index("muse_ble_gate_allows("))   # any command ends them
-        self.assertIn("} else if (!was_set_up || part) {\n            s_token_parts = true;", run)
-        disc = src[src.index("case BLE_GAP_EVENT_DISCONNECT:"):]
-        self.assertIn("s_token_parts = false;", disc[:disc.index("break;")])
+        self.assertIn("if (!add) {\n            res = token_save();", run)
+        # Every wireless token is staged, set up (in the window) or not: never saved part by part over the air.
+        self.assertIn('} else if (!strcmp(cmd, "hatch.token") && wireless && v[0]) {', run)
 
 
 class ARelayedServerUnpairResetsTheGadget(unittest.TestCase):
@@ -159,9 +163,9 @@ class ARelayedServerUnpairResetsTheGadget(unittest.TestCase):
         cb = cb[:cb.index("\n}\n")]
         self.assertIn('if (strcmp(status, "ws_unpaired") != 0) return;', cb)
         self.assertIn('xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL)', cb)
-        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", cb)   # keeps Wi-Fi
+        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", cb)
         ble_only = app[app.index("noise_ctrl_set_status_cb(on_ble_session_status);"):]
-        self.assertIn('reset_setup_from_control("deferred unpair", SETUP_RESET_KEEP_WIFI);', ble_only[:4000])
+        self.assertIn("run_deferred_resets();", ble_only[:4000])   # the queued resets, as app_run runs them
         nc = (ROOT / "main" / "noise_control.cpp").read_text()
         self.assertIn('extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {\n    s_status_cb = on_status;', nc)
 
@@ -212,50 +216,128 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;'),
                         commit.index("if (resetup && !config_reprovision_commit()) return false;"))
-        self.assertLess(commit.index('bool forgot = passcode_forget("Link setup");'),
-                        commit.index("s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified"))
-        # A committed owner change also forgets the apps, the bonds and the hand-set Muse server/token; never on a
-        # rollback (after the commit point); a failed erase keeps the mark.
-        self.assertLess(commit.index("if (resetup && !config_reprovision_commit()) return false;"),
-                        commit.index('bool links = owner_change_forget("Link setup", true);'))
-        self.assertLess(commit.index('bool links = owner_change_forget("Link setup", true);'),
-                        commit.index("s_owner_wipe_retire = forgot && links;"))
-        forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone) {")
-        self.assertIn("    bool wiped = owner_data_forget(why);   // false: its mark wasn't recorded, so this one stays\n"
-                      "    if (!keep_phone || !ble_server_forget_bonds_but_connected()) ble_server_forget_bonds();\n"
-                      "#if CONFIG_MUSE_ENABLED\n    bool ok = muse_settings_forget_server();", forget)
-        # An unpair and a reset still forget every bond (forget_owner_links is unchanged).
-        self.assertIn("ble_server_forget_bonds();\n#if CONFIG_MUSE_ENABLED\n    return muse_settings_forget_server();",
-                      fn(APP, "static bool forget_owner_links(void) {"))
-        self.assertEqual(APP.count("owner_change_forget(\""), 2)   # the commit and the replay
-        self.assertNotIn("config_erase_key(OWNER_WIPE_KEY)", commit)   # retired only once verified
-        # The mark retires only once the face's erase worked and the passcode store is clean; the tick loops retire
-        # one whose passcode save was still pending.
+        retire = "if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);"
+        self.assertLess(commit.index('bool forgot = passcode_forget("Link setup");'), commit.index(retire))
+        # A committed owner change also forgets the owner's settings, apps and bonds, before the late part with the
+        # passcode; never on a rollback (after the commit point); a failed erase keeps the mark.
+        links = 'bool links = !resetup || owner_change_forget("Link setup", true, true);'
+        self.assertLess(commit.index("if (resetup && !config_reprovision_commit()) return false;"), commit.index(links))
+        self.assertLess(commit.index(links), commit.index('bool forgot = passcode_forget("Link setup");'))
+        self.assertLess(commit.index(links), commit.index(retire))
+        forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {")
+        self.assertIn("    bool wiped = owned ? owner_data_forget(why, false)\n"
+                      "                       : owner_data_forget_unowned(why) && owner_data_forget_late(false);\n"
+                      "    bool bonds = forget_owner_live(keep_phone);\n", forget)
+        # One place drops what lives beside the records, on every image and path (its behaviour:
+        # test_link_reset_forgets_pairings.py); owner_change_forget() itself is under no build's #if.
+        start = APP.index("static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {")
+        guards = [line for line in APP[:start].splitlines() if line.startswith(("#if", "#endif", "#else", "#elif"))]
+        depth = 0
+        for line in guards:
+            depth += 1 if line.startswith("#if") else -1 if line.startswith("#endif") else 0
+        self.assertEqual(depth, 0, "owner_change_forget() is inside an #if")
+        # An owner change's restart erases what was written back since, before the RAM goes (owner_data.h), on the
+        # full-UI Wi-Fi setup's restart too, which keeps the gate until then.
+        self.assertIn("owner_data_sweep_at_restart();", fn(APP, "static void restart_after_setup_reset(void) {"))
+        then = APP[APP.index('ESP_LOGI(TAG, "paired; restarting to connect without BLE");'):]
+        self.assertTrue(then.startswith('ESP_LOGI(TAG, "paired; restarting to connect without BLE");\n'
+                                        '    vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone\n'
+                                        '    restart_after_setup_reset();'))
+        self.assertLess(then.index("    return;"), then.index("done:"))
+        # SAFE mode finishes an owner change's late part before a setup there can take the gadget.
+        safe = fn(APP, "static void __attribute__((noreturn)) run_safe_bluetooth_only(void) {")
+        self.assertLess(safe.index("boot_finish_late(setup_complete);"), safe.index("start_ble_setup_server_if_needed();"))
+        # SAFE reads the setup marker as every boot does: one it can't read holds the setup (test_link_token_refusal.py).
+        self.assertIn("bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;", safe)
+        # A hold refreshes the musegadgets service's view, which mg_glue_start() read before the boot did (a Wi-Fi
+        # gadget's app_run() has no other refresh on a held boot).
+        reading = fn(APP, "static config_setup_t boot_setup_reading(void) {")
+        self.assertLess(reading.index("config_hold_setup();"), reading.index("mg_glue_setup_changed();"))
+        # A Wi-Fi gadget's re-setup restarts once auth_ok is out too, as a token-only one does (owner_data.h).
+        provision = fn(APP, "static void on_provision(")
+        wifi_commit = provision[provision.index('stop_setup_ble("provision");'):]
+        self.assertLess(wifi_commit.index("if (owner_data_restart_owed()) {"),
+                        wifi_commit.index("restart_after_setup_reset();"))
+        # A re-setup's commit, its replay, a gadget first setup's; a Wi-Fi first setup's goes through its staged commit
+        # (finish_staged_commit(), which a boot that finds the commit cut short runs too).
+        self.assertEqual(APP.count("owner_change_forget(\""), 3)
+        self.assertIn("if (!owner_change_forget(why, true, false)) return false;",
+                      fn(APP, "static bool finish_staged_commit(const char *why) {"))
+        # A first setup's runs on every image: neither call is under a Muse-only #if.
+        first = commit[:commit.index("if (!config_mark_setup_complete()) return false;")]
+        self.assertIn('if (!resetup && !owner_change_forget("Link setup", true, false)) return false;', first)
+        self.assertNotIn("#if CONFIG_MUSE_ENABLED", first[first.rindex("bool resetup = config_reprovision_open();"):])
+        # Retired only once verified: the bonds, owner data, passcode and face erased and the passcode store clean.
+        self.assertEqual(commit.count("config_erase_key(OWNER_WIPE_KEY)"), 1)
+        self.assertIn("if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);", commit)
+        self.assertIn("    bool saved = muse_passcode_store_clean();\n", commit)
+        # A boot replay's mark retires the same way; the tick loops retire one whose passcode save was still pending.
         ret = fn(APP, "static void owner_wipe_retire(void) {")
         self.assertLess(ret.index("if (!muse_passcode_store_clean()) return;"),
-                        ret.index("(void)config_erase_key(OWNER_WIPE_KEY);"))
+                        ret.index("if (config_erase_key(OWNER_WIPE_KEY)"))
         self.assertEqual(APP.count("owner_wipe_retire();   /* a cleanup whose passcode save was still pending */")
                          + APP.count("owner_wipe_retire();   // a cleanup whose passcode save was still pending"), 2)
         pc = (ROOT / "components" / "muse" / "muse_passcode.c").read_text()
         self.assertIn("bool clean = !s_p.dirty;   /* a failed store stays dirty (store()) */", pc)
         self.assertIn("if (!muse_passcode_platform_save(&s_p.rec)) {\n        if (s_store_failed_ms < 0)", pc)
-        self.assertIn("return erased;", fn((ROOT / "main" / "mg_face.c").read_text(), "bool mg_face_forget(const char *why)\n{"))
+        # (false too while an export of the erased picture may still print: the mark stays, the cleanup runs again)
+        self.assertIn("return erased && quiet;", fn((ROOT / "main" / "mg_face.c").read_text(),
+                                                    "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
-        recover = 'if (config_reprovision_recover() == CONFIG_RECOVER_RESTORED) (void)config_erase_key("mg_q_forget");'
-        self.assertLess(run.index("bool owner_wipe = config_key_lookup(OWNER_WIPE_KEY) == CONFIG_KEY_FOUND;"),
-                        run.index(recover))
-        self.assertLess(run.index("bool rolled_back = config_reprovision_open();"), run.index(recover))
-        self.assertIn("if (owner_wipe && !rolled_back) {\n        s_owner_wipe_due = true;", run)
+        recover = '(void)recover_cut_resetup(&rolled_back);'
+        # The marks are read after the recovery, and owed when that recovery says they count: it found no journal open
+        # or put a token update back (which leaves an earlier owner change's), never after it put a re-setup back. Its
+        # own answer, not the journal read again (their behaviour: test_owner_marks_at_boot.py).
+        closed = "bool marks_count = config_reprovision_marks_count();"
+        self.assertLess(run.index(recover), run.index(closed))
+        self.assertLess(run.index(closed), run.index("config_key_lookup(OWNER_WIPE_KEY)"))
+        boot_marks = run[run.index(recover):run.index('    muse_boot_mark("mg_glue");')]
+        self.assertNotIn("config_reprovision_state()", boot_marks)
+        # The journal read once (a failed read again), one it can't read counts as open.
+        rc = fn(APP, "static bool recover_cut_resetup(bool *rolled_back) {")
+        self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
+        # The cut-short setup's Wi-Fi revert is owed before any recovery can close the journal: an unread one's
+        # (owed, then recovered), and an open one's (put back or owed, then recovered).
+        self.assertLess(rc.index("wifi_known_trial_owe_revert()"), rc.index("config_reprovision_recover()"))
+        self.assertLess(rc.rindex("put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)"),
+                        rc.rindex("config_reprovision_recover()"))
+        self.assertIn("config_key_lookup_t wipe_mark = marks_count ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;", run)
+        # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
+        # left by a setup that never committed, with recovery pending, never erases the current owner's.
+        self.assertIn('config_key_lookup_t clips_mark = marks_count ? config_key_lookup("mg_q_forget") : CONFIG_KEY_NOT_FOUND;',
+                      run)
+        # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
+        due = run[run.index("if (wipe_mark != CONFIG_KEY_NOT_FOUND) {"):]
+        self.assertLess(due.index("s_owner_wipe_due = true;"), due.index("owner_wipe_replay();"))
+        # A mark read that failed is read again before it counts as owed.
+        self.assertIn("if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);", run)
+        # A re-setup's rollback erases the marks its commit wrote, before its journal closes (its behaviour:
+        # link_reprovision_journal_harness.c): the store's list names app.c's keys.
+        store = (ROOT / "main" / "config_store.c").read_text()
+        self.assertIn('static const char *const SETUP_COMMIT_MARKS[] = {"owner_wipe", "mg_q_forget"};', store)
+        self.assertIn('#define OWNER_WIPE_KEY "owner_wipe"', APP)
+        self.assertIn('config_set_str("mg_q_forget", "1")', commit)
         rp = fn(APP, "static void owner_wipe_replay(void) {")
-        self.assertIn('bool links = owner_change_forget("an owner change cut short", false);   // no phone to keep at boot\n'
+        self.assertIn('bool links = owner_change_forget("an owner change cut short", false, true);   // no phone to keep at boot\n'
+                      '    bool forgot = passcode_forget("an owner change cut short");\n'
                       '    s_owner_wipe_retire = forgot && links;', rp)
         self.assertLess(rp.index('passcode_forget("an owner change cut short");'), rp.index("owner_wipe_retire();"))
         self.assertNotIn("config_erase_key(OWNER_WIPE_KEY)", rp)
-        self.assertEqual(APP.count("owner_wipe_replay();"), 2)   # the BLE-only loop and the Wi-Fi path
-        # A commit that failed after the mark (the journal rolled back) never leaves it for the next boot.
-        fail = fn(APP, "static void setup_fail_for_session(const char *stage, const char *status,")
-        self.assertLess(fail.index("bool restored = config_reprovision_open() && config_reprovision_rollback();"),
-                        fail.index("(void)config_erase_key(OWNER_WIPE_KEY);"))
+        self.assertEqual(APP.count("owner_wipe_replay();"), 1)   # at the boot's decision, before any path splits
+        # Both gadget setups drop the old key's token proof before the last sweep, and answer only after it: nothing
+        # the old proof writes outlives that sweep.
+        token_only = fn(APP, "static bool provision_token_only_with_gate_held(")
+        provision = fn(APP, "static void on_provision(")
+        for body in (token_only, provision[provision.index("commit_setup_wifi(&wifi_before, vm_checked);"):]):
+            self.assertLess(body.index("mg_glue_setup_changed();"), body.index("sweep_before_answer(session_generation)"))
+            self.assertLess(body.index("sweep_before_answer(session_generation)"),
+                            body.index('ble_server_send_pairing_status("auth_ok", session_generation);'))
+        # A re-setup waits for an owed cleanup (config_reprovision_begin()); the owner's reset never does: it neither
+        # reads the marks nor opens the journal, and its restart's boot does that cleanup (test_owner_marks_at_boot.py).
+        for head in ("static bool reset_setup_with_gate_held(", "static bool reset_setup_checked("):
+            reset = fn(APP, head)
+            for key in ("OWNER_WIPE_KEY", '"mg_q_forget"', "config_reprovision_begin"):
+                self.assertNotIn(key, reset, f"{head} {key}")
 
 
 if __name__ == "__main__":

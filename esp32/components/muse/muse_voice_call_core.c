@@ -16,6 +16,7 @@
 
 #include "muse_voice_call_core.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -894,6 +895,12 @@ void muse_vc_gate_init(muse_vc_gate_t *g, bool full_duplex, int64_t tail_us)
     g->full_duplex = full_duplex;
     g->tail_us = tail_us;
     g->audible_until_us = 0;
+    g->converge_us = g->hold_until_us = 0;
+}
+
+void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us)
+{
+    g->converge_us = converge_us > 0 ? converge_us : 0;
 }
 
 void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64_t now_us, int64_t queued_us)
@@ -902,6 +909,10 @@ void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64
         return;
     }
     int64_t until = now_us + queued_us + (int64_t)n * 1000000 / MUSE_VC_MIC_RATE + g->tail_us;
+    if (g->full_duplex && g->converge_us &&
+        (!g->audible_until_us || now_us + queued_us >= g->audible_until_us + MUSE_VC_GATE_QUIET_US)) {
+        g->hold_until_us = now_us + queued_us + g->converge_us;   /* a new reply starts sounding: the canceller converges */
+    }
     if (until > g->audible_until_us) {
         g->audible_until_us = until;
     }
@@ -912,11 +923,119 @@ void muse_vc_gate_flush(muse_vc_gate_t *g, int64_t now_us)
     if (g->audible_until_us > now_us + g->tail_us) {
         g->audible_until_us = now_us + g->tail_us;
     }
+    if (g->hold_until_us > now_us) {
+        g->hold_until_us = now_us;   /* barged in: the caller is talking, and the reply is gone */
+    }
+}
+
+void muse_vc_talk_reset(muse_vc_talk_t *t)
+{
+    memset(t, 0, sizeof(*t));
+}
+
+void muse_vc_talk_play(muse_vc_talk_t *t, float play_db)
+{
+    t->play_pw[t->play_i++ % MUSE_VC_TALK_PLAY_N] = play_db <= -90.0f ? 0.0f : powf(10.0f, play_db / 10.0f);
+}
+
+static float talk_db(double pw)
+{
+    return pw > 1e-10 ? 10.0f * log10f((float)pw) : -100.0f;
+}
+
+bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning)
+{
+    double pw = 0;
+    for (int i = 0; i < MUSE_VC_TALK_PLAY_N; i++) pw += t->play_pw[i];
+    float play = talk_db(pw / MUSE_VC_TALK_PLAY_N);   /* the speaker's energy over the window */
+    bool loud = play > -90.0f;
+    if (!t->init && frame_db > -90.0f) {
+        t->init = true;
+        t->floor_db = frame_db;
+    }
+    if (learning) {
+        if (frame_db > -90.0f && frame_db < t->floor_db) t->floor_db = frame_db;
+        if (loud) {
+            t->learn_sum += frame_db - play;
+            t->learn_n++;
+            t->coupled = true;
+            t->coupling_db = (float)(t->learn_sum / t->learn_n) + MUSE_VC_TALK_COUPLE_PAD_DB;
+        }
+        t->over_hist = 0;
+        return false;
+    }
+    float echo = loud && t->coupled ? play + t->coupling_db : -100.0f;
+    float pred = echo > t->floor_db ? echo : t->floor_db;
+    /* (Muse loud with no coupling learned: nothing is over) */
+    bool over = frame_db >= pred + MUSE_VC_TALK_OVER_DB && (t->coupled || !loud);
+    t->over_hist = ((t->over_hist << 1) | (over ? 1u : 0u)) & 0x3ffu;
+    if (over) t->last_over_us = now_us;
+    if (!t->full && __builtin_popcount(t->over_hist) >= MUSE_VC_TALK_ON_FRAMES) {
+        t->full = true;   /* a talker: in full, unbroken */
+        t->full_since_us = now_us;
+    } else if (t->full && now_us - t->last_over_us >= MUSE_VC_TALK_OFF_US && now_us - t->full_since_us >= MUSE_VC_TALK_MIN_US) {
+        t->full = false;
+    }
+    if (!over && !t->full) {
+        /* the floor: a quieter frame at once (never digital silence), a louder one at 0.5 dB a second; the coupling,
+         * while Muse is loud: up toward a louder residue at 0.05 dB a frame, down 1 dB a second */
+        if (frame_db > -90.0f && frame_db < t->floor_db) t->floor_db = frame_db;
+        else t->floor_db += 0.01f;
+        if (loud && t->coupled) {
+            float x = frame_db - play + MUSE_VC_TALK_COUPLE_PAD_DB;
+            if (x > t->coupling_db) t->coupling_db += x - t->coupling_db > 0.05f ? 0.05f : x - t->coupling_db;
+            else t->coupling_db -= 0.02f;
+        } else if (loud) {
+            t->coupled = true;
+            t->coupling_db = frame_db - play + MUSE_VC_TALK_COUPLE_PAD_DB;
+        }
+    }
+    bool pass = t->full;
+    t->st_frames++;
+    t->st_passed += pass;
+    t->st_mic += frame_db;
+    t->st_pred += pred;
+    if (t->st_frames == 1 || frame_db - pred > t->st_over_max) t->st_over_max = frame_db - pred;
+    return pass;
+}
+
+void muse_vc_talk_quiet(muse_vc_talk_t *t)
+{
+    t->full = false;
+    t->over_hist = 0;
+}
+
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us)
+{
+    t->full = true;
+    t->full_since_us = t->last_over_us = now_us;
+}
+
+bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,
+                             float *coupling_db)
+{
+    if (!t->st_frames) return false;
+    *frames = t->st_frames;
+    *passed = t->st_passed;
+    *mic_db = (float)(t->st_mic / t->st_frames);
+    *pred_db = (float)(t->st_pred / t->st_frames);
+    *over_max_db = t->st_over_max;
+    *coupling_db = t->coupled ? t->coupling_db : 0.0f;
+    t->st_frames = t->st_passed = 0;
+    t->st_mic = t->st_pred = 0;
+    t->st_over_max = 0;
+    return true;
+}
+
+bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us)
+{
+    return now_us < g->audible_until_us;
 }
 
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us)
 {
-    return g->full_duplex || now_us >= g->audible_until_us;
+    /* Full duplex: shut while converging, but never past what plays (a reply shorter than the hold). */
+    return now_us >= g->audible_until_us || (g->full_duplex && now_us >= g->hold_until_us);
 }
 
 /* ---- Lifecycle ---- */
@@ -1084,6 +1203,13 @@ uint8_t muse_vc_reply_gate_take_flush(muse_vc_reply_gate_t *g)
     return f;
 }
 
+bool muse_vc_reply_gate_take_dropped(muse_vc_reply_gate_t *g)
+{
+    bool d = g->dropped;
+    g->dropped = false;
+    return d;
+}
+
 const char *muse_vc_reply_gate_open_response(const muse_vc_reply_gate_t *g)
 {
     return g->response[0] && g->response_open ? g->response : NULL;
@@ -1113,6 +1239,7 @@ void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g)
 {
     gate_silence(g);
     g->item[0] = '\0';
+    g->dropped = false;
     g->n_hold = 0;
     g->hold_full = false;
     g->hold_last[0] = '\0';
@@ -1173,6 +1300,22 @@ bool muse_vc_hands_free_audio(muse_vc_reply_gate_t *g, muse_vc_span_t raw, bool 
     }
     gate_set(g, GATE_PLAYING, GATE_STALE);
     return gate_add(g, id, GATE_PLAYING);
+}
+
+void muse_vc_gate_retire(muse_vc_reply_gate_t *g, muse_vc_span_t raw)
+{
+    char id[MUSE_VC_TURN_ID_MAX];
+    if (!raw.n || !take_id(raw, id, sizeof(id))) return;
+    muse_vc_gate_id_t *known = gate_find(g, id);
+    if (known) {
+        known->state = GATE_STALE;
+        return;
+    }
+    if (g->n_ids == MUSE_VC_GATE_IDS) {   /* the oldest goes, as muse_vc_hands_free_audio evicts */
+        memmove(g->ids, g->ids + 1, (g->n_ids - 1) * sizeof(g->ids[0]));
+        --g->n_ids;
+    }
+    gate_add(g, id, GATE_STALE);
 }
 
 muse_vc_gate_verdict_t muse_vc_reply_gate_audio(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev)
@@ -1322,8 +1465,13 @@ void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev
         break;
     case MUSE_VC_EV_INPUT_SUPPRESSED:
         if (g->item[0] && take_id(ev->item_id, item, sizeof(item)) && !strcmp(item, g->item)) {
-            /* Side speech: no turn, nothing for it plays. */
+            /* Side speech, or committed input Muse abandoned: no turn,
+             * nothing for it plays. If it was what the latest hold said,
+             * the caller has to say it again. */
             gate_silence(g);
+            if (!strcmp(item, g->hold_last)) {
+                g->dropped = true;
+            }
             g->item[0] = '\0';
         }
         break;
@@ -1372,6 +1520,21 @@ static bool turn_started(muse_vc_turns_t *t, const muse_vc_event_t *ev, char ite
     int seen = turn_seen(t, submission, item);
     if (seen) {
         return seen > 0;
+    }
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (t->dropped[i][0] && !strcmp(t->dropped[i], item)) {
+            /* The item was suppressed before its turn arrived: the turn is
+             * acknowledged but never opens (nothing will settle it). It moves
+             * to the settled ring, so a repeat matches as settled. */
+            t->dropped[i][0] = '\0';
+            memcpy(t->settled[t->settled_next].submission, submission, sizeof(submission));
+            memcpy(t->settled[t->settled_next].item, item, MUSE_VC_TURN_ID_MAX);
+            t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+            if (t->n_settled < MUSE_VC_MAX_TURNS) {
+                t->n_settled++;
+            }
+            return true;
+        }
     }
     if (t->n_active == MUSE_VC_MAX_TURNS) {
         return false;
@@ -1429,6 +1592,50 @@ static bool settled_before(const muse_vc_turns_t *t, const muse_vc_event_t *ev)
             return true;
         }
     }
+    return false;
+}
+
+/* Moves active turn `at` to the settled ring. */
+static void retire_at(muse_vc_turns_t *t, int at)
+{
+    t->settled[t->settled_next] = t->active[at];
+    t->settled_next = (uint8_t)((t->settled_next + 1) % MUSE_VC_MAX_TURNS);
+    if (t->n_settled < MUSE_VC_MAX_TURNS) {
+        t->n_settled++;
+    }
+    memmove(&t->active[at], &t->active[at + 1], (size_t)(t->n_active - at - 1) * sizeof(t->active[0]));
+    t->n_active--;
+}
+
+/* input_suppressed ended the caller's turn for `item`: retires that item's
+ * own caller turn, the first one that named it, if it's still active. A
+ * delayed alias (a later turn for an item an earlier turn named, older work
+ * reporting back) and other items' turns stay. Returns true if one retired. */
+static bool retire_suppressed(muse_vc_turns_t *t, const char *item)
+{
+    for (int i = 0; i < t->n_settled; i++) {
+        if (!strcmp(t->settled[i].item, item)) {
+            return false;   /* its caller turn already settled: what's open is an alias */
+        }
+    }
+    for (int i = 0; i < t->n_active; i++) {
+        if (!strcmp(t->active[i].item, item)) {
+            retire_at(t, i);
+            return true;
+        }
+    }
+    /* No turn yet (the suppression came first): remember the item apart from
+     * the settled ring - a flood of these must never evict a settled turn,
+     * whose entry protects a delayed alias - so a turn arriving for it later
+     * never opens. Muse won't settle a dropped input's turn, and an open one
+     * would show WORKING and hold off the idle end of the call for good. */
+    for (int i = 0; i < MUSE_VC_MAX_TURNS; i++) {
+        if (!strcmp(t->dropped[i], item)) {
+            return false;   /* already remembered */
+        }
+    }
+    memcpy(t->dropped[t->dropped_next], item, MUSE_VC_TURN_ID_MAX);
+    t->dropped_next = (uint8_t)((t->dropped_next + 1) % MUSE_VC_MAX_TURNS);
     return false;
 }
 
@@ -1500,6 +1707,19 @@ static bool ends_speech(const muse_vc_call_t *c, const muse_vc_event_t *ev)
     return !c->speaking_item[0] || !strcmp(item, c->speaking_item);
 }
 
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item)
+{
+    char named[MUSE_VC_TURN_ID_MAX];
+    if (ev->kind != MUSE_VC_EV_SPEECH_STOPPED && ev->kind != MUSE_VC_EV_INPUT_SUPPRESSED &&
+        ev->kind != MUSE_VC_EV_TURN_STARTED) {
+        return false;
+    }
+    if (!item[0]) {
+        return ev->kind != MUSE_VC_EV_TURN_STARTED;
+    }
+    return take_id(ev->item_id, named, sizeof(named)) && !strcmp(named, item);
+}
+
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us)
 {
     bool live = c->state == MUSE_VC_LIVE;
@@ -1538,6 +1758,16 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             c->speaking = false;
             c->speaking_item[0] = '\0';
         }
+        if (ev->kind == MUSE_VC_EV_INPUT_SUPPRESSED) {
+            /* Muse ended the caller's turn for that input and won't answer
+             * it: its turn retires, so the call doesn't show WORKING or stay
+             * busy waiting for a reply that never comes. */
+            char item[MUSE_VC_TURN_ID_MAX];
+            if (take_id(ev->item_id, item, sizeof(item)) && retire_suppressed(c->turns, item) &&
+                c->awaiting_reply && !strcmp(item, c->reply_item)) {
+                c->awaiting_reply = false;
+            }
+        }
         muse_vc_call_activity(c, now_us);
         return 0;
     case MUSE_VC_EV_TURN_STARTED: {
@@ -1555,7 +1785,7 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
             c->speaking = false;
             c->speaking_item[0] = '\0';
         }
-        if (strcmp(item, c->reply_item) != 0 && !item_seen_before(c->turns, item)) {
+        if (strcmp(item, c->reply_item) != 0 && c->turns->n_active != was_active && !item_seen_before(c->turns, item)) {
             /* A new caller turn. A delayed reply's turn names an earlier
              * item; early media the reply adopts was created unmarked. */
             c->awaiting_reply = true;
@@ -1766,24 +1996,54 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us)
     }
 }
 
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, char *out, size_t cap)
+static char s_adm_kind[32];   /* "" names none */
+static char s_adm_tz[64];     /* "" sends none */
+
+static bool admission_chars(const char *v, bool zone)
+{
+    for (const char *c = v; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' ||
+                  (zone && ((*c >= 'A' && *c <= 'Z') || *c == '_' || *c == '+' || *c == '/'));
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool muse_vc_set_admission_kind(const char *kind, const char *timezone)
+{
+    const char *k = kind ? kind : "";
+    const char *z = timezone ? timezone : "";
+    if (strlen(k) >= sizeof(s_adm_kind) || strlen(z) >= sizeof(s_adm_tz) || !admission_chars(k, false) ||
+        !admission_chars(z, true)) {
+        return false;
+    }
+    memcpy(s_adm_kind, k, strlen(k) + 1);
+    memcpy(s_adm_tz, z, strlen(z) + 1);
+    return true;
+}
+
+bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
     char dev[MUSE_VC_ID_MAX * 6];
     if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev))) {
         return false;
     }
+    /* The kind and the zone hold only characters JSON needn't escape (muse_vc_set_admission_kind). */
     int n = snprintf(out, cap,
                      "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
-                     "%s%s%s,\"proactive_greeting_enabled\":%s}\n",
-                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", greeting ? "true" : "false");
+                     "%s%s%s%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     id, s_adm_kind[0] ? ",\"device\":\"" : "", s_adm_kind, s_adm_kind[0] ? "\"" : "",
+                     dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", s_adm_tz[0] ? ",\"timezone\":\"" : "",
+                     s_adm_tz, s_adm_tz[0] ? "\"" : "", greeting ? "true" : "false", screen ? "" : ",\"screen\":false");
     return n > 0 && (size_t)n < cap;
 }
 
-bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap)
+static bool end_body(const char *call_id, const char *thread_id, int64_t started, int64_t ended_wall_ms, char *out,
+                     size_t cap)
 {
-    int64_t elapsed_ms = now_us > c->start_us ? (now_us - c->start_us) / 1000 : 0;
-    int64_t started = ended_wall_ms - elapsed_ms;
     if (started < 0) {
         started = 0;
     }
@@ -1792,12 +2052,63 @@ bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64
     muse_vc_rfc3339(started, s);
     muse_vc_rfc3339(ended, e);
     char id[MUSE_VC_CALL_ID_MAX * 6], thread[MUSE_VC_ID_MAX * 6];
-    if (!muse_vc_json_escape(c->call_id, id, sizeof(id)) || !muse_vc_json_escape(c->thread_id, thread, sizeof(thread))) {
+    if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(thread_id, thread, sizeof(thread))) {
         return false;
     }
     int n = snprintf(out, cap, "{\"call_id\":\"%s\",\"call_started_at\":\"%s\",\"call_ended_at\":\"%s\"%s%s%s}", id, s, e,
                      thread[0] ? ",\"thread_id\":\"" : "", thread, thread[0] ? "\"" : "");
     return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap)
+{
+    int64_t elapsed_ms = now_us > c->start_us ? (now_us - c->start_us) / 1000 : 0;
+    return end_body(c->call_id, c->thread_id, ended_wall_ms - elapsed_ms, ended_wall_ms, out, cap);
+}
+
+bool muse_vc_saved_record(const char *call_id, int64_t started_wall_ms, const char *thread_id, char *out, size_t cap)
+{
+    char id[MUSE_VC_CALL_ID_MAX * 6], thread[MUSE_VC_ID_MAX * 6];
+    if (!call_id[0] || !muse_vc_json_escape(call_id, id, sizeof(id)) ||
+        !muse_vc_json_escape(thread_id ? thread_id : "", thread, sizeof(thread))) {
+        return false;
+    }
+    int n = snprintf(out, cap, "{\"call_id\":\"%s\",\"started_ms\":%lld%s%s%s}\n", id,
+                     (long long)(started_wall_ms > 0 ? started_wall_ms : 0), thread[0] ? ",\"thread_id\":\"" : "", thread,
+                     thread[0] ? "\"" : "");
+    return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, char call_id[MUSE_VC_CALL_ID_MAX],
+                            char *out, size_t cap)
+{
+    muse_vc_span_t id, at, thread = { 0 };
+    char thread_id[MUSE_VC_ID_MAX] = "", digits[MUSE_VC_SAVED_MS_DIGITS + 1];
+    call_id[0] = '\0';
+    if (muse_vc_json_get(rec, len, "call_id", &id) != MUSE_VC_J_STRING ||
+        muse_vc_json_get(rec, len, "started_ms", &at) != MUSE_VC_J_NUMBER || at.n > MUSE_VC_SAVED_MS_DIGITS ||
+        !take_id(id, call_id, MUSE_VC_CALL_ID_MAX)) {
+        call_id[0] = '\0';
+        return false;
+    }
+    for (size_t i = 0; i < at.n; i++) {
+        if (at.p[i] < '0' || at.p[i] > '9') {
+            call_id[0] = '\0';
+            return false;
+        }
+    }
+    memcpy(digits, at.p, at.n);
+    digits[at.n] = '\0';
+    muse_vc_jkind_t tk = muse_vc_json_get(rec, len, "thread_id", &thread);
+    if ((tk != MUSE_VC_J_NONE && tk != MUSE_VC_J_STRING) || (tk == MUSE_VC_J_STRING && !take_id(thread, thread_id, sizeof(thread_id)))) {
+        call_id[0] = '\0';
+        return false;
+    }
+    if (!end_body(call_id, thread_id, strtoll(digits, NULL, 10), ended_wall_ms, out, cap)) {
+        call_id[0] = '\0';
+        return false;
+    }
+    return true;
 }
 
 const char *muse_vc_end_caption(muse_vc_end_t why)

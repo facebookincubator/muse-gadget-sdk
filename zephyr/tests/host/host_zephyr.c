@@ -72,6 +72,7 @@ void host_log_clear(void)
 int64_t host_now_ms = 1000;
 static struct k_work_delayable *works[16];
 static int nworks;
+static uint32_t work_seq;
 
 void k_work_init_delayable(struct k_work_delayable *dw, k_work_handler_t handler)
 {
@@ -89,6 +90,7 @@ int k_work_reschedule(struct k_work_delayable *dw, k_timeout_t delay)
 {
 	dw->pending = true;
 	dw->due = host_now_ms + delay.ms;
+	dw->seq = ++work_seq;
 	return 0;
 }
 
@@ -160,7 +162,8 @@ void host_advance(int64_t ms)
 
 		for (int i = 0; i < nworks; i++) {
 			if (works[i]->pending && works[i]->due <= end &&
-			    (!next || works[i]->due < next->due)) {
+			    (!next || works[i]->due < next->due ||
+			     (works[i]->due == next->due && works[i]->seq < next->seq))) {
 				next = works[i];
 			}
 		}
@@ -188,6 +191,7 @@ static struct entry store[32];
 static int fail_save_in;
 static int fail_read_in;
 static int fail_delete_in;
+static int fail_deletes_from;
 static int list_only = -1;
 static int fail_len_in;
 
@@ -199,6 +203,7 @@ void host_settings_clear(void)
 	memset(store, 0, sizeof(store));
 	fail_save_in = 0;
 	fail_delete_in = 0;
+	fail_deletes_from = 0;
 	fail_read_in = 0;
 	list_only = -1;
 	fail_len_in = 0;
@@ -227,6 +232,11 @@ void host_settings_fail_save(int nth)
 void host_settings_fail_delete(int nth)
 {
 	fail_delete_in = nth;
+}
+
+void host_settings_fail_deletes_from(int nth)
+{
+	fail_deletes_from = nth;
 }
 
 static struct entry *find(const char *name)
@@ -269,6 +279,12 @@ int settings_delete(const char *name)
 {
 	if (fail_delete_in > 0 && --fail_delete_in == 0) {
 		return -EIO;
+	}
+	if (fail_deletes_from == 1) {
+		return -EIO; /* the nth delete and every one after it */
+	}
+	if (fail_deletes_from > 1) {
+		fail_deletes_from--;
 	}
 	struct entry *e = find(name);
 
@@ -441,6 +457,20 @@ const char *mg_app_version(void)
 }
 
 int host_adv_boosts; /* mg_transport_adv_boost */
+int host_owner_forgets;
+
+void mg_app_owner_forget(void)
+{
+	host_owner_forgets++;
+}
+
+int host_crash_forgets;
+
+void mg_app_crash_forget(void)
+{
+	host_crash_forgets++;
+}
+
 
 void mg_transport_adv_boost(void)
 {

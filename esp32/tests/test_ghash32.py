@@ -17,9 +17,12 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +35,7 @@ class Ghash32Test(unittest.TestCase):
             built = subprocess.run(
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2",
                  "-Wall", "-Wextra", "-Werror",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-I", str(ROOT / "main"),
                  str(ROOT / "tests" / "ghash32_harness.c"),
                  str(ROOT / "main" / "ghash32.c"),
@@ -49,7 +52,7 @@ class Ghash32Test(unittest.TestCase):
             built = subprocess.run(
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O1",
                  "-Wall", "-Wextra", "-Werror",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  *[f"-D{d}" for d in defines],
                  "-I", str(ROOT / "tests" / "fast_gcm_fakes"), "-I", str(ROOT / "main"),
                  str(ROOT / "tests" / "fast_gcm_harness.c"), str(ROOT / "main" / "ghash32.c"),

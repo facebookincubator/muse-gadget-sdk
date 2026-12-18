@@ -51,6 +51,9 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                     "-std=gnu11",
                     "-Wall",
                     "-Wextra",
+                    # GCC 14 and clang refuse a call with no declaration in scope (a missing include); older GCC
+                    # only warns, so this refuses it on every compiler.
+                    "-Werror=implicit-function-declaration",
                     "-DCJSON_NESTING_LIMIT=16",
                     # Ahead of the fakes, which have a cJSON.h of their own.
                     "-I",
@@ -92,18 +95,6 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                 0,
                 msg=run_proc.stdout + run_proc.stderr,
             )
-
-    def test_setup_reset_forgets_every_network(self) -> None:
-        source = (ROOT / "main" / "config_store.c").read_text()
-        self.assertIn("begin_owner_reset(OWNER_RESET_FORGET_WIFI)",
-                      source[source.index("bool config_clear_setup("):])
-        start = source.index("static bool finish_owner_reset(")
-        body = source[start:source.index("}", start)]
-        self.assertIn('"wifi_others"', body)
-        self.assertIn('"wifi_hidden"', body)
-        start = source.index("bool config_clear_pairing(")
-        body = source[start:source.index("}", start)]
-        self.assertNotIn('"wifi_others"', body)
 
 
 if __name__ == "__main__":

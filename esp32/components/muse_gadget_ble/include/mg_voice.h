@@ -22,6 +22,12 @@
 
 #include "mg_route.h"
 
+#if defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"   /* MG_VOICE_ENCODER_STACK's option */
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,6 +45,17 @@ extern "C" {
  * chunk size. Call these from the voice task only (the one that reads the
  * mic); mg_voice_gesture from wherever presses are seen.
  */
+
+/*
+ * Stack the voice task needs on top of its own for mg_voice_audio's encoders:
+ * Opus encodes with its scratch arrays on the caller's stack (mg_opus.h,
+ * MG_OPUS_ENCODE_STACK; mg_voice.c checks the two agree). 0 without Opus.
+ */
+#if defined(CONFIG_MUSE_GADGET_BLE_OPUS) && CONFIG_MUSE_GADGET_BLE_OPUS
+#define MG_VOICE_ENCODER_STACK 20480
+#else
+#define MG_VOICE_ENCODER_STACK 0
+#endif
 
 /* wifi_ready: the existing path could start a turn now. */
 mg_route_t mg_voice_route(bool wifi_ready);
@@ -98,6 +115,9 @@ void mg_voice_end(bool keep);
 
 /* The client asked for capture with start_mic and still wants it. */
 bool mg_voice_capture_requested(void);
+/* An utterance is open (live, held or recorded to the clip queue), from mg_voice_begin to mg_voice_end (for a clip, until
+ * mg_voice_end has handed it to the worker to save). Any task. */
+bool mg_voice_capturing(void);
 
 /*
  * The voice loop takes the speaker and mic (a push-to-talk turn, a chirp):

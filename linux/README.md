@@ -29,7 +29,10 @@ command.
 
 ## What you need
 
-- **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5 or Zero 2 W. Other Linux
+- **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5, Zero 2 W or Zero W. On a
+  Zero W, use 32-bit Raspberry Pi OS (tested with Trixie's desktop image):
+  its ARMv6 processor doesn't run the 64-bit image or Debian's own armhf
+  images. Video calls haven't been tried on its single core. Other Linux
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
   or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
@@ -59,7 +62,8 @@ bash install.sh --sdk-token mgst_…
 The installer checks your system, installs what it needs into
 `/opt/musegadget`, and starts the `musegadget` service. Before it gives Muse
 your account, it asks, and tells you if that account can use sudo. Then it
-opens Bluetooth pairing.
+opens Bluetooth pairing, turning Bluetooth on first if it's soft-blocked
+(`rfkill`).
 
 ### Behind a proxy
 
@@ -98,7 +102,7 @@ calls send their media directly, not through the proxy.
 
 When the installer says pairing is open, go to the Muse app:
 
-1. Turn on **Settings > Devices > Developer mode**.
+1. Turn on **Allow community devices** (**Settings > Devices > Developer mode**).
 2. Add a device (**Settings > Devices > Add Device**, the **+** icon in the
    top right). It shows up as `MuseGadgetXXXXXX`, with the name the
    installer printed.
@@ -209,6 +213,29 @@ not that cancellation, preempts the server's speech model. A delayed background
 reply without lineage after a confirmed turn cannot be distinguished from that
 turn's continuation.
 
+To tune the mic threshold, add `--mic-stats` to a voice-only call:
+
+```sh
+musegadget voice-call --vm-id YOUR_VM_ID --live --mic-threshold 500 --mic-stats
+```
+
+After each call the client reports how much input it sent, how much the
+threshold replaced with silence (seconds and percentage), and how many frames
+fell below the threshold. Frames in the 400 ms speech tail can fall below it
+and still pass through. The muted time includes already silent frames that
+the threshold replaced. It cannot tell you how much speech was lost.
+Both durations exclude discarded input and the silence generated after EOF.
+
+In Python, `VoiceCall(..., collect_mic_stats=True)` makes the same counters
+available as `call.mic_stats` (otherwise `None`). Read `sent_seconds`,
+`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent)
+and `below_threshold_frames`. The counters stay local and retain no audio.
+
+With `VoiceCall(..., on_event=callback)`, the callback receives
+`InputSuppressed()` once when the server explicitly suppresses the current
+caller input. This can happen for background speech. The event carries no
+audio, transcript or identifier. Silence and timeouts alone never trigger it.
+
 The client validates HTTP success and call readiness before uploading audio.
 It handles both continuous audio and legacy audio-delta records, ignores unknown
 events, and never treats a cancelled response or a settled turn as call EOF.
@@ -238,10 +265,10 @@ timers. The SDK honors the existing
 on the admitted call's realtime response stream. The item's `call_id` is a
 **control ID**, not the voice call ID; the dedicated stream provides the call
 boundary. Stops are terminal and processed once, and cleanup ignores subsequent
-records. On a stop or remote EOF the client drains queued
-speech for at most 5.2 seconds, then explicitly ends the call. Without that
-server support, use explicit hang-up or the client idle timer. The SDK adds no
-server events or permissions itself.
+records. On a stop or remote EOF the client drains queued speech for at most 5.2
+seconds, then explicitly ends the call. Without that server support, use
+explicit hang-up or the client idle timer. The SDK adds no server events or
+permissions itself.
 
 ### Video calls
 
@@ -596,6 +623,11 @@ linked to eMudhra:
   `ca-certificates` package, then restart musegadget. The installer updates
   that package, and stops before it downloads uv or musegadget (exit code 78)
   if the store still trusts one of these roots.
+  Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
+  updates, and their last one still has both roots, which Debian 12 and later
+  dropped. There, once, stop trusting them on the machine with the two
+  commands below, which the installer prints when it stops, then run the
+  installer again.
   openSUSE's store still includes Comodo AAA Services root (for email), so
   on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
@@ -604,13 +636,23 @@ linked to eMudhra:
   include them. musegadget still connects, but logs a warning, `doctor`
   reports `WARN`, and the installer prints a warning.
 
-To stop trusting the retired roots yourself on Debian, Ubuntu or Raspberry Pi
-OS, put `!` in front of their lines in `/etc/ca-certificates.conf` (change the
-existing lines rather than adding new ones), then rebuild the store:
+To stop trusting one of these roots yourself on Debian, Ubuntu or Raspberry
+Pi OS, put `!` in front of its line in `/etc/ca-certificates.conf` (change the
+existing line rather than adding a new one), then rebuild the store. For the
+retired roots:
 
 ```sh
 sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
     -e 's|^mozilla/emSign_ECC_Root_CA_-_C3\.crt$|!&|' /etc/ca-certificates.conf
+sudo update-ca-certificates
+```
+
+For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye (the
+commands the installer prints):
+
+```sh
+sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' \
+    -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' /etc/ca-certificates.conf
 sudo update-ca-certificates
 ```
 
@@ -632,6 +674,9 @@ uv run --with pytest --with . pytest
 
 The tests run anywhere, with no Bluetooth or Muse needed. To try a change on a
 device, copy this directory to it and run `bash install.sh --from .`.
+`--from` takes a local checkout of this directory, a wheel file, or a URL
+(`git+https://…`, `https://…`, `file:///…`), alone or as `NAME @ URL`, and
+nothing else: uv runs as root there, so it is never given a path to parse.
 
 ## Community
 

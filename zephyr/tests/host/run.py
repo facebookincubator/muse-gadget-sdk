@@ -22,19 +22,19 @@ mg_vm_session.c, mg_vm_link.c and mg_vm_commands.c with the host C compiler
 against small Zephyr shims (tests/host/shim) and the host's PSA Crypto
 library (mbedTLS 3.6 or 4.x / TF-PSA-Crypto, found with pkg-config
 mbedcrypto; or set PSA_CFLAGS and PSA_LIBS), with AddressSanitizer and
-UBSan, and runs them:
+UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
   test_setup_crypto  vectors: esp32/tests/vectors/link_pairing_v5.json
   test_json          the JSON reader and writer
-  test_seal          the shared seal (portable/mg_device_session) on this app's
+  test_seal          the shared seal (xplat/mg_device_session) on this app's
                      PSA glue, against protocols/test-vectors/mg-session-seal-v1.json
   test_setup         Link setup as the app drives it, storage, rollback,
                      boot recovery, timeouts, the device key and its VM
                      binding, a new setup ending the device session, and the
                      token proof against
                      protocols/test-vectors/mg-token-proof-v1.json
-  test_setup_slot    test_setup again with the SDK token from the image's slot
-                     (CONFIG_MG_SDK_TOKEN_SLOT)
+  test_setup_slot    provisioning with the SDK token from the image's slot
+                     (CONFIG_MG_SDK_TOKEN_SLOT) and the slot's rules
   test_setup_board   ... and with the token from the board
                      (CONFIG_MG_SDK_TOKEN_BOARD), the board's setup-state hook
   test_button        the button's events (src/mg_button.c): an edge before the
@@ -65,6 +65,7 @@ UBSan, and runs them:
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -75,6 +76,8 @@ HERE = Path(__file__).resolve().parent
 ZEPHYR = HERE.parents[1]
 ROOT = ZEPHYR.parent
 SRC = ZEPHYR / "src"
+sys.path.insert(0, str(ROOT / "esp32/tests"))
+from host_sanitizers import sanitizer_flags  # noqa: E402 (HOST_SANITIZERS, as the ESP32 host tests)
 
 
 def psa_flags():
@@ -98,7 +101,7 @@ def main():
     device_hello = json.loads(session_json.read_text())["device_hello"]
     # _GNU_SOURCE: memmem() on glibc.
     common = ["-std=gnu11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-O1", "-g",
-              "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
+              *sanitizer_flags("-fno-sanitize-recover=undefined")]
     with tempfile.TemporaryDirectory(prefix="mg-host-") as tmp:
         tmp = Path(tmp)
         subprocess.check_call([sys.executable, str(HERE / "gen_vectors.py"),
@@ -118,7 +121,7 @@ def main():
         subprocess.check_call([sys.executable, str(HERE / "gen_sealed_data.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "sealed_data_vectors.h")])
-        seal_dir = ROOT / "portable/mg_device_session"
+        seal_dir = ROOT / "xplat/mg_device_session"
         subprocess.check_call([sys.executable, str(seal_dir / "tests/gen_seal_vectors.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "seal_vectors.h")])
@@ -126,7 +129,7 @@ def main():
                "-I" + str(ROOT / "protocols"), "-I" + str(ROOT / "esp32/main"),
                # After src: this app's own mg_token_proof.h comes first.
                "-I" + str(seal_dir / "include"),
-               "-I" + str(ROOT / "portable/mg_link_setup/include"),
+               "-I" + str(ROOT / "xplat/mg_link_setup/include"),
                # mgls_crypto.h's PSA types, as the board builds it.
                "-DMGLS_CRYPTO_PSA",
                # The test hooks (fixed keys and nonces), never in firmware.
@@ -179,7 +182,7 @@ def main():
                                 capture_output=True, text=True).returncode == 0
         failed = 0
         # The session's own build: mg_setup.c and mg_token_proof.c end it.
-        # Link setup again with the SDK token from the image's slot
+        # Provisioning with the SDK token from the image's slot
         # (CONFIG_MG_SDK_TOKEN_SLOT): empty, filled, longest, malformed.
         tests["test_setup_slot"] = tests["test_setup"]
         # ... and with the token from the board (CONFIG_MG_SDK_TOKEN_BOARD).
@@ -197,13 +200,15 @@ def main():
                                        '-DCONFIG_BOARD="xiao_nrf54l15"',
                                        "-Wno-unused-function"],  # runs only its own test
                  "test_setup": ["-DCONFIG_MG_VM_SESSION=1"],
-                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1"],
-                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1"]}
+                 "test_setup_slot": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_SLOT=1",
+                                     "-Wno-unused-function"],  # runs only provisioning and the slot's tests
+                 "test_setup_board": ["-DCONFIG_MG_VM_SESSION=1", "-DCONFIG_MG_SDK_TOKEN_BOARD=1",
+                                      "-Wno-unused-function"]}
         builds = {name: cc + common + inc + extra.get(name, []) + pc + srcs + pl
                   for name, srcs in tests.items()}
         builds["test_envelope_xcheck"] = cxx + [
             "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
+            *sanitizer_flags("-fno-sanitize-recover=undefined"),
             "-I" + str(SRC), "-I" + str(noise_core / "include"),
             str(HERE / "test_envelope_xcheck.cpp"), str(noise_core / "src/ServiceCodec.cpp"),
             str(noise_core / "src/Status.cpp"), str(xcheck_obj)]
@@ -230,6 +235,10 @@ def main():
         failed += flash_hex_check()
         failed += signing_key_check()
         failed += image_id_check()
+        failed += owner_keys_check()
+        failed += owner_resume_check()
+        failed += owner_forget_check()
+        failed += crash_hold_check()
         sys.exit(1 if failed else 0)
 
 
@@ -400,6 +409,65 @@ def signing_key_check():
     print(f"signing_key: {'ok' if not bad else 'FAILED'} ({len(cases)} cases"
           f"{': ' + '; '.join(bad) if bad else ''})")
     return 1 if bad else 0
+
+
+def owner_keys_check():
+    """mg_setup.c's forget_owner_settings(): a settings listing can end early, so every key the firmware writes
+    under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
+    store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
+    here, never left to a listing alone."""
+    setup = (SRC / "mg_setup.c").read_text()
+    known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
+    written = set()
+    for path in sorted(ZEPHYR.rglob("*.[ch]")):
+        if HERE.parent in path.parents:
+            continue   # the tests' own keys
+        written |= set(re.findall(r'"(mg/[A-Za-z0-9_]+)', path.read_text(errors="replace")))
+    missing = sorted(k for k in written - known if k not in ("mg/setup", "mg/off"))
+    print("owner_keys: ok" if not missing and known
+          else f"owner_keys: FAILED (written but not in forget_owner_settings()'s known[]: {', '.join(missing)})")
+    return 0 if not missing and known else 1
+
+
+def owner_resume_check():
+    """main.c finishes a re-setup's owed erase of the last owner's settings right after the setup store's load, before
+    anything else at boot reads or saves them (test_setup's boot() does the same)."""
+    main_c = (SRC / "main.c").read_text()
+    call = "(void)mg_setup_store_load();"
+    load = main_c.find(call)
+    resume = main_c.find("mg_setup_owner_resume()", load)
+    between = main_c[load + len(call):resume] if load >= 0 and resume >= 0 else None
+    # Only a comment, or the if that takes its result, between them.
+    ok = between is not None and re.sub(r"/\*.*?\*/", "", between, flags=re.S).strip() in ("", "if (")
+    print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
+          "mg_setup_store_load())")
+    return 0 if ok else 1
+
+
+def crash_hold_check():
+    """mg_health.c's boot save of a crash breadcrumb (mg/crash, which the owed erase takes) is held while a re-setup's
+    erase of the last owner's settings is owed, as settings and clock saves are; it runs before the store's load, so it
+    asks the record itself (test_setup checks mg_setup_store_owner_due_before_load())."""
+    health = (SRC / "mg_health.c").read_text()
+    start = health.find("void mg_health_persist(void)")
+    body = health[start:health.find("\n}\n", start)] if start >= 0 else ""
+    ask = body.find("mg_setup_store_owner_due_before_load()")
+    save = body.find("settings_save_one(CRASH_KEY")
+    ok = 0 <= ask < save and "have_new_crash && held" in body and "} else if (!held) {" in body
+    print("crash_hold: ok" if ok else "crash_hold: FAILED (mg_health_persist() must hold mg/crash while the owner "
+          "erase is owed)")
+    return 0 if ok else 1
+
+
+def owner_forget_check():
+    """main.c's owner forget drops the clock's offset and flags from RAM without reading back a stored copy whose erase
+    failed (test_gadget checks mg_clock_forget() itself)."""
+    main_c = (SRC / "main.c").read_text()
+    start = main_c.find("void mg_app_owner_forget(void)")
+    body = main_c[start:main_c.find("\n}\n", start)] if start >= 0 else ""
+    ok = "mg_clock_forget();" in body and "mg_clock_load();" not in body
+    print("owner_forget: ok" if ok else "owner_forget: FAILED (mg_app_owner_forget() must use mg_clock_forget())")
+    return 0 if ok else 1
 
 
 def image_id_check():

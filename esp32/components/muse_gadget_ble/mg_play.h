@@ -26,6 +26,9 @@
 #if MG_WITH_LC3
 #include "lc3.h"
 #endif
+#if MG_WITH_OPUS
+#include "mg_opus.h"
+#endif
 
 /*
  * Audio playback (mg_command_stream_audio): the client's encoded frames go
@@ -40,8 +43,10 @@
 #define MG_PLAY_MAX_CHANNELS 1
 /*
  * Live reply audio (mgcommands.h "Live reply audio"): the stream
- * starts once it holds MG_PLAY_PREBUFFER_US (at most 40 ms) and never
- * re-buffers: a gap is concealed (mg_dec_conceal: LC3's packet loss
+ * starts once it holds MG_PLAY_PREBUFFER_US (at most 40 ms; under a live
+ * depth, sooner once the credit can't admit another frame or the client
+ * sends nothing for MG_PLAY_SLOW_END_US) and never
+ * re-buffers: a gap is concealed (mg_dec_conceal: LC3's and Opus's packet loss
  * concealment, else a faded repeat, then silence) and playout resumes with
  * the next frame that arrives. With the output path's 30 ms of I2S DMA and
  * the client's 60 ms start burst, the whole depth stays under 100 ms.
@@ -168,7 +173,8 @@ typedef struct {
     uint32_t frames_popped;
     uint32_t underruns;         /* times it ran dry while playing */
     uint32_t silence_us;        /* silence played for underruns and prebuffering */
-    uint32_t clock_us;          /* the stream's time: every chunk the speaker took since start_streaming */
+    uint32_t clock_us;          /* the stream's time since start_streaming: the audio taken (whole frames, a 20 ms
+                                 * packet's 20 ms) and each chunk of silence or concealment */
     uint32_t last_underrun_us;  /* clock_us at the latest underrun (MG_PLAY_NO_UNDERRUN: none) */
     uint32_t flushes;           /* mg_stream_audio_flush */
     uint32_t flushed_us;        /* audio they discarded */
@@ -219,9 +225,11 @@ typedef struct {
     uint32_t flush_seq;
     uint32_t flush_us;          /* what the latest flush discarded */
     bool flushed;
-    uint32_t audio_clock_us;    /* clock_us after the latest chunk that carried audio */
+    uint32_t audio_clock_us;    /* clock_us at the end of the latest audio taken */
     /* What the stream's writes brought (accepted, whole frames): its byte
-     * rate for the call's credit when the codec doesn't fix one (SBC). */
+     * rate for the call's credit when the codec doesn't fix one (SBC, and
+     * Opus, whose packets last 2.5 to 20 ms by their TOC), and its frames'
+     * size for the live start (frames_in). */
     uint64_t in_bytes, in_us;
     /* Live depth (above): the depth held (0: none, the whole ring), the
      * in-flight allowance (kept across streams) and the audio played since
@@ -342,9 +350,11 @@ uint32_t mg_play_available(const mg_play_t *p);
  * less queued ms (ring + task + output path; the path left out when unknown),
  * plus flight_us (the link's measured share in flight, at most
  * MG_PLAY_LIVE_FLIGHT_MAX_US) and the allowance, at the stream's byte rate
- * (LC3: frame bytes per 10 ms; PCM: 2 bytes a sample; SBC: its bitrate if
- * given, else what its writes brought, else the maximum bitrate), in whole
- * LC3 frames or PCM samples, within the ring's room; 0 when that comes to
+ * (LC3: frame bytes per 10 ms; PCM: 2 bytes a sample; SBC and Opus: the
+ * larger of the bitrate given and what its writes brought, an Opus packet
+ * lasting what its TOC says; before either, 20 ms an Opus packet, else the
+ * maximum bitrate), rounded down once,
+ * in whole LC3 or Opus frames or PCM samples, within the ring's room; 0 when that comes to
  * nothing. Writes already past it are kept, not dropped: they just aren't
  * credited again until the depth falls.
  */
@@ -575,6 +585,9 @@ typedef struct {
     lc3_decoder_t lc3;
     LC3_DECODER_MEM_T(10000, 24000) lc3_mem;   /* 16 or 24 kHz */
 #endif
+#if MG_WITH_OPUS
+    mg_opus_dec_t opus;                        /* CELT-only packets, 16 kHz */
+#endif
     mg_resample_t rs;
     int16_t pcm[MG_RESAMPLE_MAX_IN];
     /* Concealment (mg_dec_conceal): the last 10 ms that reached the output,
@@ -600,9 +613,10 @@ size_t mg_dec_run(mg_dec_t *d, const uint8_t *data, size_t len, int16_t *out, si
 
 /*
  * A gap's chunk (us of output): LC3 runs its packet loss concealment
- * (lc3_decode with no data) for the gap's first MG_PLAY_CONCEAL_MAX_US; SBC
- * and PCM repeat the last 10 ms once, faded out, then silence. Returns the
- * samples written (us at 16 kHz).
+ * (lc3_decode with no data) for the gap's first MG_PLAY_CONCEAL_MAX_US, and
+ * Opus its own, exactly `us` of it in whole CELT frames; SBC and PCM repeat
+ * the last 10 ms once, faded out, then silence. Returns the samples written
+ * (us at 16 kHz).
  */
 size_t mg_dec_conceal(mg_dec_t *d, int16_t *out, size_t cap, uint32_t us);
 

@@ -247,7 +247,7 @@ def test_fetch_vms_sends_nothing_to_another_origin(origins, code, kind):
 def test_token_refresh_sends_nothing_to_another_origin(origins, code, kind):
     origins.api.answer("/device_token/refresh", code,
                        Location=elsewhere(origins, kind) + "/device_token/refresh")
-    tokens, status = muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url(), SDK_TOKEN)
+    tokens, status = muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url(), SDK_TOKEN)
     assert (tokens, status) == (None, code)
     only_the_first_request_was_sent(origins, "/device_token/refresh")
     assert origins.api.requests[0]["authorization"] == f"Bearer hatch_refresh:{REFRESH}"
@@ -269,20 +269,20 @@ def test_fetch_vms_follows_a_redirect_within_the_origin(origins, code, absolute)
 def test_token_refresh_repeats_itself_on_a_307_or_308_within_the_origin(origins, code):
     origins.api.answer("/device_token/refresh", code, Location="/v2/device_token/refresh")
     origins.api.answer("/v2/device_token/refresh", 200, TOKENS)
-    tokens, status = muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url(), SDK_TOKEN)
+    tokens, status = muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url(), SDK_TOKEN)
     assert (tokens, status) == (TOKENS, 200)
     first, second = origins.api.requests
     assert second["path"] == "/v2/device_token/refresh"
     for key in ("method", "authorization", "body"):
         assert second[key] == first[key]
-    assert json.loads(second["body"]) == {"device_id": "homelink-abcdef", "sdk_token": SDK_TOKEN}
+    assert json.loads(second["body"]) == {"device_id": "gadget-abcdef", "sdk_token": SDK_TOKEN}
 
 
 @pytest.mark.parametrize("code", [301, 302, 303])
 def test_token_refresh_never_turns_into_a_get(origins, code):
     origins.api.answer("/device_token/refresh", code, Location="/v2/device_token/refresh")
     origins.api.answer("/v2/device_token/refresh", 200, TOKENS)
-    assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (None, code)
+    assert muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url()) == (None, code)
     assert [r["path"] for r in origins.api.requests] == ["/device_token/refresh"]
 
 
@@ -303,7 +303,7 @@ def test_a_redirect_loop_sends_at_most_five_more_requests(origins, operation):
     if operation == "fetch":
         assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url()) == ([], 307)
     else:
-        assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (None, 307)
+        assert muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url()) == (None, 307)
     assert [r["path"] for r in origins.api.requests] == [path, "/a", "/b", "/a", "/b", "/a"]
 
 
@@ -312,7 +312,7 @@ def test_a_redirect_urllib_cannot_parse_is_a_failure_to_retry(origins, code):
     origins.api.answer("/fetch_vms", code, Location="https://[::1/fetch_vms")
     origins.api.answer("/device_token/refresh", code, Location="https://[::1/device_token/refresh")
     assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url()) == ([], code)
-    assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (None, code)
+    assert muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url()) == (None, code)
     assert len(origins.api.requests) == 2
 
 
@@ -373,7 +373,7 @@ def test_a_redirect_never_hands_the_proxy_credential_to_the_api(origins, monkeyp
         if operation == "fetch":
             assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url())[1] == 200
         else:
-            assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url()) == (TOKENS, 200)
+            assert muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url()) == (TOKENS, 200)
         assert proxy.connects == [(f"127.0.0.1:{origins.api.port}", "Basic dTpw")]
         assert [r["path"] for r in origins.api.requests] == [path, "/v2" + path]
         assert [r["proxy_authorization"] for r in origins.api.requests] == [None, None]
@@ -385,7 +385,7 @@ def test_api_requests_use_the_filtered_tls_context(origins, tls_pair):
     origins.api.answer("/fetch_vms", 200, VMS)
     origins.api.answer("/device_token/refresh", 200, TOKENS)
     assert muse_api.fetch_vms_with_status(ACCESS, origins.api.url())[1] == 200
-    assert muse_api.refresh_device_token(REFRESH, "homelink-abcdef", origins.api.url())[1] == 200
+    assert muse_api.refresh_device_token(REFRESH, "gadget-abcdef", origins.api.url())[1] == 200
     # The servers' CA is only in the test's context, so these succeeded through it.
     assert [r["path"] for r in origins.api.requests] == ["/fetch_vms", "/device_token/refresh"]
 
@@ -404,6 +404,7 @@ def test_a_redirect_to_another_origin_never_unpairs_the_device(origins, tmp_path
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
     pairing = {"access_token": ACCESS, "refresh_token": REFRESH, "api_url_v2": origins.api.url(),
+               "node_id": "gadget-abcdef",
                "access_token_saved_at": 0 if fetch == "redirected" else int(time.time())}
     config.save_json(config.PAIRING_FILE, pairing)
     saved = (tmp_path / config.PAIRING_FILE).read_bytes()
@@ -479,7 +480,7 @@ def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {
         await api.start(tls_pair.server)
         session = LinkSession(
             noise_host=f"127.0.0.1:{api.port}", vm_id="vm-1", vm_auth_token="vm-token",
-            device=DeviceDescription("homelink-abcdef", "Test", "0", {}),
+            device=DeviceDescription("gadget-abcdef", "Test", "0", {}),
             run_command=lambda *args: {"ok": False, "error": "unused"},
         )
         try:

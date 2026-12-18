@@ -421,9 +421,12 @@ int main(int argc, char **argv)
         perror(in);
         return 2;
     }
-    fseek(f, 0, SEEK_END);
-    size_t n = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
+    long end = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    if (end < 0 || fseek(f, 0, SEEK_SET)) {
+        fprintf(stderr, "%s: can't find its size\n", in);
+        return 2;
+    }
+    size_t n = (size_t)end;
     uint8_t *data = malloc(n + 1);
     if (!data || fread(data, 1, n, f) != n) {
         fprintf(stderr, "%s: read failed\n", in);

@@ -45,6 +45,9 @@ enum mg_health_src {
 void mg_health_init(void);
 /* After settings are up: keeps a new breadcrumb (mg/crash) for later. */
 void mg_health_persist(void);
+/* An owner change: the last crash's breadcrumb (mg/crash, erased with the owner's settings, mg_setup.c) goes from RAM
+ * too, so neither the health report nor a later save carries it to the next owner. */
+void mg_health_forget_crash(void);
 /* BLE is up and advertising: healthy CONFIG_MG_HEALTHY_AFTER_MS later
  * (the count starts over and, in normal mode, a test image is confirmed). */
 void mg_health_advertising(void);

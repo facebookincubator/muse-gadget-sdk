@@ -35,3 +35,7 @@ jobs:
         with:
           node-version: "22"
       - run: node --test web-flasher/tests/*.test.mjs
+      # The vendored ESP Web Tools files and SOURCE.json against the npm registry's
+      # tarball for that version (its SHA-512 integrity checked first).
+      - name: Vendored ESP Web Tools match npm
+        run: python3 web-flasher/vendor/fetch_esp_web_tools.py "$(jq -r .version web-flasher/vendor/esp-web-tools/SOURCE.json)" --check

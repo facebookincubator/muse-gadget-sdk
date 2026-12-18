@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 from test_link_unpair_storage_contract import _function_body
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -271,7 +272,7 @@ int main(void) {{
                 compiled = run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                                 "-Wno-unused-parameter", "-Wno-unused-function",
                                 "-DESP_ERR_INVALID_ARG=0x102", "-ffunction-sections",
-                                "-fdata-sections", *LINK_GC, "-fsanitize=address,undefined",
+                                "-fdata-sections", *LINK_GC, *sanitizer_flags(),
                                 *flags, "-include", str(ROOT / "tests/host_compat.h"),
                                 "-I", tmp, str(ROOT / "tests/muse_server_host_settings_harness.c"),
                                 "-o", str(binary)])
@@ -282,7 +283,7 @@ int main(void) {{
 
     def test_voice_session_ignores_a_saved_host_this_build_refuses(self) -> None:
         voice = (ROOT / "main/voice_muse_chat.c").read_text()
-        body = _function_body(voice, "void voice_hatch_refresh(void)")
+        body = _function_body(voice, "void voice_chat_refresh(void)")
         self.assertRegex(body, r'config_get_str\("noise_host"[^;]*\|\|\s*'
                                r'!muse_server_noise_allowed\(host\)\)')
 

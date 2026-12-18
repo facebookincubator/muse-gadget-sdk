@@ -87,6 +87,7 @@ class LinkWg1200CommandsTest(unittest.TestCase):
         add_meta_fn = extract_c_block(
             noise_src, "static void add_register_metadata_string("
         )
+        add_boot_fn = extract_c_block(noise_src, "static void add_register_boot(")
         build_register_fn = extract_c_block(
             noise_src, "static char *build_register_json("
         )
@@ -129,6 +130,7 @@ class LinkWg1200CommandsTest(unittest.TestCase):
         init_rain_fn = extract_c_block(
             weather_src, "static void init_rain_tracking_state("
         )
+        save_daily_fn = extract_c_block(weather_src, "static void save_daily_precip_muse_nvs(")
         load_region_fn = extract_c_block(
             weather_src, "static void load_initial_region("
         )
@@ -283,14 +285,18 @@ esp_err_t __real_nvs_open_from_partition(const char *part_name,
     return ESP_OK;
 }}
 
+/* Muse's own namespace: none until Muse's first boot here makes it; an owner's wipe erases keys, never it. */
+static bool s_muse_ns = true;
 static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {{
-    (void)mode;
     if (!ns || strcmp(ns, "wxm_weather") != 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (!s_muse_ns && mode == NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
+    s_muse_ns = true;
     *out = HANDLE_MUSE_NVS;
     return ESP_OK;
 }}
 
 static void nvs_close(nvs_handle_t h) {{ (void)h; }}
+static esp_err_t nvs_commit(nvs_handle_t h) {{ (void)h; return ESP_OK; }}
 
 static esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) {{
     if (h == HANDLE_MUSE_NVS && strcmp(key, "region") == 0 && s_muse_has_region) {{
@@ -406,7 +412,21 @@ esp_err_t wxm_boot_to_partition(const esp_partition_t *part) {{
 {region_tables_span}
 {rain_types_span}
 
+/* Muse's own day's rain, as save_daily_precip_muse_nvs() writes it. */
+static daily_precip_nvs_blob_t s_muse_daily;
+static bool s_muse_has_daily;
+static esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len) {{
+    if (h != HANDLE_MUSE_NVS || strcmp(key, "wx_daily") != 0 || len != sizeof(s_muse_daily)) return ESP_FAIL;
+    memcpy(&s_muse_daily, v, len);
+    s_muse_has_daily = true;
+    return ESP_OK;
+}}
 static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {{
+    if (h == HANDLE_MUSE_NVS && s_muse_has_daily && strcmp(key, "wx_daily") == 0 && *len >= sizeof(s_muse_daily)) {{
+        memcpy(out, &s_muse_daily, sizeof(s_muse_daily));
+        *len = sizeof(s_muse_daily);
+        return ESP_OK;
+    }}
     if (h == HANDLE_STOCK_NVS && s_stock_nvs_mounted && s_stock_has_daily &&
         strcmp(key, "wx_daily") == 0 && *len >= sizeof(daily_precip_nvs_blob_t)) {{
         daily_precip_nvs_blob_t b = {{
@@ -430,6 +450,7 @@ static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t
 {sx_read_cmd_fn}
 {reset_rate_fn}
 {get_precip_rate_fn}
+{save_daily_fn}
 {init_rain_fn}
 {load_region_fn}
 {sync_factory_nvs_fn}
@@ -536,7 +557,13 @@ cJSON *test_run_station_filter(void) {{
     return res;
 }}
 
-cJSON *test_run_factory_nvs_sync(void) {{
+cJSON *test_run_factory_nvs_sync(bool muse_ns, bool again) {{
+    s_muse_ns = muse_ns;   /* false: Muse's first boot here */
+    s_muse_has_daily = false;   /* none of Muse's own: never saved, or an owner change erased it */
+    if (again) {{   /* the first boot, then a cold boot (RTC RAM lost) before any weather update */
+        memset(&s_rain_rtc, 0, sizeof(s_rain_rtc));
+        sync_factory_nvs_readonly();
+    }}
     memset(&s_state, 0, sizeof(s_state));
     memset(&s_rain_rtc, 0, sizeof(s_rain_rtc));
     s_paired_station_id = 0;
@@ -621,7 +648,7 @@ void test_weather_mark_missing(void);
 void test_boot_configure(bool factory_ok, bool ota0_ok);
 int test_boot_calls(void);
 const char *test_booted_label(void);
-cJSON *test_run_factory_nvs_sync(void);
+cJSON *test_run_factory_nvs_sync(bool muse_ns, bool again);
 cJSON *test_run_sx1262_cs_guard(void);
 cJSON *test_run_station_filter(void);
 cJSON *test_run_rain_warm_restart(void);
@@ -667,6 +694,10 @@ static bool led_status_display_info(int *w, int *h) {{
     return true;
 }}
 static int led_status_display_bits(void) {{ return 16; }}
+typedef int esp_reset_reason_t;   /* reset_reason.h needs esp_system.h, which this build has no fake for */
+__attribute__((unused)) static esp_reset_reason_t esp_reset_reason(void) {{ return 1; }}
+__attribute__((unused)) static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "power_on"; }}
+__attribute__((unused)) static int64_t esp_timer_get_time(void) {{ return 0; }}
 static bool ota_is_enabled(void) {{ return true; }}
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     (void)ip; (void)size; (void)prefix;
@@ -688,6 +719,7 @@ static bool muse_ui_notify_show(const char *title, const char *message, int dura
 {row_params_fn}
 {add_command_fn}
 {add_meta_fn}
+{add_boot_fn}
 {build_register_fn}
 {command_error_fn}
 {wg1200_notify_fn}
@@ -705,8 +737,10 @@ int main(int argc, char **argv) {{
         free(s);
         return 0;
     }}
-    if (strcmp(argv[1], "factory_nvs") == 0) {{
-        cJSON *res = test_run_factory_nvs_sync();
+    if (strcmp(argv[1], "factory_nvs") == 0 || strcmp(argv[1], "factory_nvs_later") == 0
+        || strcmp(argv[1], "factory_nvs_again") == 0) {{
+        cJSON *res = test_run_factory_nvs_sync(strcmp(argv[1], "factory_nvs_later") == 0,
+                                               strcmp(argv[1], "factory_nvs_again") == 0);
         char *out = cJSON_PrintUnformatted(res);
         puts(out ? out : "{{}}");
         free(out);
@@ -1011,6 +1045,20 @@ int main(int argc, char **argv) {{
         self.assertEqual(res["freq_hz"], 915000000)
         self.assertEqual(int(res["paired_station_id"]), 0x1234ABCD)
         self.assertEqual(res["tz_offset_hours"], -5)
+        self.assertAlmostEqual(res["daily_rain_mm"], 2.5)
+
+    def test_a_cold_boot_after_an_owner_change_never_takes_back_the_stock_days_rain(self) -> None:
+        # Muse's first boot here seeded its day's rain from stock (above); an owner change erased Muse's copy. A later
+        # cold boot reads stock again for the station's region and pairing, but not the last owner's day.
+        res = self.run_harness("factory_nvs_later")
+        self.assertEqual(res["region"], "US 915 MHz")
+        self.assertEqual(int(res["paired_station_id"]), 0x1234ABCD)
+        self.assertEqual(res["daily_rain_mm"], 0)
+
+    def test_the_day_seeded_from_stock_survives_a_second_cold_boot(self) -> None:
+        # Muse's first boot keeps the stock day's rain as its own at once: a cold boot before the next weather update
+        # still has it.
+        res = self.run_harness("factory_nvs_again")
         self.assertAlmostEqual(res["daily_rain_mm"], 2.5)
 
     def test_neighbor_station_cannot_take_over_before_paired_reports(self) -> None:

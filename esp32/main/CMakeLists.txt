@@ -44,6 +44,8 @@ set(GADGET_SRCS
     "mg_face_core.c"
     "mg_face_jpeg.c"
     "session_image_core.c"
+    "daily_wake.c"
+    "daily_wake_core.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"
@@ -62,16 +64,21 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
 endif()
 
+if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
+    list(APPEND GADGET_SRCS "pair_confirm_console.c")
+endif()
+
 set(GADGET_REQUIRES
+    muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash
     network_proxy
     muse_restart
+    log_tee   # the support log's lines (diagnostic_log.c)
     secure_random
     esp_wifi
     esp_event
     esp_netif
     esp_http_client
-    esp_https_ota
     app_update
     bootloader_support   # otadata entries (commit_pending_image)
     esp_app_format
@@ -109,9 +116,9 @@ set(GADGET_REQUIRES
 
 if(CONFIG_MUSE_AVATAR_SYNC)
     list(APPEND GADGET_SRCS "avatar_sync.c")
-    if(CONFIG_MUSE_PIXEL_AVATAR)
-        list(APPEND GADGET_SRCS "pixel_avatar.c")
-    endif()
+endif()
+if(CONFIG_MUSE_PIXEL_AVATAR)
+    list(APPEND GADGET_SRCS "pixel_avatar.c")
 endif()
 
 # A product component can add control commands, not replace the shared OTA
@@ -150,6 +157,8 @@ elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_ssd1681.c")
 elseif(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G)
     list(APPEND GADGET_SRCS "epaper_status.c" "epd_154g.c")
+elseif(CONFIG_HOMEHUB_LED_BACKEND_XVF3800)
+    list(APPEND GADGET_SRCS "led_status.c" "xvf3800.c")
 else()
     list(APPEND GADGET_SRCS "led_status.c")
 endif()
@@ -158,11 +167,19 @@ if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
 endif()
 
+# A product component can implement error_report.h in place of
+# error_report.c (docs/product-integration.md).
+idf_build_get_property(error_report_component PRODUCT_ERROR_REPORT_COMPONENT)
+if(error_report_component)
+    if(NOT error_report_component MATCHES "^[A-Za-z0-9_]+$" OR error_report_component STREQUAL "main")
+        message(FATAL_ERROR "PRODUCT_ERROR_REPORT_COMPONENT must name one external component")
+    endif()
+    list(APPEND GADGET_REQUIRES ${error_report_component})
 # Just before ota.c: libmain's objects link in this order (main.c pulls this
 # one in), so ota.c's retained OTA boot request links after the crash record and
 # does not move it. An image that an OTA or rollback moves to reads the record
 # at the address the last one wrote it.
-if(CONFIG_HOMEHUB_ERROR_REPORT)
+elseif(CONFIG_HOMEHUB_ERROR_REPORT)
     list(FIND GADGET_SRCS "ota.c" ota_index)
     list(INSERT GADGET_SRCS ${ota_index} "error_report.c")
 endif()
@@ -181,7 +198,7 @@ if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND GADGET_REQUIRES esp_driver_jpeg)
 endif()
 
-if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING OR CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING OR CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE OR CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
     list(APPEND GADGET_REQUIRES led_strip)
 endif()
 
@@ -210,6 +227,12 @@ if(CONFIG_HOMEHUB_VOICE)
         "voice_player.c"
     )
     include("voice_board_select.cmake")
+    if(CONFIG_MUSE_WAKEWORD_ENABLE AND NOT CONFIG_MUSE_ENABLED)
+        # "Hey Muse" on the Link voice path: the runner and session helpers
+        # come from components/muse_wakeword (it registers empty when the
+        # wake word is off, so the requirement below is always safe).
+        list(APPEND GADGET_SRCS "wake_word.c")
+    endif()
 endif()
 
 idf_component_register(
@@ -235,6 +258,20 @@ if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
     target_add_binary_data(${COMPONENT_LIB}
         "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
 endif()
+
+# One global TJpgDec per image, the ROM's, for everything built against
+# rom/tjpgd.h: checked from here, so a product's build is checked too, at
+# configure time and on the linked image (cmake/rom_tjpgd.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
+
+# A peer must not be able to resize an established TCP connection below the
+# output already queued for it: lwIP asserts in its writer and the chip
+# reboots (lwip_hooks/tcp_resize_guard.h, tests/test_lwip_tcp_options.py).
+# Every build with lwIP gets the hook; the tunnel's hooks below join it in
+# lwip_hooks/gadget_hooks.h.
+idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+target_include_directories(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/lwip_hooks")
+target_compile_definitions(${lwip_lib} PRIVATE "ESP_IDF_LWIP_HOOK_FILENAME=\"gadget_hooks.h\"")
 
 # Two of lwIP's compile-time defaults and an input check, for the tunnel.
 # ESP-IDF has no option for these, so they're compiled into its lwIP; that
@@ -266,7 +303,6 @@ if(CONFIG_HOMEHUB_TUNNEL)
             endif()
         endif()
     endif()
-    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
     # NAPT keeps idle UDP mappings for IP_NAPT_TIMEOUT_MS_UDP, 2 s unless
     # defined; only ip4_napt.c reads it. A live mapping is what lets a short
     # packet reach NAPT's rewrite, so the longer time comes only with the
@@ -296,9 +332,7 @@ if(CONFIG_HOMEHUB_TUNNEL)
     # input hook lwIP calls before NAPT, with TCP for a TCP forward from outside
     # the home network.
     if(napt_input_hook)
-        target_compile_definitions(${lwip_lib} PRIVATE
-            "ESP_IDF_LWIP_HOOK_FILENAME=\"tunnel_napt_guard.h\"")
-        target_include_directories(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/lwip_hooks")
+        target_compile_definitions(${lwip_lib} PRIVATE "HOMEHUB_LWIP_NAPT_GUARD=1")
         # TCP forwards wait for it (tunnel_relay.c).
         target_compile_definitions(${COMPONENT_LIB} PRIVATE "HOMEHUB_NAPT_INPUT_GUARD=1")
     elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
@@ -323,9 +357,9 @@ endif()
 # error_report.c records the fault in retained RAM before ESP-IDF's panic
 # handler prints and resets.
 if(CONFIG_HOMEHUB_ERROR_REPORT)
-    # error_report.c notes the fault from muse_restart's panic wrapper
-    # (muse_crashrec_panic_hook): a second --wrap=esp_panic_handler would
-    # define the wrapper twice.
+    # error_report.c, or the product's PRODUCT_ERROR_REPORT_COMPONENT, notes the
+    # fault from muse_restart's panic wrapper (muse_crashrec_panic_hook): a
+    # second --wrap=esp_panic_handler would define the wrapper twice.
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,-u,muse_crashrec_panic_hook")
 endif()
 
@@ -346,6 +380,11 @@ if(CONFIG_MUSE_AVATAR_SYNC)
     endif()
     include("${CMAKE_CURRENT_LIST_DIR}/../cmake/avatar_webp.cmake")
     muse_avatar_add_webp(${COMPONENT_LIB})
+    idf_component_get_property(avatar_littlefs joltwallet__littlefs COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${avatar_littlefs})
+elseif(CONFIG_MUSE_PIXEL_AVATAR)
+    # The avatar face's pixel pack (pixel_avatar.c) keeps its pack on "files".
+    target_sources(${COMPONENT_LIB} PRIVATE "avatar_files.c")
     idf_component_get_property(avatar_littlefs joltwallet__littlefs COMPONENT_LIB)
     target_link_libraries(${COMPONENT_LIB} PRIVATE ${avatar_littlefs})
 endif()

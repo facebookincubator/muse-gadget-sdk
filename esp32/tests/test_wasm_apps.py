@@ -35,7 +35,8 @@ APPS = ROOT / "components/muse_apps/sdk"
 COMPONENT = ROOT / "components/muse_apps"
 EXAMPLES = ["components/muse_apps/sdk/examples/hello.c", "components/muse_apps/sdk/examples/stopwatch.c", "components/muse_apps/sdk/examples/chat.c", "components/muse_apps/sdk/examples/dashboard.c",
             "components/muse_apps/sdk/examples/canvas_effects.c", "components/muse_apps/sdk/examples/timer.c",
-            "components/muse_apps/sdk/examples/orientation_test.c"]
+            "components/muse_apps/sdk/examples/orientation_test.c",
+            "components/muse_apps/sdk/examples/capacitive_touch_test.c"]
 
 
 def read(path):
@@ -305,12 +306,21 @@ class WasmAppsTest(unittest.TestCase):
         ui = read("components/muse_apps/muse_apps_ui.c")
         fits = function(ui, "static bool track_fits(")
         self.assertIn("(uint32_t)span <= tracks - (uint32_t)pos", fits)
-        cell = function(ui, "int32_t gadget_ui_grid_cell(")
+        # ui_grid and ui_grid_cell, and LVGL's own calls for them (muse_apps_lvgl_draw.c), share these.
+        cell = function(ui, "static int32_t grid_cell(")
         self.assertIn("grid_tracks(p->grid, false)", cell)
         self.assertIn("!track_fits(col, col_span, cols) || !track_fits(row, row_span, rws)", cell)
         self.assertNotIn("col + col_span", cell)
-        grid = function(ui, "int32_t gadget_ui_grid(")
+        self.assertIn("return grid_cell(obj_arg(obj)", function(ui, "int32_t gadget_ui_grid_cell("))
+        self.assertIn("return grid_cell(obj_arg(obj)", function(ui, "int32_t muse_apps_ui_grid_cell("))
+        grid = function(ui, "static int32_t grid_set(")
         self.assertLess(grid.index("first_cell(child)"), grid.index("lv_obj_set_grid_dsc_array("))
+        self.assertIn("memcpy(grid, cols, half)", grid)   # whole arrays: a parameter's sizeof is a pointer's
+        self.assertIn("return grid_set(s, cols, rws)", function(ui, "int32_t gadget_ui_grid("))
+        tracks = function(ui, "int32_t muse_apps_ui_grid_tracks(")
+        self.assertIn("!track_ok(cols[i])", tracks)
+        self.assertIn("!track_ok(rows[i])", tracks)
+        self.assertIn("return grid_set(s, c, r)", tracks)
         self.assertIn("first_cell(s->obj)", function(ui, "int32_t gadget_ui_set_parent("))
         self.assertIn("m == LV_LAYOUT_GRID && !s->grid", function(ui, "static int32_t obj_set("))
         needle = function(ui, "int32_t gadget_ui_scale_needle(")
@@ -355,8 +365,8 @@ class WasmAppsTest(unittest.TestCase):
     def test_an_unpairing_s_wipe_survives_a_restart(self):
         store = read("components/muse_apps/muse_apps_store.c")
         forget = function(store, "bool muse_apps_store_forget_all(")
-        self.assertLess(forget.index("forget_mark(true);"), forget.index("xQueueSend("))
-        self.assertIn("forget_mark(false);", function(store, "static bool forget_if_asked("))
+        self.assertLess(forget.index("forget_mark(true, no_room);"), forget.index("xQueueSend("))
+        self.assertIn("forget_mark(false, NULL);", function(store, "static bool forget_if_asked("))
         task = function(store, "static void store_task(")
         self.assertLess(task.index("if (forget_marked()) {"), task.index("for (st_req_t r;;)"))
         self.assertIn("nvs_flash", read("components/muse_apps/CMakeLists.txt"))
@@ -377,13 +387,27 @@ class WasmAppsTest(unittest.TestCase):
         png = function(read("components/muse_apps/muse_apps_ui.c"), "static int32_t decode_png(")
         self.assertIn("unsigned depth = st.info_png.color.bitdepth;", png)
         self.assertIn("depth > 8", png)
-        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode32("))
+        self.assertLess(png.index("depth > 8"), png.index("lodepng_decode("))
+
+    def test_png_inflate_stops_at_the_rows_its_header_declares(self):
+        """A 1x1 PNG whose image data inflated to 64 MB was inflated whole
+        before it was refused, outside the app's budget."""
+        png = function(read("components/muse_apps/muse_apps_ui.c"), "static int32_t decode_png(")
+        self.assertNotIn("lodepng_decode32(", png)
+        self.assertNotIn("lodepng_decode_memory(", png)
+        cap = png.index("st.decoder.zlibsettings.max_output_size = (size_t)rows;")
+        self.assertLess(png.index("(uint64_t)w * h > max_pixels"), cap)
+        self.assertLess(cap, png.index("lodepng_decode("))
+        self.assertIn("uint64_t rows = png_scanlines(w, h, bpp, adam7);", png)
+        self.assertIn("st.decoder.read_text_chunks = 0;", png)
+        self.assertIn("st.decoder.max_icc_size = 64 * 1024;", png)
+        self.assertIn("w != hw || h != hh", png)
 
     def test_an_unpairing_wipe_that_left_a_file_is_tried_again(self):
         forget = function(read("components/muse_apps/muse_apps_store.c"), "static bool forget_if_asked(")
         self.assertIn("(s_files && !muse_apps_flash_wipe(FILES_ROOT)) || unmounted(LABEL, s_persistent) ||", forget)
         self.assertIn("unmounted(FILES_LABEL, s_files)", forget)
-        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false);"))
+        self.assertLess(forget.index("!muse_apps_flash_wipe(FILES_ROOT)"), forget.index("forget_mark(false, NULL);"))
 
     def test_the_store_waits_for_nvs_and_its_wipe_before_files_are_read(self):
         """The store starts before the firmware initializes NVS: an unpairing's
@@ -404,12 +428,14 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("ev = muse_app_view_buttons(ev & ~keep) | keep;", task)
 
     def test_a_degenerate_crowded_line_chart_is_not_drawn(self):
-        """LVGL allocates (w + 2 * extra) * 3 points for up to w + 1 columns."""
+        """LVGL allocates (w + 2 * extra) * 3 points, in 32 bits, for up to w + 1 columns, and divides a
+        press's x by the content width."""
         ui = read("components/muse_apps/muse_apps_ui.c")
         guard = function(ui, "static void chart_guard(")
-        self.assertIn("if (w < 1 || extra < 1) {", guard)
+        self.assertIn("if (w < 1 || extra < 1 || bytes > INT32_MAX) {", guard)
         self.assertIn("lv_event_stop_processing(e);", guard)
         self.assertIn("lv_obj_add_event_cb(o, chart_guard, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);", ui)
+        self.assertIn("lv_obj_add_event_cb(o, chart_guard, LV_EVENT_PRESSED | LV_EVENT_PREPROCESS, NULL);", ui)
 
     def test_unpairing_stops_any_running_app(self):
         """An app run from the VM (app.run {path}) has no installed id, and
@@ -423,7 +449,7 @@ class WasmAppsTest(unittest.TestCase):
                                                                  "static bool forget_if_asked("))
 
     def test_a_vertical_slider_with_no_track_takes_no_drag(self):
-        """LVGL 9.5 divides by a vertical slider's height less its top and bottom padding."""
+        """LVGL 9.5 and 9.6 divide by a vertical slider's height less its top and bottom padding."""
         ui = read("components/muse_apps/muse_apps_ui.c")
         guard = function(ui, "static void slider_guard(")
         for code in ("LV_EVENT_PRESSING", "LV_EVENT_RELEASED", "LV_EVENT_PRESS_LOST"):
@@ -556,21 +582,22 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("[GADGET_P_TEXT_LINE_SPACE - 100] = {LV_STYLE_TEXT_LINE_SPACE, K_SPACE},", ui)
         self.assertIn("case K_SPACE: out->num = v < 0 ? 0 : v;", function(ui, "static int32_t style_value("))
         roller = function(ui, "static int32_t roller_set(")
-        self.assertLess(roller.index("lv_obj_get_style_text_letter_space(s->obj, LV_PART_MAIN) <= 0"),
-                        roller.index("lv_roller_set_options("))
+        self.assertLess(roller.index("!muse_apps_ui_roller_can_loop(s->obj)"), roller.index("lv_roller_set_options("))
+        self.assertIn("lv_obj_get_style_text_letter_space(roller, LV_PART_MAIN) > 0",
+                      function(ui, "bool muse_apps_ui_roller_can_loop("))
 
     def test_style_attachments_per_object_are_capped(self):
         """LVGL asserts (and so aborts) past 63 styles on one object: shared
         styles and local selectors count together, the theme's don't."""
         ui = read("components/muse_apps/muse_apps_ui.c")
-        room = function(ui, "static bool style_room(")
+        room = function(ui, "bool muse_apps_ui_style_room(")
         self.assertIn("if (local && st->is_local && st->selector == sel) {", room)
         self.assertIn("n += !st->is_theme && !st->is_trans;", room)
         self.assertIn("return n < STYLES_PER_OBJECT;", room)
         add = function(ui, "int32_t gadget_ui_style_add(")
-        self.assertLess(add.index("if (!style_room(s->obj, false, sel)) {"), add.index("lv_obj_add_style("))
+        self.assertLess(add.index("if (!muse_apps_ui_style_room(s->obj, false, sel)) {"), add.index("lv_obj_add_style("))
         local = function(ui, "int32_t gadget_ui_style(")
-        self.assertLess(local.index("if (!style_room(s->obj, true, sel)) {"), local.index("style_set("))
+        self.assertLess(local.index("if (!muse_apps_ui_style_room(s->obj, true, sel)) {"), local.index("style_set("))
 
     def test_the_unpair_mark_waits_for_the_apps_to_go(self):
         catalog = read("components/muse_apps/muse_apps_catalog.c")
@@ -594,6 +621,35 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn(".req_max_body = noise_ctrl_req_max_body", read("main/muse_glue.c"))
         self.assertIn("#define APP_MAX_BYTES (256 * 1024)", read("components/muse_apps/muse_apps.c"))
         self.assertEqual(capabilities()["limits"]["module_bytes"], 256 * 1024)
+
+    def test_every_ziglang_install_is_the_pinned_release(self):
+        # sdk/zig.txt pins the apps' compiler, one hash per wheel; every release the repository names, and every install
+        # it tells someone (or Muse) to run, is that one, so the same source makes the same app.
+        pin = (APPS / "zig.txt").read_text()
+        reqs = [l for l in pin.replace("\\\n", " ").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertEqual(len(reqs), 1, reqs)
+        m = re.match(r"ziglang==(\d+\.\d+\.\d+)((?:\s+--hash=sha256:[0-9a-f]{64})+)\s*$", reqs[0])
+        self.assertIsNotNone(m, reqs[0])
+        version = m.group(1)
+        hashes = re.findall(r"[0-9a-f]{64}", m.group(2))
+        self.assertEqual(len(hashes), len(set(hashes)))
+        tracked = subprocess.run(["git", "-C", str(ROOT.parent), "ls-files", "-z"], capture_output=True,
+                                 check=True).stdout.decode().split("\0")
+        named, installs = [], []
+        for f in tracked:
+            if not f.endswith((".md", ".py", ".sh", ".yml", ".yaml", ".txt")) or f.endswith("zig.txt"):
+                continue
+            for line in (ROOT.parent / f).read_text(errors="replace").splitlines():
+                named += [(f, v) for v in re.findall(r"\bziglang(?:==|\s+)v?(\d+(?:\.\d+)+)(?![\w.])", line)]
+                if re.search(r"pip3?\s+install\b", line) and re.search(r"\bziglang\b|\bzig\.txt\b", line):
+                    installs.append((f, line.strip()))
+        self.assertTrue(installs)
+        for f, v in named:
+            self.assertEqual(v, version, f)
+        for f, line in installs:
+            with self.subTest(f=f, line=line):
+                self.assertTrue(re.search(r"\bziglang==%s(?![\w.])" % re.escape(version), line)
+                                or re.search(r"-r\s+\S*zig\.txt\b", line), line)
 
     def test_muse_guide_is_current_and_fits_one_message(self):
         check = subprocess.run([sys.executable, str(APPS / "muse_brief.py"), "--check"],

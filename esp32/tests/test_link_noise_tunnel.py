@@ -18,8 +18,11 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,7 +94,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled_json = subprocess.run(
                 [*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-c", str(ROOT / "tests/link_fakes/cJSON.c"),
                  "-o", str(json_object)],
                 capture_output=True, text=True, env=env,
@@ -105,7 +108,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             compiled = subprocess.run(
                 [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
                  "-Wall", "-Wextra", "-Werror", "-g",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                 *sanitizer_flags(),
                  "-DCONFIG_SPIRAM=1", "-DCONFIG_HOMEHUB_TUNNEL=1",
                  "-I", str(ROOT / "main"), "-I", tmpdir,
                  "-I", str(core / "include"),
@@ -173,6 +176,8 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                 (dict(base, snd=65535), False),
                 (dict(base, wnd=65535), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, tunnel=False, psram=False), True),
+                (dict(base, snd=5760, wnd=5760, cardputer_v11=True, tunnel=False, psram=False), True),
+                (dict(base, snd=5760, wnd=5760, cardputer_v11=True, psram=False), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, psram=False), False),
                 (dict(base, snd=5760, wnd=5760, cardputer=True, tunnel=False), False),
                 (dict(base, snd=5760, wnd=5760, tunnel=False, psram=False), False),
@@ -210,6 +215,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                         f"set(CONFIG_LWIP_TCP_SND_BUF_DEFAULT {cfg['snd']})\n"
                         f"set(CONFIG_LWIP_TCP_WND_DEFAULT {cfg['wnd']})\n"
                         f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV {on(cfg['cardputer'])})\n"
+                        f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 {on(cfg.get('cardputer_v11'))})\n"
                         f"set(CONFIG_HOMEHUB_TUNNEL {on(cfg['tunnel'])})\n"
                         f"set(CONFIG_SPIRAM {on(cfg['psram'])})\n"
                         f"set(CONFIG_IDF_TARGET_ESP32C5 {on(cfg['c5'])})\n"

@@ -66,7 +66,10 @@ bool app_resetup_open(void);
 // Muse (muse_glue.c) drives setup through these; all are safe from any task.
 
 // Remembers a Wi-Fi network first among the saved ones (hidden: it doesn't
-// broadcast its name), or with an empty ssid forgets them all.
+// broadcast its name), or with an empty ssid forgets them all. No password
+// for one saved as secured keeps its saved password and kind: it's never
+// saved open (forgetting it first does that); one saved with a kind this
+// build can't name is left as it is.
 void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden);
 // Forgets one saved network; the next takes its place if it was first.
 bool app_wifi_forget(const char *ssid);
@@ -83,6 +86,15 @@ int64_t app_wifi_none_nearby_at(void);
 // Drops the VM session and leaves Wi-Fi, so the radio can sleep;
 // app_wifi_join_saved() brings both back. Returns false when busy.
 bool app_wifi_nap(void);
+// The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
+// while one runs, so none lands during or after Reset pairing's erase. Take
+// waits up to wait_ms (never from the NimBLE host); true once held.
+bool app_setup_gate_take(int wait_ms);
+bool app_setup_gate_try(void);
+void app_setup_gate_give(void);
+// Changes whenever the pairing changes hands (a setup, a reset, an unpair), under that gate: work queued under an
+// earlier setup can tell, and is dropped.
+unsigned app_setup_generation(void);
 // Starts the BLE server if needed and keeps it advertising (or not) for Muse's
 // phone-setup service once setup is complete.
 void app_ble_companion_set(bool advertise);
@@ -141,9 +153,15 @@ bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access
 // how to authenticate: a keyed device returns its device key (the caller wipes
 // it) and only its bound VM; an unusable stored key returns false with
 // MUSE_DEVICE_AUTH_UNUSABLE.
-bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+bool app_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth);
+#endif
+
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+// Test rigs (pair_confirm_console.c): the setup button's short-press pairing confirm, pressed now. "confirmed", or
+// why nothing was.
+const char *app_console_pair_confirm(void);
 #endif
 
 #ifdef __cplusplus

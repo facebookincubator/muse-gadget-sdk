@@ -10,8 +10,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 from test_avatar_context import function
 from test_pixel_art import pack_bytes
 from test_pixel_backend import FAKES, HARNESS
@@ -119,15 +122,15 @@ class PixelOwnerJournals(unittest.TestCase):
         (cls.stage / 'fakes.h').write_text(fakes)
         (cls.stage / 'config_store.h').write_text(
             '#include "' + str(ROOT / 'main/config_store.h') + '"\n')
-        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'esp_heap_caps.h',
-                     'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'freertos/FreeRTOS.h',
+        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'muse_avatar_motion.h', 'esp_heap_caps.h',
+                     'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'mbedtls/platform_util.h', 'freertos/FreeRTOS.h',
                      'freertos/task.h', 'freertos/semphr.h', 'freertos/idf_additions.h'):
             p = cls.stage / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('#include "fakes.h"\n')
         for name in ('muse_avatar.h', 'muse_avatar_render.h', 'muse_pixel_avatar.h', 'muse_pixel_art.h'):
             (cls.stage / name).write_bytes((MUSE / name).read_bytes())
-        (cls.stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
+        (cls.stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_SYNC 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
         backend = (ROOT / 'main/pixel_avatar.c').read_text()
         backend = backend.replace('"/files/.muse-avatar-v1/pixel.dat"', '"' + str(cls.stage / 'pixel.dat') + '"')
         backend = backend.replace('"/files/.muse-avatar-v1/pixel.tmp"', '"' + str(cls.stage / 'pixel.tmp') + '"')
@@ -157,7 +160,7 @@ class PixelOwnerJournals(unittest.TestCase):
         built = subprocess.run([
             *shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
             '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-variable',
-            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-pthread',
+            *sanitizer_flags(), '-pthread',
             '-include', str(cls.stage / 'sdkconfig.h'), '-I', str(cls.stage),
             '-I', str(ROOT / 'tests/link_fakes'), '-I', str(ROOT / 'main'), '-I', str(MUSE),
             str(cls.stage / 'test.c'), str(ROOT / 'main/config_store.c'),

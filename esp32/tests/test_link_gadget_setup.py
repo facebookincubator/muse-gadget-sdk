@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,6 +33,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_link_unpair_storage_contract import _function_body  # noqa: E402
 import tsan_run
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
@@ -55,6 +57,7 @@ PROVISION_V2 = r"""
 #include "device_key.h"
 #include "link_pairing.h"
 #include "network_proxy.h"
+#include "wifi_known_auth.h"
 #define mbedtls_platform_zeroize(p, n) memset((p), 0, (n))
 #define cJSON_GetObjectItemCaseSensitive cJSON_GetObjectItem
 /* A network's proxy (network_proxy.c and its own tests): none here. */
@@ -83,7 +86,16 @@ static void provision_task(void *arg) { (void)arg; }
 #define TAG "ble"
 #define ESP_LOGW(tag, ...) ((void)(tag))
 static bool set_up;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 @TYPES@
 static void provision_v2(const char *json) {
     cJSON *root = cJSON_ParseWithLength(json, strlen(json));
@@ -120,7 +132,15 @@ int main(void) {
     mode = LINK_WIFI_REQUIRED;
     provision_v2("{\"ssid\":\"home\",\"password\":\"pw\"," TOKENS EXTRA "}");
     assert(!status[0] && taken() && !strcmp(taken()->ssid, "home") && !strcmp(taken()->ota_url, "https://ota"));
+    assert(!taken()->preferred_vm_id[0]);   /* no VM named */
     assert(!strcmp(taken()->username, "u") && taken()->session_generation == 7);
+    release();
+    /* The VM the phone was connected to: passed on when it is a VM id, else dropped (setup goes on). */
+    provision_v2("{\"ssid\":\"home\",\"password\":\"pw\",\"preferred_vm_id\":\"vm-1\"," TOKENS "}");
+    assert(!status[0] && taken() && !strcmp(taken()->preferred_vm_id, "vm-1"));
+    release();
+    provision_v2("{\"ssid\":\"home\",\"password\":\"pw\",\"preferred_vm_id\":\"vm 1\"," TOKENS "}");
+    assert(!status[0] && taken() && !taken()->preferred_vm_id[0]);
     release();
     /* Setting a set-up gadget up again never takes an image to install: ota_url ignored. */
     set_up = true;
@@ -188,6 +208,7 @@ int main(void) {
 
 TOKEN_ONLY = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -197,11 +218,14 @@ TOKEN_ONLY = r"""
 #include "link_pairing.h"
 #include "mg_token_proof.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
+#define CONFIG_MUSE_ENABLED @MUSE@   /* a first setup forgets what was set by hand, on every image (owner_change_forget()) */
 #define TAG "app"
+static atomic_uint s_setup_gen;   /* a commit bumps it: a reset asked for under an older pairing never erases this one */
 static void log_sink(const char *fmt, ...) { (void)fmt; }
+static int errors_logged;   /* the firmware's error lines */
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
-#define ESP_LOGE(tag, ...) log_sink(__VA_ARGS__)
+#define ESP_LOGE(tag, ...) (errors_logged++, log_sink(__VA_ARGS__))
 #define LED_STATE_AUTH_OK 0
 typedef enum { CONFIG_KEY_LOOKUP_ERROR = -1, CONFIG_KEY_NOT_FOUND = 0, CONFIG_KEY_FOUND = 1 } config_key_lookup_t;
 
@@ -221,8 +245,9 @@ static bool config_set_str(const char *k, const char *v) {
     snprintf(vals[i], sizeof(vals[i]), "%s", v);
     return true;
 }
+static const char *fail_erase_key;   /* only its erase fails */
 static bool config_erase_key(const char *k) {
-    if (fail_key && !strcmp(fail_key, k)) return false;
+    if ((fail_key && !strcmp(fail_key, k)) || (fail_erase_key && !strcmp(fail_erase_key, k))) return false;
     int i = find(k);
     if (i >= 0) keys[i][0] = 0;
     return true;
@@ -235,6 +260,9 @@ static char saved_keys[32][16], saved_vals[32][128];
 static bool journal_open;
 static const char *journal_fails;   /* "begin" or "commit" */
 static bool config_reprovision_open(void) { return journal_open; }
+/* app.c's: a network the setup saved on trial (none here), owed back by a failure. */
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static bool wifi_known_trial_owe_revert(void) { return true; }
 static bool config_reprovision_begin(void) {
     if (journal_fails && !strcmp(journal_fails, "begin")) return false;
     memcpy(saved_keys, keys, sizeof(keys));
@@ -256,8 +284,10 @@ static bool config_reprovision_rollback(void) {
     return true;
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
-/* Boot's cleanup of an unfinished setup: everything but the binding. */
-static bool config_clear_unfinished_setup(void) {
+/* An unpair (boot's cleanup of an unfinished setup too): everything, Wi-Fi included, but the binding. */
+static bool setup_held;   /* config_store.c's hold: its store refuses the clear (config_hold_setup()) */
+static bool config_unpair(void) {
+    if (setup_held) return false;
     char vm[128] = "";
     if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
     config_clear_setup();
@@ -280,11 +310,28 @@ static bool reprovision_begin_holding_session_tokens(void) {
 }
 static void session_tokens_release(void) { tokens_held = false; }
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's cleanup, marked before the commit */
-/* A failed re-setup's servers back in RAM (tests/test_link_setup_failure_servers.py): not this harness's. */
+static __attribute__((unused)) bool s_owner_change_unfinished;   /* app.c: a committed re-setup whose cleanup didn't finish */
+/* A failed re-setup's servers back in RAM (tests/test_link_setup_failure_servers.py) and the old setup's session
+ * forgotten at the commit (tests/test_link_owner_change_session.py): not this harness's. */
 static void disconnect_vm_transports(void) {}
+static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
-static bool config_setup_complete(void) { return get("setup_complete") && !strcmp(get("setup_complete"), "1"); }
+static bool config_clear_setup_complete(void) { return config_erase_key("setup_complete"); }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+static int marker_reads_left = -1;   /* reads of the marker that go through before it can't be read (-1: every one) */
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    if (marker_reads_left == 0) return CONFIG_SETUP_UNKNOWN;
+    if (marker_reads_left > 0) marker_reads_left--;
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (get("setup_complete") && !strcmp(get("setup_complete"), "1")) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+static void config_withhold_credentials(void);
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; config_withhold_credentials(); }
 static bool config_mark_wifi_skipped(void) { return config_set_str("setup_wifi", "skipped"); }
 static bool config_wifi_skipped(void) { return get("setup_wifi") && !strcmp(get("setup_wifi"), "skipped"); }
 static bool config_is_provisioned(void) { return get("access_token") != NULL; }
@@ -303,27 +350,46 @@ static void record(const char *what) {
 link_wifi_mode_t link_pairing_wifi_mode(void) { return mode; }
 bool link_pairing_mgcommands(void) { return true; }
 bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) { return g != 0 && session_valid && commit(); }
+/* The attempt's provisioning window renewed as it starts (on_provision(); test_link_pairing_handshake runs it). */
+bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0 && session_valid; }
 /* The id device_info offers (a new setup's, identity.h) and the one in use:
  * the stored one, as identity.c reads it. */
 static const char *identity_setup_node_id(void) { return "@NODE@"; }
 static int refreshes, noise_node_sets;
 static bool identity_refresh_node_id(void) { refreshes++; return true; }
 static const char *identity_node_id(void) { return get("node_id") ? get("node_id") : "@NODE@"; }
+/* A community build: credentials stored without a node id aren't this build's (identity.h). */
+static bool identity_unstored_id_usable(void) { return false; }
+/* app.c's commit of an update still to be verified, asked for by a boot unpairing credentials without their node id
+ * (test_setup_ota_round.py runs it). */
+static int updates_kept;
+/* A setup boot leaves for the next one, its tokens withheld meanwhile (config_store.h). */
+static bool withheld;
+static void config_withhold_credentials(void) { withheld = true; }
+static bool commit_fails;   /* an update to verify that can't be kept */
+static bool commit_pending_image_on_this_stack(const char *why) {
+    (void)why;
+    if (commit_fails) return false;
+    updates_kept++;
+    return true;
+}
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
 static void identity_note_paired_sdk_token(void) { config_set_str("pair_sdk_hint", "mgst_hint"); }
-static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
-    (void)stage; assert(g != 0);
+static bool unpair_fails;   /* the failure's unpair can't be stored now (app.c queues it, writes held) */
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
+    (void)stage; (void)reason; assert(g != 0);
 @FAIL_RESTORE@
-    bool cleared = restored || config_clear_setup();   /* as the app's: setup_wipe_to_clean() */
+    (void)resetup;   /* a failed rollback's owner wipe: test_link_setup_failure_servers.py */
+    bool cleared = restored || (!unpair_fails && config_clear_setup());   /* as the app's: setup_wipe_to_clean() */
     char what[64];
     snprintf(what, sizeof(what), "fail:%s", cleared ? status : "error_storage");
     record(what);
 }
 static bool require_provisioning_pairing_session(uint32_t g) {
     if (session_valid) return true;
-    setup_fail_for_session("pairing", "auth_failed", g);
+    setup_fail_for_session("pairing", "auth_failed", "", g);
     return false;
 }
 static void auth_lock_take(void) {}
@@ -341,38 +407,93 @@ static void ble_server_send_pairing_status(const char *s, uint32_t g) { assert(g
 static void stop_setup_ble(const char *why) { (void)why; stops++; }
 /* The passcode lock goes with a completed setup (app.c), and the clips with their mark. */
 static int passcode_forgets;
-static bool passcode_forget(const char *why) { (void)why; passcode_forgets++; (void)config_erase_key("mg_q_forget"); return true; }
+static bool passcode_forget_fails;   /* a record (the passcode's, the face's) wasn't erased */
+static bool passcode_forget(const char *why) {
+    (void)why;
+    passcode_forgets++;
+    (void)config_erase_key("mg_q_forget");
+    return !passcode_forget_fails;
+}
 static bool s_owner_wipe_retire;   /* app.c: the mark retires once the cleanup is verified */
-/* A committed owner change's apps, bonds and hand-set Muse server/token (app.c: owner_change_forget()). */
-static int owner_forgets;
+/* A setup's owner change: the records, apps, bonds and hand-set Muse account (app.c: owner_change_forget()). */
+static int owner_forgets, owned_forgets;
 static bool owner_forget_fails, owner_forget_kept_phone;
-static bool owner_change_forget(const char *why, bool keep_phone) {
+/* On an avatar build without apps the owner data wipe closes the files until the next boot (owner_data.h). */
+static bool files_close, restart_owed;
+static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     (void)why;
     owner_forgets++;
+    owned_forgets += owned;
     owner_forget_kept_phone = keep_phone;
+    restart_owed = restart_owed || owned || files_close;   /* owner_data_restart_owed(): an owner's, or closed files */
     return !owner_forget_fails;
 }
-static void owner_wipe_retire(void) { if (s_owner_wipe_retire) { s_owner_wipe_retire = false; config_erase_key(OWNER_WIPE_KEY); } }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
-static bool owner_data_forget(const char *why) { (void)why; owner_wipes++; return true; }
+static bool owner_wipe_fails;   /* the wipe's record can't be stored */
+static bool owner_data_forget(const char *why, bool forget_wifi) {
+    (void)why;
+    (void)forget_wifi;
+    owner_wipes++;
+    return !owner_wipe_fails;
+}
+/* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
+ * then the pairing's erase. */
+static bool boot_forget_owner(const char *why) {
+    return owner_data_forget(why, true) && config_unpair();
+}
+/* An owner change (owner_data.h): the gadget restarts before a new owner uses it. */
+static int restarts, restart_events;
+static bool owner_data_restart_owed(void) { return restart_owed; }
+static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+/* An owner change's sweep of what was written back (owner_data.h): before the new owner's auth_ok, so what its phone
+ * writes once it has it outlives the restart. */
+static int swept_before_answer = -1;   /* events out when it ran; -1: it didn't */
+static bool sweep_fails;   /* what the last owner's settings wrote back wasn't all erased */
+static bool changed_before_sweep;   /* the old key's token proof dropped (mg_glue_setup_changed) before the sweep */
+static bool owner_data_sweep_before_answer(void) {
+    swept_before_answer = nevents;
+    changed_before_sweep = setup_changes > 0;
+    return !sweep_fails;
+}
+/* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
+static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
+#ifndef pdMS_TO_TICKS
+#define pdMS_TO_TICKS(ms) (ms)
+#endif
+static void vTaskDelay(unsigned ticks) { (void)ticks; }
+/* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
+static bool s_owner_wipe_replayed;
+static bool passcode_dirty;   /* the passcode store's save still pending (or failed) */
+static bool muse_passcode_store_clean(void) { return !passcode_dirty; }
+static void owner_wipe_retire(void) {
+@RETIRE@
+}
 
 @COMMIT@
 
-static void provision_token_only_with_gate_held(const char *access_token, const char *refresh_token,
+static bool provision_token_only_with_gate_held(const char *access_token, const char *refresh_token,
                                                 const char *username, const char *api_url,
                                                 const char *api_url_v2, const char *noise_host,
                                                 const device_key_binding_t *device_key,
+                                                const char *preferred_vm_id,
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
+@UNUSABLE@
 static bool standalone_boot(void) {
 @STANDALONE@
     return setup_complete;
 }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {
+    config_setup_t setup = config_setup_state();   /* on_provision's reading, under the gate */
+    if (setup == CONFIG_SETUP_UNKNOWN) return false;
 @GATE@
     return true;
 done:
@@ -380,11 +501,15 @@ done:
 }
 static void reset(void) {
     config_clear_setup();
-    fail_key = NULL;
+    fail_key = fail_erase_key = NULL;
     journal_fails = NULL;
+    unpair_fails = false;
     session_valid = true;
-    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owner_wipes = 0;
-    owner_forget_fails = false;
+    stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
+    swept_before_answer = -1;
+    owner_forget_fails = sweep_fails = passcode_forget_fails = passcode_dirty = false;
+    files_close = restart_owed = false;
+    restarts = restart_events = 0;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
 }
@@ -392,7 +517,7 @@ static void run(void);
 static char k2_hex[65];
 static void run2(void) {
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
 }
 /* Set up with the first token pair; then a second setup on the set-up gadget. */
 static void set_up_first(link_wifi_mode_t m) {
@@ -400,28 +525,32 @@ static void set_up_first(link_wifi_mode_t m) {
     reset();
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && !journal_open);
-    assert(owner_forgets == 0);   /* a first setup changes no owner */
-    stops = setup_changes = fresh = nevents = 0;
+    assert(owner_forgets == 1 && owner_forget_kept_phone && !owned_forgets);   /* what was set by hand before it goes */
+    stops = setup_changes = fresh = nevents = owner_forgets = owned_forgets = 0;
 }
 static void assert_first_setup(const char *when) {
     if (!get("access_token") || strcmp(get("access_token"), "@ACCESS@") || strcmp(get("refresh_token"), "refresh-token")
         || strcmp(get("mg_proof_k"), "@K@") || !get("node_id") || strcmp(get("node_id"), "@NODE@")
         || !config_setup_complete() || !config_wifi_skipped() || journal_open || tokens_held
-        || !get("bound_vm_id") || strcmp(get("bound_vm_id"), "vm-first")) {
+        || !get("bound_vm_id") || strcmp(get("bound_vm_id"), "vm-first")
+        || (mode != LINK_WIFI_NONE && (!get("setup_vm") || strcmp(get("setup_vm"), "vm-setup")))) {
         fprintf(stderr, "%s: the first setup is gone\n", when);
         abort();
     }
 }
 static void run(void) {
     provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
-                                        "https://api", "noise.example", &first_binding, 9);
+                                        "https://api", "noise.example", &first_binding, "vm-setup", 9);
 }
 int main(void) {
     /* Optional Wi-Fi: everything in one commit, auth_ok only after it. */
     mode = LINK_WIFI_OPTIONAL;
     reset();
+    unsigned gen = atomic_load(&s_setup_gen);
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
+    /* A new pairing: a reset asked for under the one before (a revoked token's unpair, a Forget) leaves it. */
+    assert(atomic_load(&s_setup_gen) != gen);
     assert(!strcmp(get("access_token"), "@ACCESS@") && !strcmp(get("refresh_token"), "refresh-token"));
     assert(!strcmp(get("mg_proof_k"), "@K@"));
     assert(config_wifi_skipped() && config_setup_complete() && !get("ssid"));
@@ -430,6 +559,25 @@ int main(void) {
     assert(stops == 1 && setup_changes == 1 && fresh == 1);
     assert(passcode_forgets == 1);   /* a completed setup erases the passcode */
     assert(image_commits == 1 && !strcmp(get("bound_vm_id"), "vm-first"));   /* before the commit, with it */
+    assert(!strcmp(get("setup_vm"), "vm-setup"));   /* the VM the phone was on, with the endpoints */
+    /* A first setup also forgets the Muse server, VM and token set by hand and the other phones' bonds (phone
+     * setup on the unset gadget), on every image, the setting-up phone's kept, with no owner-change mark; nobody
+     * owned it before, so it runs on with no restart. */
+    assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
+    assert(!owned_forgets && !restarts && swept_before_answer == -1);   /* no owner before it: nothing to sweep */
+    /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
+     * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
+    reset();
+    files_close = true;
+    assert(provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
+                                               "https://api", "noise.example", &first_binding, "vm-setup", 9));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    /* Their erase failed: the setup fails and leaves nothing. */
+    reset();
+    owner_forget_fails = true;
+    run();
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && count() == 0 && !stops);
+    assert(!config_setup_complete() && passcode_forgets == 0);
 
     /* No Wi-Fi at all: no endpoints or username. */
     mode = LINK_WIFI_NONE;
@@ -442,7 +590,7 @@ int main(void) {
 
     /* Any write failing: error_storage, nothing left, no auth_ok, advertising stays. */
     const char *failing[] = {"setup_wifi", "refresh_token", "access_token", "auth_token", "mg_proof_k",
-                             "node_id", "setup_complete", "api_url_v2", "username"};
+                             "node_id", "setup_complete", "api_url_v2", "setup_vm", "username"};
     for (size_t i = 0; i < sizeof(failing) / sizeof(failing[0]); i++) {
         mode = LINK_WIFI_OPTIONAL;
         reset();
@@ -466,17 +614,60 @@ int main(void) {
     run();
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed") && count() == 0 && !stops);
 
-    /* A BLE-only gadget's boot: set up means the marker and the key. */
+    /* A BLE-only gadget's boot: set up means the marker, the key and the node id. */
     reset();
     config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
+    config_set_str("node_id", "@NODE@");
     config_set_str("access_token", "a");
-    assert(standalone_boot() && count() == 3 && owner_wipes == 0);
+    assert(standalone_boot() && count() == 4 && owner_wipes == 0 && updates_kept == 0);
     reset();
-    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("setup_complete", "1");       /* no node id: set up before ids were stored */
+    config_set_str("mg_proof_k", "@K@");
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0);
-    assert(owner_wipes == 1);                    /* it had an owner: their apps, files and clips go */
+    assert(owner_wipes == 1 && updates_kept == 1);   /* an unpair: their apps, files and clips go; an update is kept */
+    reset();
+    config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
+    config_set_str("node_id", "gadget-000001");
+    config_set_str("access_token", "a");
+    /* The same decision as a missing id: an update to verify is kept first, then the unpair. */
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
+    reset();
+    config_set_str("setup_complete", "1");       /* nor an id: set up before ids were stored */
+    config_set_str("access_token", "a");
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
+    /* An update to verify that can't be kept: nothing erased under it; unset for this boot, its tokens withheld. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    commit_fails = true;
+    assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
+    commit_fails = withheld = false;
+    /* A setup marker that can't be read decides nothing (config_setup_t): a whole setup, then one cut short (no
+     * marker), kept as it is, the boot unset with its tokens withheld; the next boot decides once it reads. */
+    for (int whole = 1; whole >= 0; whole--) {
+        reset();
+        if (whole) config_set_str("setup_complete", "1");
+        config_set_str("mg_proof_k", "@K@");
+        config_set_str("node_id", "@NODE@");
+        config_set_str("access_token", "a");
+        int keys = count();
+        marker_unknown = true;
+        int errors = errors_logged;
+        assert(!standalone_boot() && count() == keys && owner_wipes == 0 && withheld && setup_held);
+        assert(errors_logged == errors);   /* no clear tried, so none reported failed */
+        assert(setup_changes >= 1);   /* the musegadgets service reads it again: held, set up there too */
+        marker_unknown = setup_held = withheld = false;
+        assert(standalone_boot() == whole && count() == (whole ? keys : 0));
+    }
+    /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    owner_wipe_fails = true;
+    assert(standalone_boot() && count() == 2 && owner_wipes == 1 && !withheld);
+    owner_wipe_fails = false;
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");
@@ -510,22 +701,93 @@ int main(void) {
         assert(owner_forgets == 1 && !get(OWNER_WIPE_KEY));
         assert(owner_forget_kept_phone);   /* the new owner's phone keeps its bond; earlier phones' go */
     }
-    /* Their erase failed: still committed, but not clean: the mark stays for the next boot's replay. */
+    /* Their erase failed after the commit point: no auth_ok. The old setup can't come back, so the setup fails
+     * unpaired, nothing of it left for the phone to think stored, rather than answer auth_ok with the cleanup still
+     * owed (its replay at a restart would take the new phone's bond and what it saved). */
     set_up_first(LINK_WIFI_OPTIONAL);
     owner_forget_fails = true;
     run2();
-    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && owner_forgets == 1);
-    assert(get(OWNER_WIPE_KEY) && !strcmp(get(OWNER_WIPE_KEY), "1"));
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && owner_forgets == 1 && !stops);
+    assert(!get("access_token") && !get("mg_proof_k") && !config_setup_complete());
     owner_forget_fails = false;
+    /* The clips' mark not erased (their forget or its erase failed): no auth_ok either, or a restart would forget the
+     * clips the new owner records from then on; on a first setup too. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    fail_erase_key = "mg_q_forget";
+    run2();
+    fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete() && !stops);
+    reset();
+    fail_erase_key = "mg_q_forget";
+    run();
+    fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A first setup on a gadget whose earlier owner change's cleanup a boot couldn't finish (its mark still there):
+     * no auth_ok either, or the next boot's replay would take the new phone's bond. */
+    reset();
+    assert(config_set_str("owner_wipe", "1"));
+    run();
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A first setup whose late part (a passcode set by hand, the face) wasn't erased after its commit, or whose
+     * passcode save didn't finish: no mark carries that to a boot, so no auth_ok either. */
+    reset();
+    passcode_forget_fails = true;
+    run();
+    passcode_forget_fails = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+#if CONFIG_MUSE_ENABLED
+    reset();
+    passcode_dirty = true;
+    run();
+    passcode_dirty = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+#endif
+    /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
+     * until then (true). A first setup runs on (set_up_first). */
+    /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    marker_reads_left = 1;
+    assert(provision_gate(10) && journal_open);
+    marker_reads_left = -1;
+    set_up_first(LINK_WIFI_OPTIONAL);
+    assert(provision_gate(10));
+    swept_before_answer = -1;
+    assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
+    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    assert(swept_before_answer == 0);   /* before auth_ok: the restart doesn't take what the new phone wrote since */
+    assert(changed_before_sweep);   /* and after the old key's proof went: nothing it writes outlives the sweep */
+    /* What the last owner's settings wrote back since the wipe not all erased by that sweep: no auth_ok. The setup
+     * fails unpaired, as a commit whose cleanup didn't finish does (the restart would sweep again and take what the
+     * new phone wrote after its answer). */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    assert(provision_gate(10));
+    sweep_fails = true;
+    assert(!provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
+    sweep_fails = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A boot's replay of a cut-short owner change: the restart comes once its mark is retired, never while the
+     * cleanup still fails (it would restart in a loop). */
+    reset();
+    restart_owed = s_owner_wipe_replayed = true;
+    config_set_str(OWNER_WIPE_KEY, "1");
+    s_owner_wipe_retire = false;
+    owner_wipe_retire();   /* the cleanup failed: nothing to retire */
+    assert(get(OWNER_WIPE_KEY) && restarts == 0);
+    s_owner_wipe_retire = true;
+    owner_wipe_retire();
+    assert(!get(OWNER_WIPE_KEY) && restarts == 1);
+    s_owner_wipe_replayed = restart_owed = false;
     /* No username this time: the old one doesn't linger. */
     set_up_first(LINK_WIFI_OPTIONAL);
+    config_set_str("vm_url", "wss://picked.example/");   /* device.set_vm's choice */
     run2();
-    assert(!get("username") && !get("api_url_v2"));
+    assert(!get("username") && !get("api_url_v2") && !get("setup_vm"));
+    assert(!get("vm_url"));   /* this setup's VM wins, as on the Wi-Fi path */
 
     /* Any write failing, or the commit point itself: error_storage, and the
      * gadget keeps its first setup, still set up. */
     const char *failing2[] = {"setup_wifi", "refresh_token", "access_token", "auth_token", "mg_proof_k",
-                              "node_id", "setup_complete", "api_url_v2", "pair_sdk_hint"};
+                              "node_id", "setup_complete", "api_url_v2", "vm_url", "setup_vm", "pair_sdk_hint"};
     for (size_t i = 0; i < sizeof(failing2) / sizeof(failing2[0]) + 1; i++) {
         set_up_first(LINK_WIFI_OPTIONAL);
         if (i < sizeof(failing2) / sizeof(failing2[0])) fail_key = failing2[i];
@@ -539,7 +801,7 @@ int main(void) {
         assert(provision_gate(10));
         assert(tokens_held);   /* the old setup's session stores no tokens meanwhile */
         provision_token_only_with_gate_held("second-access", "second-refresh", "", "https://other", "", "",
-                                            &second_binding, 10);
+                                            &second_binding, "", 10);
         fail_key = NULL;
         if (nevents != 1 || strcmp(events[0], "fail:error_storage+committed") != 0 || stops) {
             fprintf(stderr, "re-provisioning, failing %s: %d events (%s), %d stops\n",
@@ -555,7 +817,7 @@ int main(void) {
     set_up_first(LINK_WIFI_NONE);
     session_valid = false;
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed+committed") && !stops);
     assert_first_setup("session gone");
     /* The old setup can't be kept aside: error_storage before anything is written. */
@@ -591,7 +853,7 @@ int main(void) {
     set_up_first(LINK_WIFI_OPTIONAL);
     fail_key = "mg_proof_k";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert_first_setup("failed attempt");
@@ -620,7 +882,7 @@ int main(void) {
     config_set_str("node_id", "homelink-legacy");
     fail_key = "setup_complete";
     assert(provision_gate(10));
-    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, 10);
+    provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     fail_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage+committed"));
     assert(!strcmp(get("node_id"), "homelink-legacy") && !strcmp(get("mg_proof_k"), "@K@"));
@@ -725,7 +987,16 @@ static int staged_flags = -1, last_flags = -1;   /* Link's manufacturer data fla
 static bool gadget = true;                      /* link_pairing_set_gadget(): serves musegadgets */
 @FLAGS@
 static int gap_event_cb(struct ble_gap_event *e, void *a) { (void)e; (void)a; return 0; }
-static bool config_setup_complete(void) { return setup_done; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (setup_done) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_mgcommands(void) { return gadget; }
 static bool wants(void) { return companion_wants; }
 static int ble_hs_util_ensure_addr(int random) { (void)random; return 0; }
@@ -788,6 +1059,15 @@ int main(void) {
     s_adv_turn = false;
     start_advertising();
     assert(last_uuid == 0x1c && last_flags == 0x03);
+    /* Its setup marker can't be read: the same payload says set up, never offering a setup. */
+    setup_done = false;
+    marker_unknown = true;
+    s_advertising_active = false;
+    s_adv_turn = false;
+    start_advertising();
+    assert(last_uuid == 0x1c && last_flags == 0x03);
+    marker_unknown = false;
+    setup_done = true;
     s_companion_advertising = false;
     /* Bench (!SETUP ADV): set up, Link setup in rotation again, flagged as not set
      * up (0x02) so an app that lists only Link setup adverts finds it; it ends by
@@ -836,6 +1116,18 @@ int main(void) {
     s_advertising_active = false;
     start_advertising();
     assert(last_uuid == 0x1c && last_flags == 0x01);
+    /* A setup marker that can't be read offers no setup: no Link setup advert, however it's asked for (here a
+     * build with no companion, so nothing at all). */
+    setup_done = false;
+    marker_unknown = true;
+    ble_server_set_companion_advertising(false);
+    ble_server_stop_advertising(false);
+    s_advertising_active = false;
+    starts = 0;
+    ble_server_begin_advertising();
+    start_advertising();
+    assert(starts == 0);
+    marker_unknown = false;
     printf("PASS advertising\n");
     return 0;
 }
@@ -855,7 +1147,17 @@ static bool set_up, gadget, plaintext_blocked;
 static int hellos;
 static char status[64];
 typedef struct cJSON cJSON;
-static bool config_setup_complete(void) { return set_up; }
+static void cJSON_free(void *p) { free(p); }   /* the hello reply is cJSON's text (link_pairing.h) */
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_mgcommands(void) { return gadget; }
 static void ble_server_send_status(const char *s) { snprintf(status, sizeof(status), "%s", s); }
 static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
@@ -943,7 +1245,16 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 static bool set_up, pending, armed, connected;
 static int confirms, windows;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_confirmation_required(void) { return pending; }
 static bool ble_server_has_connection(void) { return connected; }
 static uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
@@ -1011,6 +1322,24 @@ int main(void) {
     reset(true, true, true);
     setup_mode = true;
     assert(app_confirm_pairing_press(0, true) && confirms == 1 && dismisses == 0);
+    /* A setup marker that can't be read (config_setup_t): a talk press only dismisses a prompt, never confirms a
+     * setup over what may be an owner's. */
+    for (int mode = 0; mode < 2; mode++) {   /* in setup mode or not */
+        for (int talk = 0; talk < 2; talk++) {   /* the talk key, or the confirm key */
+            reset(false, true, true);
+            setup_mode = mode;
+            marker_unknown = true;
+            assert(app_confirm_pairing_press(0, talk) && confirms == 0 && dismisses == 1 && !pending);
+            marker_unknown = false;
+        }
+        /* The button too: it confirms nothing. */
+        reset(false, true, true);
+        setup_mode = mode;
+        marker_unknown = true;
+        on_button_short_press();
+        assert(confirms == 0);
+        marker_unknown = false;
+    }
     /* Armed but not on show yet (on_pairing_client_finished arms the prompt, then shows it): a press then is the
      * prompt's and confirms nothing. */
     for (int s = 0; s < 2; s++) {
@@ -1037,6 +1366,7 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGE(tag, ...) log_sink(__VA_ARGS__)
 typedef struct cJSON cJSON;
+static void cJSON_free(void *p) { free(p); }   /* the hello reply is cJSON's text (link_pairing.h) */
 typedef int BaseType_t;
 #define pdPASS 1
 /* link_pairing.c as a model (test_link_pairing_handshake runs the real one): the session's phase, its token, the
@@ -1080,7 +1410,16 @@ static uint32_t client_finished(void) { assert(state == WAIT); state = CONFIRM; 
 static bool set_up = true, setup_mode, connected = true;
 static char status[64];
 static int disconnects;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void ble_server_send_status(const char *s) { snprintf(status, sizeof(status), "%s", s); }
 static void ble_server_send_chunked(const char *s) { (void)s; }
 static bool s_plaintext_status_blocked;
@@ -1253,7 +1592,16 @@ static const char *s_setup_stage = "done";
 static bool set_up = true, wifi_up, vm_up, tunnel_up;
 static int led = -1, advertising, generations;
 static char status[32], ble[32];
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static uint32_t advance_confirm_generation_locked(void) { return ++generations; }
@@ -1295,6 +1643,13 @@ int main(void) {
     led = -1; generations = 0;
     on_client_disconnected();
     assert(led == -1 && generations == 0);
+    /* A setup marker that can't be read: no setup to fall back to, nor its advertising, nor a setup's LED. */
+    marker_unknown = true;
+    on_client_disconnected();
+    assert(advertising == 0 && led == -1 && strcmp(s_setup_stage, "advertising") != 0);
+    on_client_connected();
+    assert(led == -1);
+    marker_unknown = false;
     /* Not set up: advertising again, as before. */
     set_up = false;
     on_client_disconnected();
@@ -1366,6 +1721,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
             ble, "static const char *optional_str(cJSON *root, const char *key)") + "}\n"
         types += "static bool setup_hosts_allowed(cJSON *root) {" + _function_body(
             ble, "static bool setup_hosts_allowed(cJSON *root)") + "}\n"
+        copy_vm = "static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1])"
+        types += copy_vm + " {" + _function_body(ble, copy_vm) + "}\n"
         source = PROVISION_V2.replace("@TYPES@", types).replace("@BRANCH@", branch)
         out = self.build_and_run(source, [ROOT / "tests/link_fakes/cJSON.c", ROOT / "main/device_key.c"])
         self.assertIn("PASS provision_v2", out)
@@ -1374,27 +1731,41 @@ class LinkGadgetSetupTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         commit = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n// The gadget's part of a provisioning commit",
                           "static void stop_setup_ble(")
-        token_only = _function_body(app, "static void provision_token_only_with_gate_held(")
+        token_only = _function_body(app, "static bool provision_token_only_with_gate_held(")
         save_signature = ("static bool save_setup_endpoints(const char *api_url, const char *api_url_v2,\n"
                           "                                 const char *noise_host)")
+        save_vm = "static bool save_setup_vm(const char *preferred_vm_id)"
         endpoints = ("static void vm_api_set_base_url(const char *url) { (void)url; }\n"
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
-                     + save_signature + " {" + _function_body(app, save_signature) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    bool have_key",
-                              '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
+                     + save_signature + " {" + _function_body(app, save_signature) + "}\n"
+                     + save_vm + " {" + _function_body(app, save_vm) + "}\n")
+        # The BLE-only boot's setup decision, from its marker's reading (run_ble_standalone()).
+        standalone = app[app.index("    bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;\n    config_key_lookup_t key"):]
+        standalone = standalone[:standalone.index('    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')]
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")
         fail_restore = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // Setting a set-up gadget up again (its",
                                 "    // The operation gate still belongs")
         basic = VECTORS["vectors"][0]
-        source = (TOKEN_ONLY.replace("static void provision_token_only_with_gate_held(",
-                                     endpoints + "static void provision_token_only_with_gate_held(", 1)
+        sweep = "static bool sweep_before_answer(uint32_t session_generation)"
+        endpoints += sweep + " {" + _function_body(app, sweep) + "}\n"
+        source = (TOKEN_ONLY.replace("static bool provision_token_only_with_gate_held(",
+                                     endpoints + "static bool provision_token_only_with_gate_held(", 1)
                   .replace("@COMMIT@", commit).replace("@TOKEN_ONLY@", token_only)
+                  .replace("@RETIRE@", _function_body(app, "static void owner_wipe_retire(void) {"))
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
-        out = self.build_and_run(source, [ROOT / "tests/mg_token_proof_ref.c"])
-        self.assertIn("PASS token-only commit", out)
+        unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why)"
+        reading = "static config_setup_t boot_setup_reading(void)"
+        source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
+                                                         re.MULTILINE).group(0)
+                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}"
+                                + "\n" + reading + " {" + _function_body(app, reading) + "}")
+        for muse in (1, 0):   # a Muse UI image, and a Link-only one
+            with self.subTest(muse=muse):
+                out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])
+                self.assertIn("PASS token-only commit", out)
 
     def test_reprovision_journal(self) -> None:
         # The journal itself (main/config_store.c) on a fake NVS.
@@ -1416,7 +1787,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         # Gadget setup v2: a set-up gadget answers pairing_client_hello; Wi-Fi
         # firmware still refuses it.
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
@@ -1440,7 +1811,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         # prompt on show in any phase; the next valid hello asks again and only a press on it confirms. The real
         # hello branch, prompt, press and dismiss.
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
@@ -1496,7 +1867,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         self.assertEqual([st["event"] for st in takeover["steps"]],
                          ["resetup_request", "resetup_request", "reconnect", "press", "resetup_request", "press"])
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
@@ -1545,7 +1916,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         commit = "link_pairing_commit_provisioning(session_generation, commit_setup)"
         auth_ok = 'ble_server_send_pairing_status("auth_ok", session_generation)'
         mark = "s_consumed_session = session_generation;"
-        token_only = _function_body(app, "static void provision_token_only_with_gate_held(")
+        token_only = _function_body(app, "static bool provision_token_only_with_gate_held(")
         provision = _function_body(app, "static void on_provision(")
         wifi_path = provision[provision.index("// A gadget commits before auth_ok"):]
         for name, body in (("token-only", token_only), ("Wi-Fi path", wifi_path)):
@@ -1560,7 +1931,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         self.assertLess(provision.index("bool check_vm = !reprovisioning;"),
                         provision.index("connect_preferred_vm_with_gate_held(session_generation)"))
         after_commit = wifi_path[wifi_path.index(mark):wifi_path.index(auth_ok)]
-        self.assertIn("if (reprovisioning) disconnect_vm_transports();", after_commit)
+        self.assertIn("if (reprovisioning) forget_vm_session();", after_commit)
         refuse = provision.index("if (session_generation == s_consumed_session)")
         begin = provision.index("reprovision_begin_holding_session_tokens()")
         self.assertLess(refuse, begin)
@@ -1584,7 +1955,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                 binary = d / ("harness_nolock" if control else "harness")
                 r = subprocess.run(
                     [*self.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else ["-fsanitize=thread"]), "-g", "-O1",
+                     *(["-DTOKEN_PAIR_NO_LOCK"] if control else sanitizer_flags(kinds="thread")), "-g", "-O1",
                      "-I", str(d), "-I", str(ROOT / "tests/link_fakes"),
                      "-I", str(ROOT / "main"), str(ROOT / "tests/link_token_pair_lock_harness.c"),
                      str(ROOT / "main/config_store.c"), str(ROOT / "main/device_key.c"),

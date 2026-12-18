@@ -22,6 +22,9 @@
 #endif
 #include "noise_control.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE
+#include "daily_wake.h"
+#endif
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
 
@@ -56,7 +59,7 @@
 #if JPEG_PERIPHERAL
 #include "driver/jpeg_decode.h"
 #else
-#include "rom/tjpgd.h"
+#include "rom/tjpgd.h"   /* the ROM's decoder: the only global jd_* an image links (cmake/rom_tjpgd.cmake) */
 #endif
 #if CONFIG_MUSE_GADGET_BLE_SESSION
 #include "mg_ble.h"
@@ -64,15 +67,15 @@
 
 static const char *TAG = "link.image";
 
-// The download task's stack. The TLS handshake runs on it for HTTPS.
+// Task stacks: for a file from the VM, and for a URL, whose TLS handshake
+// runs on it.
 #define FETCH_STACK_BYTES   6144
 #define FETCH_TLS_STACK     8192
-// Free byte-addressable RAM a download needs before it may start, beyond its
-// stack: the decoder pool, HTTP client and socket buffers. HTTPS adds
-// mbedTLS's 16 KB receive and 4 KB send record buffers plus handshake
-// scratch, and the receive buffer needs one contiguous block, so without
-// PSRAM it rarely fits next to the Noise session.
-#define FETCH_HTTP_BYTES    (6 * 1024)
+// Free byte-addressable RAM a URL's download needs before it may start, beyond
+// its stack: the decoder pool, HTTP client and socket buffers, and mbedTLS's
+// 16 KB receive and 4 KB send record buffers plus handshake scratch. The
+// receive buffer needs one contiguous block, so without PSRAM it rarely fits
+// next to the Noise session.
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_SPIRAM && CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
 // On boards with the full UI, mbedTLS allocates from PSRAM, so HTTPS only adds a little
 // socket state and needs no large internal block. The display backends keep
@@ -140,10 +143,6 @@ typedef struct {
     void *user;
     esp_http_client_handle_t http;
     int width, height;
-    // The scheme the task's stack and memory budget were sized for. Redirects
-    // may not change it: TLS on the HTTP stack overflows it, and an HTTPS
-    // fetch must not continue in cleartext.
-    bool https;
     int64_t deadline_us;
     // A file from the VM: the buffer for one range, what is in it, and where
     // the next range starts.
@@ -157,7 +156,7 @@ typedef struct {
     bool eof;
     bool low_memory;
     bool timed_out;
-    bool scheme_changed;
+    bool left_https;   // a redirect went somewhere other than https
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
 #if !JPEG_PERIPHERAL
@@ -778,13 +777,13 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-// Does the client's current URL still use the scheme the fetch was sized for?
-static bool same_scheme(fetch_t *f) {
+// Is the client's current URL still https? A URL is fetched over HTTPS only,
+// through every redirect: never in cleartext.
+static bool still_https(fetch_t *f) {
     // get_url truncates; the scheme is all that is needed.
     char url[16];
     if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return f->https ? strncasecmp(url, "https://", 8) == 0
-                    : strncasecmp(url, "http://", 7) == 0;
+    return strncasecmp(url, "https://", 8) == 0;
 }
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
@@ -799,9 +798,13 @@ static esp_err_t open_following_redirects(fetch_t *f, int *status) {
         if (!redirect || i == FETCH_MAX_REDIRECTS) return ESP_OK;
         err = esp_http_client_set_redirection(f->http);
         esp_http_client_close(f->http);
+#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+        // ESP-IDF's own check (v6.0.3) refuses it before following it.
+        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) f->left_https = true;
+#endif
         if (err != ESP_OK) return err;
-        if (!same_scheme(f)) {
-            f->scheme_changed = true;
+        if (!still_https(f)) {
+            f->left_https = true;
             return ESP_FAIL;
         }
     }
@@ -824,8 +827,8 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
     int status = 0;
     esp_err_t err = f->http ? open_following_redirects(f, &status) : ESP_ERR_NO_MEM;
     log_memory("image download connected");
-    if (f->scheme_changed) {
-        result->message = "redirect changed scheme";
+    if (f->left_https) {
+        result->message = "redirect left https";
     } else if (f->timed_out) {
         result->message = "download timed out";
     } else if (err != ESP_OK) {
@@ -898,10 +901,35 @@ static void fetch_task(void *arg) {
 #endif
         {
 #if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-            // Show what arrived, even if the download broke off.
-            led_status_draw_done();
+            // Show what arrived, even if the download broke off. A refresh that
+            // fails (e-paper) brings the status back, and says so if nothing
+            // else failed first.
+            if (!led_status_draw_done()) {
+                led_status_show_animation();
+                if (!fail) {
+                    result.code = "display_failed";
+                    fail = "refresh failed";
+                }
+            }
 #endif
         }
+#if CONFIG_HOMEHUB_DAILY_WAKE
+        // Only a whole image the panel really shows ends the daily wake's
+        // wait: rows from a download that broke off don't (Muse retries). A
+        // failed refresh is reported above; one the status screen took over
+        // is reported here, so Muse retries that too.
+        int shown = led_status_take_shown(!fail);   // marks a whole image's draw itself (daily_wake_drawn)
+        if (shown > 0 && fail) {
+            // A download that broke off, its rows now on the panel over the
+            // last image: that image is gone, so the wake waits for another.
+            daily_wake_image_gone();
+        } else if (shown == 0 && !fail && result.height > 0) {
+            // Rows were drawn but the image didn't stay: the status screen
+            // took the panel during the download or the refresh.
+            result.code = "display_failed";
+            fail = "image replaced before it showed";
+        }
+#endif
         if (fail && f->timed_out) fail = "download timed out";
         if (fail) {
             result.message = fail;
@@ -934,6 +962,12 @@ static void fetch_task(void *arg) {
              result.width, result.height, result.scale, (unsigned)result.bytes, result.ms,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     log_memory("image download end");
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    // A draw can outlast its command's minute: restart the daily wake's
+    // after-command minute before the slot opens to its sleep, so the board
+    // stays up to send the result.
+    daily_wake_command();
+#endif
     f->done(&result, f->user);
     free(f->url);
     free(f);
@@ -994,7 +1028,6 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *message = "no display";
         return false;
     }
-    bool https = !vm && strncasecmp(target, "https://", 8) == 0;
     if (vm) {
         const char *name = target + strspn(target, "/");
         if (!*name) {
@@ -1006,9 +1039,9 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         *code = "unsupported";
         *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
         return false;
-    } else if (!https && strncasecmp(target, "http://", 7) != 0) {
+    } else if (strncasecmp(target, "https://", 8) != 0) {
         *code = "invalid_params";
-        *message = "url must be http:// or https://";
+        *message = "url must be https://";
         return false;
     }
     if (row < MIN_ROW || row >= height) {
@@ -1029,17 +1062,14 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         return false;
     }
 
-    size_t stack = https ? FETCH_TLS_STACK : FETCH_STACK_BYTES;
-    size_t need = stack + FETCH_RESERVE_BYTES
-                + (https ? FETCH_TLS_BYTES : FETCH_HTTP_BYTES);
+    size_t stack = vm ? FETCH_STACK_BYTES : FETCH_TLS_STACK;
+    size_t need = stack + FETCH_RESERVE_BYTES + FETCH_TLS_BYTES;
     size_t block = heap_caps_get_largest_free_block(BYTE_CAPS);
-    if (!vm && (internal_free() < need || block < stack
-        || (https && block < FETCH_TLS_BLOCK))) {
+    if (!vm && (internal_free() < need || block < stack || block < FETCH_TLS_BLOCK)) {
         log_memory("image download refused");
         atomic_store(&s_busy, false);
         *code = "out_of_memory";
-        *message = https ? "not enough free memory for an HTTPS download; try http://"
-                         : "not enough free memory for a download";
+        *message = "not enough free memory for an HTTPS download: draw_file takes a file from the VM";
         return false;
     }
 
@@ -1059,7 +1089,6 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         return false;
     }
     f->vm = vm;
-    f->https = https;
     f->row = row;
     f->gray_levels = gray_levels;
     f->done = done;

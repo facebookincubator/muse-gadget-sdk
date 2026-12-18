@@ -1095,6 +1095,11 @@ static void on_session_clear(const uint8_t *p, size_t len)
 		s.saved_blob_len = 0;
 	}
 	s.saved_n = 0;
+	/* An open asked for and not yet out goes: this session is ending (a
+	 * close-then-open's close still goes). */
+	close_out = close_out || s.reopen_out == 2;
+	s.reopen_out = 0;
+	own_reopen = false;
 	if (mgseal_seal(&s.keys, MGSEAL_DIR_DEVICE, c, s.clr_out, 1) != MGSEAL_OK) {
 		LOG_WRN("mg.session: sealed clear's answer not sealed");
 		k_work_reschedule_for_queue(mg_app_wq(), &clr_end_work, K_NO_WAIT);
@@ -1330,7 +1335,7 @@ static void on_state(const uint8_t *p, size_t len)
 	if (p[0] == mg_session_state_open) {
 		reask_blocked = false;
 	} else if ((p[0] == mg_session_state_closed || p[0] == mg_session_state_no_network) &&
-		   !asked && !reask_blocked) {
+		   !asked && !reask_blocked && !s.clr_erased) {
 		/* Not asked for (or our open refused): ask again, with backoff.
 		 * Only after closed or no network: not_enrolled,
 		 * auth_failed and too_large wait for the credentials or the cause
@@ -1585,6 +1590,19 @@ static void on_abort(void)
 	}
 }
 
+/* A sealed clear taken: the session ends with its answer and nothing
+ * reopens it. Only hello, credit, data (refused, its credit back), abort and
+ * a state that closes are taken, the last only while a device message part
+ * way out holds the answer back (it ends that message). */
+static bool clear_takes(const uint8_t *p, size_t len)
+{
+	bool held = s.creds_len != 0 || s.tx_len != 0 || s.saved_blob_len != 0;
+
+	return p[0] == mg_session_hello || p[0] == mg_session_credit || p[0] == mg_session_data ||
+	       p[0] == mg_session_abort ||
+	       (p[0] == mg_session_state && len > 1 && p[1] != mg_session_state_open && held);
+}
+
 void mg_vm_session_rx(const uint8_t *p, size_t len)
 {
 	if (len < 1) {
@@ -1597,6 +1615,11 @@ void mg_vm_session_rx(const uint8_t *p, size_t len)
 		 * answer has gone. */
 		LOG_INF("mg.session: setup erased: session ended");
 		mg_vm_session_connection_reset();
+	}
+	if (s.clr_erased && !clear_takes(p, len)) {
+		error(mg_error_code_invalid_value);
+		flush();
+		return;
 	}
 	switch (p[0]) {
 	case mg_session_hello:
@@ -1691,7 +1714,7 @@ size_t mg_vm_session_tx_room(void)
 
 void mg_vm_session_request_reopen(void)
 {
-	if (!s.open) {
+	if (!s.open || s.clr_erased) {
 		return;
 	}
 	LOG_INF("mg.session: asking the client for a new session");
@@ -1737,7 +1760,7 @@ static void reask_fn(struct k_work *w)
 
 	ARG_UNUSED(w);
 	reask_pending = false;
-	if (!s.hello || s.open || reask_blocked) {
+	if (!s.hello || s.open || reask_blocked || s.clr_erased) {
 		reask_tentative = false;
 		return;
 	}
@@ -1777,7 +1800,7 @@ void mg_vm_session_reason(void)
 	int k = s.ended_series;
 
 	if (!s.hello || s.open || reask_blocked || !s.ended || s.reopen_out || reask_pending ||
-	    !mg_vm_session_task_active()) {
+	    s.clr_erased || !mg_vm_session_task_active()) {
 		return;
 	}
 	reask_kind = (uint8_t)k;

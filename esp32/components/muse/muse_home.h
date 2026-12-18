@@ -45,6 +45,7 @@ typedef struct {
     int muse_px;        /* Muse's canvas, whole cells: the largest in 50-55 % of S */
     int muse_y;         /* its centre, from the screen's centre */
     int button_d;       /* Speaker and Call */
+    int call_ring_d;    /* Call's hold ring, around it */
     int button_y;       /* their centres, from the screen's centre (Muse's line) */
     int button_x;       /* ...and from the middle, either side */
     int hold_d;         /* the hold region, a disc over Muse */
@@ -74,6 +75,7 @@ typedef struct {
     bool paired;           /* set up with an app */
     bool token;            /* a device token is stored: else "Open Muse app" and the name */
     bool talks;            /* a press reaches Muse: Speaker and the hold region */
+    bool on_show;          /* the home is the visible tile (not under Settings): captions run their window */
     const char *name;      /* this gadget's BLE name, shown until paired */
 } muse_home_state_t;
 
@@ -112,6 +114,8 @@ bool muse_home_talk_at(int x, int y);
 
 /* A hold on the screen is past the threshold: the face doesn't slide. */
 bool muse_home_holding(void);
+/* The UI ended every touch that's down with no lift (a card came up, the screen went dark). LVGL task. */
+void muse_home_touch_lost(void);
 
 /* The home shows the time now (synced, set up, the home not hidden by a
  * reply's page): the subtitles' tall band stops below it. LVGL task. */
@@ -135,8 +139,11 @@ bool muse_home_volume_by(const char *by);
  * drawn at it elsewhere (the Sound page's muted icon). */
 int muse_home_top_h(void);
 
-/* The board's Muse build uses Wi-Fi: the top row shows a Wi-Fi icon. */
+/* The board's Muse build uses Wi-Fi: the top row shows a Wi-Fi icon. By the
+ * build (not with MUSE_GADGET_BLE_STANDALONE); a program with more than one
+ * board in it (the simulator) sets it, before the home is built. */
 bool muse_home_wifi_build(void);
+void muse_home_set_wifi_build(bool wifi);
 
 /* The Status page on its tile. */
 void muse_status_build(lv_obj_t *tile);

@@ -27,6 +27,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -390,7 +391,7 @@ class AvatarSaveRetry(unittest.TestCase):
         cls.exe = str(stage / "retry")
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L",
-                        "-fsanitize=address,undefined", '-DSLOTS="."', "-I", str(stage), "-I", str(ROOT / "main"),
+                        *sanitizer_flags(), '-DSLOTS="."', "-I", str(stage), "-I", str(ROOT / "main"),
                         "-I", str(ROOT / "components/muse"), "-I", str(cjson.parent), str(stage / "retry.c"),
                         str(ROOT / "main/avatar_identity.c"), str(ROOT / "main/avatar_cache.c"), str(cjson),
                         "-o", cls.exe], check=True)

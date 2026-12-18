@@ -56,7 +56,7 @@ class Detector:
 
 def prepare_audio(tmp_path, monkeypatch, pcm):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setitem(
         sys.modules,
         "musegadget.wakeword",
@@ -292,7 +292,7 @@ def test_live_rearms_after_call_cleanup_and_reads_rotated_pairing(
             assert Detector.instance.calls == 1
             if len(calls) == 1:
                 config.save_json(
-                    config.PAIRING_FILE, {"access_token": "synthetic-rotated"}
+                    config.PAIRING_FILE, {"access_token": "synthetic-rotated", "node_id": "gadget-abcdef"}
                 )
                 return "remote_stop"
             raise asyncio.CancelledError

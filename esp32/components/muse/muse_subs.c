@@ -36,6 +36,14 @@
 #include "muse_passcode.h"
 #include "muse_subs_core.h"
 
+#if CONFIG_MUSE_CJK_FONT_NOTO
+LV_FONT_DECLARE(muse_font_cjk_noto_16)
+#define CJK_FONT muse_font_cjk_noto_16
+#elif CONFIG_MUSE_CJK_FONT
+LV_FONT_DECLARE(muse_font_cjk_16)
+#define CJK_FONT muse_font_cjk_16
+#endif
+
 static const char *TAG = "muse_subs";
 /* Mode and band transitions, on a tag the Nordic UART mirror carries (mg*):
  * a Mac client sees when the band shows and goes.
@@ -125,14 +133,15 @@ static uint32_t fallback_cp(uint32_t cp)
     }
 }
 
+/* A glyph from the band's font or its fallback (CJK with CONFIG_MUSE_CJK_FONT), never a placeholder. */
 static bool glyph(uint32_t cp, uint32_t next, lv_font_glyph_dsc_t *g)
 {
     memset(g, 0, sizeof(*g));
-    if (lv_font_get_glyph_dsc(s_font, g, cp, next) && g->resolved_font == s_font) {
+    if (lv_font_get_glyph_dsc(s_font, g, cp, next) && !g->is_placeholder) {
         return true;
     }
     memset(g, 0, sizeof(*g));
-    return lv_font_get_glyph_dsc(s_font, g, fallback_cp(cp), next) && g->resolved_font == s_font;
+    return lv_font_get_glyph_dsc(s_font, g, fallback_cp(cp), next) && !g->is_placeholder;
 }
 
 static int measure(void *ctx, const char *s, int n)
@@ -226,6 +235,15 @@ static void geometry(const muse_board_t *b)
     if (!s_font) {
         s_font = LV_FONT_DEFAULT;
     }
+#if CONFIG_MUSE_CJK_FONT
+    /* A copy that falls back to the captions' CJK font for what Montserrat lacks, on Montserrat's baseline. */
+    static lv_font_t cjk;
+    if (s_font != &cjk) {
+        cjk = *s_font;
+        cjk.fallback = &CJK_FONT;
+        s_font = &cjk;
+    }
+#endif
     s_line_h = s_font->line_height;
     muse_subs_band_t band;
     muse_subs_place(w, h, b->round, b->corner_px, ring, s_line_h, LINES, &band);
@@ -346,7 +364,7 @@ static void refresh_locked(int64_t now)
         s_shown_gen = s_m.gen;
         render_locked();
     }
-    log_band_locked(s_front >= 0);   /* after the render's frame is gone: the show task's stack is 3 KB */
+    log_band_locked(s_front >= 0);   /* after the render's frame is gone: the show task's stack is 5 KB */
 }
 
 static void update(int64_t now)
@@ -384,6 +402,9 @@ static bool setup_geometry(void)
         .flags = (1u << 3)   /* ms timing */
 #if CONFIG_MUSE_VIDEO
                  | (1u << 2) /* frame timing */
+#endif
+#if !CONFIG_MUSE_CJK_FONT
+                 | (1u << 5) /* latin1_only: without the CJK font the band draws no CJK */
 #endif
         ,
         .lines = LINES,

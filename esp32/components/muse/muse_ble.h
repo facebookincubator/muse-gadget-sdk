@@ -30,8 +30,12 @@
  *   CMD    (write)       "key=value" text: wifi.ssid, wifi.pass, wifi.connect,
  *                        wifi.forget (=ssid forgets that one, bare forgets all
  *                        saved networks), hatch.host, hatch.vm, hatch.token,
- *                        hatch.token+ (append chunk), hatch.test, volume,
- *                        mic_gain, brightness, sleep
+ *                        hatch.token+ (append chunk; every token over the
+ *                        air, on an unset gadget or in the setup window, is
+ *                        kept in RAM and saved only at an empty hatch.token+;
+ *                        a hatch.token+ without earlier parts is refused),
+ *                        hatch.test, volume, mic_gain,
+ *                        brightness, sleep
  *   STATUS (read/notify) JSON snapshot; notifies a short result after each CMD
  *
  * Both require an encrypted, MITM-protected link: the phone pairs with the
@@ -70,10 +74,9 @@ void muse_ble_status(muse_ble_status_t *out);
 void muse_ble_forget_all(void);
 /* Runs one CMD line ("key=value", no newline) as if written over BLE; the
  * serial console uses it for USB setup. origin says where the line came from
- * (muse_line_origin.h): a release build refuses Wi-Fi and account writes from
- * a wireless origin ("not in this build"); a wired console's line, like every
- * line on a test build, goes on to the phone setup gate (muse_ble_gate.h:
- * once set up, only in the user's window). */
+ * (muse_line_origin.h): Wi-Fi and account writes from a wireless origin go
+ * through the phone setup gate (muse_ble_gate.h: once set up, only in the
+ * user's window); a wired console's line runs with no window. */
 void muse_ble_command(char *cmd, muse_line_origin_t origin);
 /* Settings > Bluetooth > Phone setup turned on: Wi-Fi and account writes over the air are taken for 10 minutes,
  * set up or not (muse_ble_gate.h). The wired console's are taken any time. */

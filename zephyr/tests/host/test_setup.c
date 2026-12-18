@@ -18,7 +18,7 @@
  * Muse Link setup on the gadget, driven as the Muse app drives it: mg_setup.c
  * with real PSA crypto, the real store over an in-memory settings fake, and
  * the app's side computed here. The gadget's identity, firmware version and
- * ephemeral key are those of the community_v5 vector, so pairing_ready must
+ * ephemeral key are those of the community_gadget_v5 vector, so pairing_ready must
  * carry the vector's transcript hash and session id, and the vector's own
  * client_finished record must open.
  */
@@ -201,18 +201,13 @@ static void hello(void)
 
 /* ---- setup ---- */
 
-/* The vectors were made for a homelink- node id: the tests offer that form,
- * as a build without CONFIG_MG_NODE_ID_GADGET does (gadget- is
- * test_node_ids'). */
-static bool offer_gadget;
-
 static void boot(void)
 {
 	static const uint8_t addr[6] = {0x02, 0, 0, 0, 0, 0x01};
 
-	mg_identity_set_offer_gadget(offer_gadget);
 	mg_identity_init("MuseGadget-", "", addr);
 	(void)mg_setup_store_load();
+	(void)mg_setup_owner_resume(); /* as main.c, right after the store's load */
 	mg_setup_init();
 	mg_token_proof_connection_reset();
 }
@@ -362,7 +357,7 @@ static void test_device_info(void)
 
 	CHECK(m && mg_json_parse(m, strlen(m), &o) == 0);
 	CHECK_STR(mg_json_str(&o, "type"), "device_info");
-	CHECK_STR(mg_json_str(&o, "node_id"), "homelink-000001");
+	CHECK_STR(mg_json_str(&o, "node_id"), "gadget-000001");
 	CHECK_STR(mg_json_str(&o, "version"), "1.0.0");
 	CHECK_STR(mg_json_str(&o, "device_id"), "hatch-link:02:00:00:00:00:01");
 	CHECK_STR(mg_json_str(&o, "mac"), "02:00:00:00:00:01");
@@ -437,11 +432,11 @@ static void test_plaintext_rules(void)
 
 static void test_provision(void)
 {
-	const struct proof_vec *pv = &proof_vecs[2]; /* node homelink-000001 */
+	const struct proof_vec *pv = &proof_vecs[2]; /* node gadget-000001 */
 	char msg[1400];
 
 	printf("  token-only provision_v2\n");
-	CHECK_STR(pv->node_id, "homelink-000001");
+	CHECK_STR(pv->node_id, "gadget-000001");
 	fresh();
 	handshake();
 
@@ -711,16 +706,16 @@ static void provision(const char *access, const char *refresh)
 	app_send_enc(msg);
 }
 
-/* The store holds K for this access token (node homelink-000001). */
+/* The store holds K for this access token (node gadget-000001). */
 static bool holds_k_for(const char *access)
 {
 	uint8_t want[32], got[32];
 
-	return mg_token_proof_derive_key(access, strlen(access), "homelink-000001", want) == 0 &&
+	return mg_token_proof_derive_key(access, strlen(access), "gadget-000001", want) == 0 &&
 	       mg_setup_store_get_k(got) == 0 && memcmp(want, got, 32) == 0;
 }
 
-/* The proof vector for homelink-000001, frame by frame: 1 if the device's
+/* The proof vector for gadget-000001, frame by frame: 1 if the device's
  * response and result are the vector's (it holds that vector's K), 0 if its
  * MAC differs (it holds another K), -1 on anything else. */
 static int vector_proof(const struct proof_vec *pv)
@@ -751,7 +746,7 @@ static int live_proof(const char *access)
 {
 	uint8_t k[32], cn[16] = {7}, frame[1 + 32], mac[32];
 
-	mg_token_proof_derive_key(access, strlen(access), "homelink-000001", k);
+	mg_token_proof_derive_key(access, strlen(access), "gadget-000001", k);
 	host_notes_clear();
 	seen = 0;
 	mg_token_proof_connection_reset();
@@ -779,6 +774,31 @@ static void handshake_again(void)
 {
 	app_ctr = dev_ctr = 0;
 	handshake();
+}
+
+/* A first setup: a crash breadcrumb from before it (an unset run's, or one an
+ * unpair on older firmware left) never reaches the new owner's VM: it goes
+ * before the commit, its live copy too; not erased, nothing is stored. */
+static void test_first_setup_drops_crash(void)
+{
+	const struct proof_vec *pv = &proof_vecs[2];
+
+	printf("  a first setup drops a crash breadcrumb from before it\n");
+	fresh();
+	CHECK(settings_save_one("mg/crash", "x", 1) == 0 && settings_save_one("mg/cfg", "c", 1) == 0);
+	handshake();
+	host_settings_fail_delete(1);
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(!mg_setup_store_complete() && host_settings_len("mg/crash") == 1);
+	int forgets = host_crash_forgets;
+
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(mg_setup_store_complete() && host_settings_len("mg/crash") < 0 && host_crash_forgets == forgets + 1);
+	CHECK(host_settings_len("mg/cfg") == 1); /* what was set before it stays */
+	boot();
+	CHECK(mg_setup_store_complete() && host_settings_len("mg/crash") < 0);
 }
 
 /* The re-setup prompt's rate: a hello on the prompt's own connection while
@@ -893,7 +913,7 @@ static void test_resetup_bad_takeover(void)
 
 static void test_reprovision(void)
 {
-	const struct proof_vec *pv = &proof_vecs[2]; /* node homelink-000001 */
+	const struct proof_vec *pv = &proof_vecs[2]; /* node gadget-000001 */
 
 	printf("  re-provisioning a set-up gadget\n");
 	fresh();
@@ -914,8 +934,39 @@ static void test_reprovision(void)
 	resetup_wait = true;
 	handshake_again();
 	CHECK(mg_token_proof_matched()); /* nothing is replaced before the commit */
+	/* The last owner's settings beside the setup (a first setup kept what was
+	 * set before it): another owner's commit erases them. */
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
+	/* The new set can't be stored (a failed write): the setup fails, and the
+	 * old owner keeps the gadget whole, their settings with it. */
+	host_settings_fail_save(1);
+	provision("access-two", "refresh-2");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(mg_setup_store_complete() && holds_k_for(pv->access_token));
+	CHECK(host_settings_len("mg/cfg") == 1 && host_settings_len("mg/clk") == 1);
+	/* Credentials the store refuses whole (each token within its limit, the
+	 * document they'd make past MG_SESSION_MAX_CREDENTIALS): the setup fails
+	 * before anything of the last owner's goes. */
+	{
+		static char big[2400], ta[1101], tr[1101];
+
+		CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
+		memset(ta, 'a', 1100);
+		memset(tr, 'r', 1100);
+		snprintf(big, sizeof(big),
+			 "{\"action\":\"provision_v2\",\"access_token\":\"%s\",\"refresh_token\":\"%s\","
+			 "\"token_type\":\"device\"}",
+			 ta, tr);
+		app_send_enc(big);
+		CHECK(status_is(app_recv_enc(), "error_storage"));
+		CHECK(host_settings_len("mg/cfg") == 1 && host_settings_len("mg/clk") == 1);
+		CHECK(mg_setup_store_complete() && holds_k_for(pv->access_token));
+	}
+	int owner_forgets = host_owner_forgets;
 	provision("access-two", "refresh-2");
 	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 &&
+	      host_owner_forgets == owner_forgets + 1 && !mg_setup_store_owner_due());
 	/* The commit replaced tokens and K, and the proof made with the old K
 	 * no longer stands. */
 	CHECK(!mg_token_proof_matched());
@@ -944,13 +995,90 @@ static void test_reprovision(void)
 	 * the first slot. */
 	connect();
 	handshake();
+	/* Committed, the last owner's settings' erase fails (a listing that ends
+	 * early leaves mg/cfg): no auth_ok. The unpair that would leave nothing
+	 * of the new setup can't go either (their settings first), so the set
+	 * stays with the erase owed in its record, and the next boot finishes it
+	 * before anything starts. */
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
+	host_settings_list_only(0);
 	provision("access-three", "refresh-3");
-	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	host_settings_list_only(-1);
+	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") == 1);
+	/* What boot saves before the store's load (the crash breadcrumb) reads the
+	 * owed mark from the record itself; a read that fails counts as owed. */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(1);
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_fail_read(0);
+	host_settings_list_only(0); /* a listing that ends early, before the record */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_list_only(-1);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 && !mg_setup_store_owner_due());
+	CHECK(!mg_setup_store_owner_due_before_load());
 	CHECK(holds_k_for("access-three") && host_settings_len("mg/setup/at") == 12 &&
 	      host_settings_len("mg/setup/at1") < 0 && host_settings_count() == 4);
-	boot();
 	CHECK(mg_setup_store_complete() && holds_k_for("access-three"));
 	CHECK(live_proof("access-two") == 0 && live_proof("access-three") == 1);
+	/* The clearing of the owed mark itself failing: no auth_ok, and nothing
+	 * of the new setup kept (a failed commit leaves nothing behind): their
+	 * settings did go, so it unpairs, as Forget does. */
+	connect();
+	handshake();
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
+	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	int boosts_before = host_adv_boosts;
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(!mg_setup_store_complete() && !holds_k_for("access-three") && host_settings_count() == 0);
+	CHECK(host_adv_boosts == boosts_before + 1 && mg_setup_advertise_link()); /* fast again for setup */
+	/* The session ended with the setup it confirmed: a retry on it sets
+	 * nothing up without a new hello and press. */
+	provision("access-three", "refresh-3");
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 0);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 0);
+	/* Set up again from there, a first setup. */
+	connect();
+	handshake();
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	mg_setup_disconnected();
+	CHECK(!mg_setup_store_owner_due() && host_settings_count() == 4);
+	/* ...and when the set can't be deleted either (every delete from the
+	 * unpair's first on fails): what flash still holds stays the set, its
+	 * erase owed and writes held, never taken for an unpaired gadget. */
+	connect();
+	handshake();
+	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	host_settings_fail_deletes_from(13); /* the free slot and the old one (six each), then the unpair's */
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(mg_setup_store_complete() && mg_setup_store_owner_due() && holds_k_for("access-three"));
+	host_settings_fail_deletes_from(0);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(mg_setup_store_complete() && !mg_setup_store_owner_due() && host_settings_count() == 4);
+	/* Once the erase holds: auth_ok, and what the new owner saves from then
+	 * on stays across a reboot. */
+	connect();
+	handshake();
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(host_settings_len("mg/cfg") < 0 && !mg_setup_store_owner_due());
+	CHECK(settings_save_one("mg/cfg", "new", 3) == 0);
+	mg_setup_disconnected();
+	boot();
+	CHECK(host_settings_len("mg/cfg") == 3 && holds_k_for("access-three"));
+	CHECK(settings_delete("mg/cfg") == 0 && host_settings_count() == 4);
 
 	/* Abandoned before the commit: the old setup stays. */
 	connect();
@@ -1000,11 +1128,38 @@ static void test_reprovision(void)
 	connect();
 	handshake();
 	int boosts = host_adv_boosts;
+	/* What the owner left beside the setup goes with it (the gadget's
+	 * settings, the phone's clock offset, the last crash's breadcrumb, a key
+	 * added later), live copies too; the unit's power-off state stays. */
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0 &&
+	      settings_save_one("mg/crash", "x", 1) == 0 && settings_save_one("mg/later", "l", 1) == 0 &&
+	      settings_save_one("mg/off", "o", 1) == 0);
+	for (int i = 0; i < 12; i++) { /* more than one listing's worth */
+		char name[32];
 
+		snprintf(name, sizeof(name), "mg/more%d", i);
+		CHECK(settings_save_one(name, "m", 1) == 0);
+	}
+	int unpair_forgets = host_owner_forgets;
+
+	/* A listing that ends early (the store's backend can): the settings it
+	 * missed are looked up by name, so the unpair fails and the setup stays
+	 * for the next one, never unpaired with the owner's settings left. */
+	host_settings_list_only(0);
+	app_send_enc("{\"action\":\"unpair\"}");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	host_settings_list_only(-1);
+	CHECK(mg_setup_store_complete() && host_settings_len("mg/cfg") == 1);
 	app_send_enc("{\"action\":\"unpair\"}");
 	CHECK(status_is(app_recv_enc(), "unpaired"));
 	CHECK(host_adv_boosts == boosts + 1); /* fast again for setup */
-	CHECK(!mg_setup_store_complete() && host_settings_count() == 0 && mg_setup_advertise_link());
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 1 && mg_setup_advertise_link());
+	CHECK(host_settings_len("mg/off") == 1 && host_owner_forgets >= unpair_forgets + 1);
+	(void)settings_delete("mg/off");
+	/* No Wi-Fi radio: no network is ever stored (a setup naming one is
+	 * refused), and an unpair leaves no Wi-Fi state, the token-only setup's
+	 * skip included (protocols/README.md: unpairing forgets the networks). */
+	CHECK(!mg_setup_store_wifi_skipped());
 	mg_setup_disconnected();
 }
 
@@ -1183,7 +1338,7 @@ static const char *session_credentials(void)
 	size_t plen = 0;
 
 	if (len <= MGSEAL_OVERHEAD ||
-	    mgseal_keys(&keys, lp_k, lp_cn, lp_dn, "homelink-000001", 15) != MGSEAL_OK ||
+	    mgseal_keys(&keys, lp_k, lp_cn, lp_dn, "gadget-000001", 13) != MGSEAL_OK ||
 	    mgseal_open(&keys, MGSEAL_DIR_DEVICE, 0, (uint8_t *)json, len, &plen) != MGSEAL_OK) {
 		return "";
 	}
@@ -1216,7 +1371,7 @@ static void test_reprovision_ends_session(void)
 				  '{',
 				  '}'};
 
-	static const struct mg_vm_identity id = {.node_id = "homelink-000001"};
+	static const struct mg_vm_identity id = {.node_id = "gadget-000001"};
 
 	printf("  re-provisioning ends the device session\n");
 	mg_vm_link_set_identity(&id);
@@ -1234,7 +1389,7 @@ static void test_reprovision_ends_session(void)
 	session_hello();
 	CHECK(host_nnotes > 1 && host_notes[0].data[1] == mg_session_hello);
 	CHECK_STR(session_credentials(),
-		  "{\"node_id\":\"homelink-000001\",\"access_token\":\"acc-k\",\"refresh_token\":"
+		  "{\"node_id\":\"gadget-000001\",\"access_token\":\"acc-k\",\"refresh_token\":"
 		  "\"ref-k\",\"device_key\":\"8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8=\","
 		  "\"key_id\":\"oKGio6SlpqeoqaqrrK2urw==\",\"vm_id\":\"vm-k\",\"vm_kind\":\"cvm\"}");
 	mg_vm_session_rx(open, sizeof(open));
@@ -1259,7 +1414,7 @@ static void test_reprovision_ends_session(void)
 	host_notes_clear();
 	session_hello();
 	CHECK_STR(session_credentials(),
-		  "{\"node_id\":\"homelink-000001\",\"access_token\":\"access-two\","
+		  "{\"node_id\":\"gadget-000001\",\"access_token\":\"access-two\","
 		  "\"refresh_token\":\"refresh-2\"}");
 	/* A failed re-setup ends nothing. */
 	mg_vm_session_rx(open, sizeof(open));
@@ -2077,7 +2232,6 @@ static void test_node_ids(void)
 	static const uint8_t k[MG_SETUP_K_LEN] = {1};
 
 	printf("  node ids: gadget- at a new setup, a stored homelink- kept\n");
-	offer_gadget = true;
 	fresh();
 	CHECK_STR(mg_identity_node_id(), "gadget-000001");
 	app_send("{\"action\":\"get_device_info\"}");
@@ -2121,20 +2275,6 @@ static void test_node_ids(void)
 	/* Erased: the offer again. */
 	CHECK(mg_setup_store_erase() == 0);
 	CHECK_STR(mg_identity_node_id(), "gadget-000001");
-	/* CONFIG_MG_NODE_ID_GADGET off: a setup offers and
-	 * stores homelink-, and a gadget- set stays gadget- (the id goes with K,
-	 * whatever a later image offers). */
-	CHECK(mg_setup_store_commit("a5", 2, "r5", 2, k) == 0);
-	mg_identity_set_offer_gadget(false);
-	CHECK_STR(mg_identity_node_id(), "gadget-000001");
-	CHECK_STR(mg_identity_offer_node_id(), "homelink-000001");
-	CHECK(mg_setup_store_commit("a6", 2, "r6", 2, k) == 0);
-	CHECK(!mg_setup_store_gadget_node());
-	CHECK_STR(mg_identity_node_id(), "homelink-000001");
-	mg_identity_set_offer_gadget(true); /* and a later gadget- image keeps it */
-	boot();
-	CHECK_STR(mg_identity_node_id(), "homelink-000001");
-	offer_gadget = false;
 	fresh();
 }
 
@@ -2292,8 +2432,8 @@ static void test_board_setup_state(void)
 static void setup_all(void)
 {
 	CHECK(mg_psa_init() == 0);
-	V = &link_vecs[0];
-	CHECK_STR(V->name, "community_v5");
+	V = &link_vecs[2];
+	CHECK_STR(V->name, "community_gadget_v5");
 	memcpy(dev_tx, V->mobile_rx_key, 32);
 	memcpy(dev_rx, V->mobile_tx_key, 32);
 	host_log_verbose = getenv("HOST_VERBOSE") != NULL;
@@ -2302,13 +2442,10 @@ static void setup_all(void)
 #endif
 }
 
-HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
-	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
-#if defined(CONFIG_MG_VM_SESSION)
-	  test_reprovision_ends_session,
-#endif
-	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
-	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu
+#if defined(CONFIG_MG_SDK_TOKEN_SLOT) || defined(CONFIG_MG_SDK_TOKEN_BOARD)
+/* The token source changes one lookup: these builds run provisioning and the source's own tests; the default build
+ * runs the rest. */
+HOST_MAIN(setup_all, test_provision
 #if defined(CONFIG_MG_SDK_TOKEN_SLOT)
 	  , test_token_slot
 #endif
@@ -2316,3 +2453,12 @@ HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids,
 	  , test_token_board, test_board_setup_state
 #endif
 	  )
+#else
+HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
+	  test_reprovision, test_first_setup_drops_crash, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
+#if defined(CONFIG_MG_VM_SESSION)
+	  test_reprovision_ends_session,
+#endif
+	  test_reprovision_boot_recovery, test_rollback, test_boot_recovery, test_boot_unreadable, test_boot_partial_listing, test_commit_doc_limit, test_timeouts,
+	  test_sensitive_before_confirm, test_token_proof, test_token_proof_key_error, test_boot_unreadable_fails_closed, test_unreadable_resetup_refused, test_injected_press_never_confirms, test_press_before_prompt_never_confirms, test_clips_owed, test_reset, test_small_mtu)
+#endif

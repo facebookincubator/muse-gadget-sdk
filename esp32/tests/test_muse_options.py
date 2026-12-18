@@ -22,6 +22,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,8 +36,7 @@ class MuseOptions(unittest.TestCase):
         json = require_cjson(cjson_dir())
         muse = ROOT / 'components/muse'
         flags = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-g', '-O1',
-                   '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                   '-fno-omit-frame-pointer', '-pthread', '-include', str(ROOT / 'tests/host_compat.h'), '-I', str(json),
+                   '-Wall', '-Wextra', '-Werror', *sanitizer_flags(), '-pthread', '-include', str(ROOT / 'tests/host_compat.h'), '-I', str(json),
                    '-I', str(muse), '-I', str(ROOT / 'simulator/compat')]
         json_object = Path(cls.tmp.name) / 'cjson.o'
         result = subprocess.run([*flags, '-Wno-deprecated-declarations', '-c', str(json / 'cJSON.c'),

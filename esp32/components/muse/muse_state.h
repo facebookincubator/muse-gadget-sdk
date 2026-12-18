@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #if defined(__has_include) && __has_include("sdkconfig.h")
 #include "sdkconfig.h"   /* the board picks MUSE_CAPTION_MAX; host tests build without one */
@@ -91,16 +92,73 @@ float muse_state_progress(void);
 #endif
 
 void muse_state_set_caption(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* The same, as a new write even of the text already shown, and returns its
+ * token (never 0): muse_state_replace_caption() takes it. */
+uint32_t muse_state_set_caption_owned(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Replaces the caption with text (translated as a caption is; "" clears it)
+ * only while the write token names is still the one shown, checked and
+ * replaced in one step under the caption's lock. Returns whether it did. */
+bool muse_state_replace_caption(uint32_t token, const char *text);
 /* Copies the caption if it changed since *version; returns true on change. */
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
 
-/* A transient hint caption: cleared once MUSE_HINT_MS passes. Plain
+/* A transient hint caption: cleared once MUSE_HINT_MS passes, counted from
+ * when a display first has it on show (muse_state_caption_shown), so a hint
+ * set while something covers the caption line still shows whole. Plain
  * captions (replies, status) never expire; a hint set replaces any
  * caption, and any later plain caption cancels the pending expiry. */
 #define MUSE_HINT_MS 5000
 void muse_state_set_hint(const char *text);
-/* Whether the caption is a hint that hasn't expired yet. */
+/* Like a hint, with a caller-selected lifetime. A new caption cancels it. */
+void muse_state_set_hint_for(const char *text, uint32_t duration_ms);
+/* Whether the caption is a hint that hasn't expired yet (or hasn't shown). */
 bool muse_state_hint_pending(void);
+/* A display with the caption on show this frame: starts a pending hint's
+ * stay. Idempotent; any task. */
+void muse_state_caption_shown(void);
+/* Whether the line's caption is an owner's (set_caption_owned): one that
+ * must stay on show, which research activity never covers. */
+bool muse_state_caption_is_owned(void);
+/* How many times a caption has been written, the same text included. */
+uint32_t muse_state_caption_writes(void);
+
+/*
+ * What Muse itself is doing, from the chat stream's agent.status: the face
+ * shows it in place of Ready while no turn is running, so a request from the
+ * phone or a scheduled task shows on the gadget too.
+ */
+typedef enum {
+    MUSE_PRESENCE_UNKNOWN,      /* not connected, or no status yet: Ready */
+    MUSE_PRESENCE_IDLE,         /* online: Ready */
+    MUSE_PRESENCE_BUSY,         /* responding, working, making something, ... */
+    MUSE_PRESENCE_APPROVAL,     /* an action waits for the owner's OK */
+    MUSE_PRESENCE_NO_CREDITS,
+} muse_presence_t;
+
+/* The server's label, already in the owner's language, kept to whole
+ * characters ("Searching weather"; "" when it sent none). */
+#define MUSE_PRESENCE_TEXT_MAX 64
+
+/* An agent.status activity_code. Codes the firmware doesn't know are busy, as
+ * the API asks; no code at all is unknown. */
+static inline muse_presence_t muse_presence_from_code(const char *code)
+{
+    if (!code || !code[0]) return MUSE_PRESENCE_UNKNOWN;
+    if (!strcmp(code, "online") || !strcmp(code, "idle")) return MUSE_PRESENCE_IDLE;
+    if (!strcmp(code, "needs_approval")) return MUSE_PRESENCE_APPROVAL;
+    if (!strcmp(code, "out_of_credits")) return MUSE_PRESENCE_NO_CREDITS;
+    return MUSE_PRESENCE_BUSY;
+}
+
+/* Sets Muse's status. An approval wakes the screen, once, on a face that
+ * shows the status: not again for a reconnect that finds one still pending. */
+void muse_state_set_presence(muse_presence_t presence, const char *text);
+/* Set by the UI: whether its face shows the status. A face that doesn't (the
+ * v1.0 home, the e-paper UI) never wakes for an approval it can't show. */
+void muse_state_show_presence(bool shown);
+/* Copies the status and its label if either changed since *version; returns
+ * true on change. */
+bool muse_state_presence(muse_presence_t *presence, char *text, size_t text_len, uint32_t *version);
 
 /* How much reply text the screen shows at once, set by the UI: lines of up to
  * `cols` characters. The replies are wrapped and paged to fit. A screen that

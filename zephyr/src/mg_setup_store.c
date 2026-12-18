@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/util.h>
@@ -42,14 +43,18 @@ LOG_MODULE_REGISTER(mg_setup_store, CONFIG_MG_LOG_LEVEL);
 /* That build's "the pair is in atb/rtb": such a record is not read. */
 #define FLAG_LEGACY_TOKENS_B 0x04
 #define FLAG_DEVICE_KEY   0x08
-/* The set's node id is gadget-1a2b3c, the form the
- * setup offered and derived K with; a record without it is homelink- (from
- * before, or offered without CONFIG_MG_NODE_ID_GADGET). A token update
- * keeps the record's flags, so the id stays with K. */
+/* The set's node id is gadget-1a2b3c, the form the setup offered and
+ * derived K with (every setup sets it); a record without it is homelink-,
+ * stored by a setup that offered that form. A token update keeps the
+ * record's flags, so the id stays with K until the gadget is set up again. */
 #define FLAG_GADGET_NODE  0x10
 /* A re-setup's mark that the earlier owner's offline clips must go, durable
  * with the new set; cleared once they are erased. */
 #define FLAG_CLIPS        0x20
+/* A re-setup's mark that what the earlier owner left beside the set (their
+ * settings: mg_setup.c forget_owner_settings()) must go, durable with the new
+ * set; cleared once it has. */
+#define FLAG_OWNER        0x40
 
 /* The two slots' entries: slot 0 keeps the names a single-slot store used,
  * so a gadget set up by earlier firmware loads unchanged. */
@@ -392,10 +397,20 @@ bool mg_setup_store_gadget_node(void)
 	return complete && (found.done.flags & FLAG_GADGET_NODE);
 }
 
+/* Bumped by every setup's commit and every erase, never a token refresh (in RAM, from 0 at boot): who acted for one
+ * setup tells a newer one from it (mg_vm_link.c: the VM's unpair). */
+static atomic_t generation;
+
+uint32_t mg_setup_store_generation(void)
+{
+	return (uint32_t)atomic_get(&generation);
+}
+
 int mg_setup_store_erase(void)
 {
 	int first = settings_delete(KEY_DONE);
 
+	atomic_inc(&generation);
 	if (first == -ENOENT) {
 		first = 0;
 	}
@@ -597,7 +612,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 	again = complete;
 	err = commit_set(access, access_len, refresh, refresh_len, k, dk,
 			 FLAG_COMPLETE | FLAG_WIFI_SKIPPED |
-				 (mg_identity_offer_gadget() ? FLAG_GADGET_NODE : 0) |
+				 FLAG_GADGET_NODE | (again ? FLAG_OWNER : 0) |
 				 (again && IS_ENABLED(CONFIG_MG_CLIP_STORE) ? FLAG_CLIPS : 0),
 			 0);
 	if (err) {
@@ -613,6 +628,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 		dk ? ", device key" : "");
 	/* A setup (an ownership change), never a token refresh (commit_set is
 	 * shared with credentials_update). */
+	atomic_inc(&generation);
 	mg_setup_store_committed();
 	if (dk) {
 		LOG_INF("device key bound to vm_id %u B, vm_kind %d",
@@ -788,6 +804,70 @@ int mg_setup_store_mark_clips(void)
 		return err;
 	}
 	clips_mark = true;
+	return 0;
+}
+
+bool mg_setup_store_owner_due(void)
+{
+	return complete && (found.done.flags & FLAG_OWNER);
+}
+
+struct owner_peek {
+	size_t done_len; /* the record's length as the listing saw it, 0: not listed */
+	bool unreadable;
+	bool owed;
+};
+
+static int owner_peek_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+			 void *param)
+{
+	struct owner_peek *p = param;
+	struct done_rec d;
+
+	if (!key || strcmp(key, "done") != 0) {
+		return 0;
+	}
+	p->done_len = len;
+	if (len != sizeof(d) && len != DONE_V1_LEN && len != DONE_V2_LEN) {
+		return 0; /* malformed: the load erases it, owing nothing */
+	}
+	memset(&d, 0, sizeof(d));
+	if (read_cb(cb_arg, &d, len) != (ssize_t)len) {
+		p->unreadable = true;
+		return 0;
+	}
+	p->owed = memcmp(d.magic, MAGIC, sizeof(MAGIC)) == 0 && (d.flags & FLAG_COMPLETE) &&
+		  (d.flags & FLAG_OWNER);
+	return 0;
+}
+
+bool mg_setup_store_owner_due_before_load(void)
+{
+	struct owner_peek p = {0};
+	int err = settings_load_subtree_direct(TREE, owner_peek_cb, &p);
+	/* A listing can end early and still return 0 (listed_whole()): the record
+	 * looked up by its name too, and one it missed, or that disagrees, is
+	 * unknown, so owed. */
+	ssize_t n = settings_get_val_len(KEY_DONE);
+
+	return err || n < 0 || (size_t)n != p.done_len || p.unreadable || p.owed;
+}
+
+int mg_setup_store_owner_gone(void)
+{
+	struct done_rec d = found.done;
+	int err;
+
+	if (!mg_setup_store_owner_due()) {
+		return 0;
+	}
+	d.flags &= ~FLAG_OWNER;
+	err = settings_save_one(KEY_DONE, &d, sizeof(d));
+	if (err) {
+		LOG_WRN("the last owner's settings' erase stays owed (%d)", err);
+		return err;
+	}
+	found.done = d;
 	return 0;
 }
 

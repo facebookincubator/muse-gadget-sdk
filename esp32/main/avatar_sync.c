@@ -43,6 +43,7 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include <sys/stat.h>
 #include "noise_control.h"
 #include "cJSON.h"
@@ -213,10 +214,21 @@ static bool s_reload;
  * WebP allocator. Keep their existing 16 KiB allowance for every attempt. */
 #define AVATAR_WORKSPACE (16u * 1024u)
 
+/* A clip yielding to sync keeps its last frame on screen. A decode or matte
+ * attempt can't know its peak up front, so its frame goes before one (the
+ * still shows until playback resumes); a request goes without it only when
+ * the frame is what leaves it short of room. */
+static bool motion_drop_frame(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    return muse_avatar_motion_drop_frame();
+#else
+    return false;
+#endif
+}
 /* pending: bytes still to be allocated outside the WebP allocator; held: bytes
  * already allocated outside it (the encoded still), which free PSRAM already
  * leaves out. Both count against the peak. */
-static size_t allocation_budget_held(size_t pending, size_t held) {
+static size_t budget_once(size_t pending, size_t held) {
     /* Only the worker allocates WebP/matte buffers; UI readers may free old
      * pinned images. Read free BEFORE live so a concurrent release cannot be
      * counted once as retained bytes and again as newly free PSRAM. */
@@ -231,6 +243,10 @@ static size_t allocation_budget_held(size_t pending, size_t held) {
     avatar_webp_set_budget(budget); /* zero fails closed, never an unlimited limit */
     return budget;
 }
+static size_t allocation_budget_held(size_t pending, size_t held) {
+    motion_drop_frame();
+    return budget_once(pending, held);
+}
 static size_t allocation_budget(size_t pending) { return allocation_budget_held(pending, 0); }
 #if CONFIG_SPIRAM_FETCH_INSTRUCTIONS && CONFIG_SPIRAM_RODATA && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
 #define AVATAR_TASK_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -243,6 +259,8 @@ static size_t allocation_budget(size_t pending) { return allocation_budget_held(
 #define CACHE_META_TMP "/files/.muse-avatar-v1/metadata.tmp"
 static void worker_kick(void);
 static void *request_alloc(size_t n);
+static void motion_yield_begin(void);
+static void motion_yield_end(void);
 static void request_yield(void);
 static bool probe_stop(uintptr_t unused) { (void)unused; return false; }
 
@@ -270,7 +288,9 @@ static void probe_task(void *arg) {
     const avatar_request_ops_t ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
                                       request_alloc, heap_caps_free, esp_timer_get_time,
                                       request_yield, probe_stop, NULL};
+    motion_yield_begin();
     avatar_response_t *r = avatar_request_get(AVATAR_IDENTITY_PATH, NULL, IDENTITY_MAX, 0, &ops);
+    motion_yield_end();
     cJSON *root = r && r->status == 200 ? cJSON_ParseWithLength((const char *)r->body, r->len) : NULL;
     cJSON *shape = root ? schema(root, 0) : NULL;
     char *json = shape ? cJSON_PrintUnformatted(shape) : NULL;
@@ -408,7 +428,7 @@ static bool matte_image(image_t *image) {
     return true;
 }
 #endif
-static bool busy(void) {
+static bool busy_with_reserve(size_t reserve) {
     muse_mode_t mode = muse_state_mode(NULL);
 #if CONFIG_MUSE_VIDEO
     if (muse_video_is_open()) return true;
@@ -418,22 +438,83 @@ static bool busy(void) {
 #endif
     return muse_voice_in_call() || mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING ||
            mode == MUSE_MODE_THINKING || image_fetch_busy() ||
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 48 * 1024 ||
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < reserve ||
            !noise_tx_has_dma_headroom(NULL) || !noise_tx_has_contiguous_dma_headroom();
 }
+static bool busy(void) { return busy_with_reserve(48 * 1024); }
 static bool cancelled(unsigned generation) {
     return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
 }
 
 static void *request_alloc(size_t n) {
-    size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    if (!n || free <= AVATAR_RESERVE || n > free - AVATAR_RESERVE) return NULL;
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_RESERVE) {
-        heap_caps_free(p); p = NULL;
+    for (int attempt = 0; n; attempt++) {
+        size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        if (free > AVATAR_RESERVE && n <= free - AVATAR_RESERVE) {
+            void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= AVATAR_RESERVE) return p;
+            heap_caps_free(p);
+        }
+        if (attempt || !motion_drop_frame()) break;   /* once more without a yielding clip's kept frame */
     }
-    return p;
+    return NULL;
 }
+/* Clip playback holds PSRAM down to its 512 KiB floor, below this file's
+ * 1 MiB reserve: without a yield, the identity request itself is refused
+ * while a clip loops and sync backs off for up to an hour. Ask the clip
+ * worker to release its decoder, pack and scratch for each allocating
+ * attempt; one RGB frame stays published unless an attempt needs its room
+ * (motion_drop_frame), and playback resumes after. */
+static void motion_yield_begin(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_yield(true);
+#endif
+}
+static void motion_yield_end(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_yield(false);
+#endif
+}
+/* A due refresh must be able to park a looping clip before checking the full
+ * internal RAM reserve. Otherwise the S3-18 worker can hold sync below it
+ * indefinitely. On success the caller owns one yield until sync finishes. */
+static bool begin_refresh(int64_t *next) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* The voice, UI and DMA checks first; then internal RAM, which a playing
+     * clip's worker can hold under the reserve (its stack, task and the
+     * decoder's small blocks), so park it rather than wait. With no clip
+     * playing there is nothing to give back: retry as usual. */
+    if (busy_with_reserve(0)) return false;
+    if (busy() && !muse_avatar_motion_playing()) return false;
+    motion_yield_begin();
+    if (busy() || muse_state_asleep()) {
+        motion_yield_end();
+        /* A deferred task deletion or another allocation can leave us short.
+         * Avoid interrupting playback on every pass through the worker. */
+        *next = esp_timer_get_time() + 30000000;
+        return false;
+    }
+#else
+    (void)next;
+    if (busy()) return false;
+    motion_yield_begin();
+#endif
+    return true;
+}
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* Matting the still (matte_image) takes its mask and queue at once, the
+ * matted copy only after the queue goes, past the reserve and workspace. A
+ * retry yields only when the clip's memory makes the difference: one that
+ * can't fit either way would stop the clip every minute for nothing. */
+static bool matte_yield(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    const image_t *image = s_image;
+    size_t count = image ? (size_t)image->view.data.width * image->view.data.height : 0;
+    return count && muse_avatar_motion_frees(count * 5 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
+#else
+    return false;
+#endif
+}
+#endif
 static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
 static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
 /* Every avatar request goes to the VM's Gadget API, and its reply keeps its ETag. */
@@ -519,12 +600,12 @@ static bool binding(uint8_t out[32]) {
             if (strcmp(vm, saved)) config_set_str("avatar_vm", vm);
         } else memcpy(vm, saved, sizeof(vm));
         ok = vm[0] && mbedtls_md_update(&md, (const uint8_t *)vm, strlen(vm) + 1) == 0;
-        muse_settings_hatch_host(value);
+        muse_settings_server_host(value);
         ok = ok && mbedtls_md_update(&md, (const uint8_t *)value, strlen(value) + 1) == 0;
-        muse_settings_hatch_vm(value);
+        muse_settings_vm_id(value);
         ok = ok && mbedtls_md_update(&md, (const uint8_t *)value, strlen(value) + 1) == 0 && mbedtls_md_finish(&md, out) == 0;
     }
-    memset(value, 0, 2048); heap_caps_free(value); mbedtls_md_free(&md);
+    mbedtls_platform_zeroize(value, 2048); heap_caps_free(value); mbedtls_md_free(&md);
     return ok;
 }
 static void cache_clear(void) {
@@ -909,7 +990,7 @@ static void worker_task(void *arg) {
         if (jobs & JOB_CLEAR) { publish(NULL); cache_clear(); memset(&s_identity, 0, sizeof(s_identity)); loaded = true; next = 0; }
         if (source == MUSE_AVATAR_BUILTIN) { publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); atomic_store(&s_status, "Built-in"); break; }
         if (s_have_binding && !loaded && !busy() && esp_timer_get_time()>=next_cache) {
-            loaded=cache_load();
+            motion_yield_begin();loaded=cache_load();motion_yield_end();
             if(loaded)cache_wait=1;
             else {
                 next_cache=esp_timer_get_time()+(int64_t)cache_wait*1000000;
@@ -919,7 +1000,10 @@ static void worker_task(void *arg) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
         if(s_have_binding && s_image && s_image->matte_pending && !muse_state_asleep() && !busy() &&
            esp_timer_get_time()>=next_matte) {
+            bool yield=matte_yield();
+            if(yield)motion_yield_begin();
             bool done=retry_matte(generation);
+            if(yield)motion_yield_end();
             next_matte=esp_timer_get_time()+(int64_t)matte_retry*1000000;
             matte_retry=done?1:matte_retry<30?matte_retry*2:60;
         }
@@ -929,12 +1013,13 @@ static void worker_task(void *arg) {
         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
         connected = online;
         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
-        if (s_have_binding && online && !muse_state_asleep() && !busy() &&
-            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
+        if (s_have_binding && online && !muse_state_asleep() &&
+            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
             atomic_store(&s_status, "Updating");
             bool pending = false;
             unsigned retry_after = 0;
             bool ok = sync_once(generation, &pending, &retry_after);
+            motion_yield_end();
             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) {
                 loaded = true; atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000;

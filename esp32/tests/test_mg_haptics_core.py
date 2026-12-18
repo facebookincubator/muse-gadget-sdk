@@ -21,6 +21,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "components" / "muse_gadget_ble" / "haptics"
@@ -84,7 +86,7 @@ class DutyOrder(unittest.TestCase):
             src = Path(tmp) / "duty.c"
             src.write_text(DUTY_ORDER)
             exe = Path(tmp) / "duty"
-            b = subprocess.run(cc + ["-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", "-I", str(CORE),
+            b = subprocess.run(cc + ["-std=gnu11", "-Wall", "-Werror", *sanitizer_flags(), "-I", str(CORE),
                                      f'-DMGH_MGCOMMANDS_H="{MGC}"', str(src), str(CORE / "mg_haptics.c"), "-o", str(exe)],
                                capture_output=True, text=True)
             self.assertEqual(b.returncode, 0, b.stderr)

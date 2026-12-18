@@ -17,7 +17,7 @@
 /*
  * A test client for the gadget in BabbleSim: scans for MG_SERVICE_UUID,
  * connects, negotiates the MTU, subscribes and runs one scenario
- * (-testid=central_offline, central_setup or central_setup_homelink) while
+ * (-testid=central_offline or central_setup) while
  * the gadget image runs the matching gadget_* hook. Audio is decoded with the vendored
  * SBC and LC3 decoders and checked for the synthetic 1 kHz tone.
  */
@@ -651,10 +651,6 @@ static void test_offline(void)
 static struct mg_setup_keys sk; /* sk.rx: mobile -> device, sk.tx: device -> mobile */
 static uint64_t s_tx_ctr, s_rx_ctr;
 static char node_id[32];
-/* The node id form a new setup must offer: gadget- (gadget.conf), or
- * homelink- for a gadget built with the default CONFIG_MG_NODE_ID_GADGET=n
- * (central_setup_homelink). */
-static const char *want_prefix = "gadget-";
 
 static void setup_write(const char *msg)
 {
@@ -790,10 +786,12 @@ static bool link_handshake(void)
 	snprintf(node_id, sizeof(node_id), "%s", mg_json_str(&o, "node_id"));
 	char want_node[32];
 
-	/* A new setup's node id is <prefix><6 hex>. */
-	snprintf(want_node, sizeof(want_node), "%s%c%c%c%c%c%c", want_prefix, peer_name[11] | 0x20,
-		 peer_name[12] | 0x20, peer_name[13] | 0x20, peer_name[14] | 0x20,
-		 peer_name[15] | 0x20, peer_name[16] | 0x20);
+	/* A new setup's node id is gadget- and the name's last six hex digits
+	 * (MuseGadget-1A2B3C, MuseGadget-XN54-1A2B3C). */
+	size_t name_len = strlen(peer_name);
+
+	CHECK_OR(false, name_len >= 6, "name %s", peer_name);
+	snprintf(want_node, sizeof(want_node), "gadget-%s", &peer_name[name_len - 6]);
 	for (char *p = want_node; *p; p++) {
 		if (*p >= 'A' && *p <= 'Z') {
 			*p += 32;
@@ -1012,17 +1010,9 @@ static void test_setup(void)
 		  "and clear verified");
 }
 
-/* The setup scenario against a gadget offering the default node id. */
-static void test_setup_homelink(void)
-{
-	want_prefix = "homelink-";
-	test_setup();
-}
-
 static const struct bst_test_instance tests[] = {
 	{.test_id = "central_offline", .test_main_f = test_offline},
 	{.test_id = "central_setup", .test_main_f = test_setup},
-	{.test_id = "central_setup_homelink", .test_main_f = test_setup_homelink},
 	BSTEST_END_MARKER,
 };
 

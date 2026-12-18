@@ -20,7 +20,7 @@ Basic board support for the UNIHIKER K10: ESP32-S3, 16 MB flash, 8 MB octal
 PSRAM and a 2.8-inch 240x320 ILI9341 display. This port uses the SDK's existing
 pairing, Wi-Fi, voice-input, reply-caption and menu flows.
 
-- [Product and purchase page](https://www.dfrobot.com/product-2904.html)
+- [Product page](https://www.dfrobot.com/product-2904.html)
 - [Global distributors](https://www.unihiker.com/distributors)
 - [DFRobot Arduino sources](https://github.com/DFRobot/framework-arduinounihiker)
 - [Hardware schematic](https://www.unihiker.com/wiki/K10/HardwareReference/img/hardwarereference_onboard/UnihikerK10Schematic.pdf)
@@ -28,15 +28,15 @@ pairing, Wi-Fi, voice-input, reply-caption and menu flows.
 ## Included functionality
 
 - Phone pairing and Wi-Fi through the Muse app.
-- Animated display and text replies.
+- Animated display and text replies. Chinese, Japanese and Korean captions
+  are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+  ([CJK captions](README.md#cjk-captions)).
 - A-button voice input and pairing confirmation; B-button menu controls.
 - ES7243E microphone and NS4168 speaker drivers using the existing audio path.
 - Three RGB LEDs for setup, connection, recording, thinking and errors.
 
-DFRobot also maintains a separate
-[full-feature firmware branch](https://github.com/DFRobot/muse-gadget-sdk/tree/muse-unihiker-k10-full)
-with sensors, camera capture and other extras. It is not part of this SDK and
-its features are not covered here; follow the instructions below for this port.
+DFRobot maintains its own firmware for the K10. It is not part of this SDK;
+follow the instructions below for this port.
 
 ## Build and flash
 
@@ -47,29 +47,23 @@ boards share that ID; verify the board and port before flashing.
 ### 1. Configure your SDK Token
 
 Get a Muse Gadgets SDK Token from
-[Muse Gadgets](https://gadgets.muse.ai/settings/sdk-tokens). Either set it in
-the build configuration, as below, or flash without one and send it over the
-serial console afterwards (`>sdk_token=mgst_…`, see the
+[Muse Gadgets](https://gadgets.muse.ai/settings/sdk-tokens). Either put it in
+its own file, as below, or flash without one and send it over the serial
+console afterwards (`>sdk_token=mgst_…`, see the
 [SDK instructions](../README.md)). You do not need to edit any C source file.
 
-To set it in the build configuration, run the following command on one line in
-an activated ESP-IDF terminal (Windows, macOS or Linux):
-
-```sh
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" menuconfig
-```
-
-Open **ESP32 Device SDK > Muse Gadgets SDK token**, enter your Token, save,
-and exit. The setting is stored in the ignored file
-`build-muse-dfrobot-unihiker-k10/sdkconfig`. If editing that generated file
-directly, replace the placeholder below with your own Token:
+The file is `~/.config/muse-gadgets/sdkconfig.sdk_token`
+(`%USERPROFILE%\.config\muse-gadgets\sdkconfig.sdk_token` on Windows), readable
+only by you, holding one line with your own Token in place of the placeholder:
 
 ```ini
 CONFIG_GADGET_SDK_TOKEN="mgst_YOUR_TOKEN"
 ```
 
-A Token set this way is embedded in the application binary. Keep it out of
-board overlays and commits, and keep binaries containing your personal Token
+`tools/muse/board.sh` adds it; a build by hand adds it last to
+`SDKCONFIG_DEFAULTS` (Build, below). Never put it in `menuconfig`, the build's
+`sdkconfig`, a board overlay or a commit. A Token added this way is embedded in
+the application binary: keep binaries containing your personal Token
 private. A build without a Token compiles with a warning and needs one sent
 over serial before it can pair.
 
@@ -84,7 +78,7 @@ tools/muse/board.sh build k10
 On Windows, run this command on one line in an activated IDF PowerShell:
 
 ```powershell
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" build
+idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token" build
 ```
 
 ### 3. Flash
@@ -108,7 +102,8 @@ DFRobot's [K10 Muse walkthrough](https://www.unihiker.com/wiki/K10/Playground/mu
 also demonstrates its full-feature firmware; this port supports the functions
 listed under **Included functionality**.
 
-Enable Developer mode in the Muse phone app, add K10, press A to confirm,
+Turn on **Allow community devices** in the Muse phone app (Settings > Devices >
+Developer mode), add K10, press A to confirm,
 and configure Wi-Fi. Hold A while speaking and release it to send. Muse's
 reply appears as captions and plays on the speaker when it includes audio. B
 opens or advances the menu; A selects its item.

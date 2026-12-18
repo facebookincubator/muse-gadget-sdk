@@ -11,7 +11,10 @@
 """Bounded background detection and the independent theme adapter."""
 import os,subprocess,shlex,tempfile
 from pathlib import Path
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 ROOT=Path(__file__).resolve().parents[1]
 class Background(unittest.TestCase):
  def test_detection_padding_and_revision_cache(self):
@@ -70,7 +73,7 @@ int main(void) {
    p=Path(tmp);(p/'test.c').write_text(source);(p/'sdkconfig.h').write_text('#define CONFIG_MUSE_UI_THEME 1\n')
    if not (ROOT/'components/muse/muse_theme.h').exists():
     (p/'muse_theme.h').write_text('#include <stdbool.h>\n#include <stdint.h>\nvoid muse_theme_set_hint(bool valid,uint32_t rgb);\n')
-   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror',*sanitizer_flags(),
     '-I',tmp,'-I',str(ROOT/'components/muse'),str(p/'test.c'),
     *[str(ROOT/'components/muse'/f) for f in ['muse_avatar_background.c','muse_avatar_render.c','muse_avatar_theme.c']],'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)
@@ -104,7 +107,7 @@ int main(void) {
    (p/'sdkconfig.h').write_text('#define CONFIG_MUSE_UI_THEME 1\n#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n')
    if not (ROOT/'components/muse/muse_theme.h').exists():
     (p/'muse_theme.h').write_text('#include <stdbool.h>\n#include <stdint.h>\nvoid muse_theme_set_hint(bool valid,uint32_t rgb);\n')
-   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror',*sanitizer_flags(),
     '-I',tmp,'-I',str(ROOT/'components/muse'),str(p/'test.c'),
     *[str(ROOT/'components/muse'/f) for f in ['muse_avatar_background.c','muse_avatar_render.c','muse_avatar_theme.c']],'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)

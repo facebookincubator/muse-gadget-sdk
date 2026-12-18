@@ -53,6 +53,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
+#include "reset_reason.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -61,6 +62,8 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "daily_wake.h"
+#include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "session_image_core.h"
@@ -185,9 +188,10 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 
 // The smallest buffers: the boards that cannot allocate the session with the
 // larger inbound buffers and the usual outbound buffers together (the
-// Cardputer ADV, the ESP32-C3 AI Passport, the AtomS3).
+// Cardputer ADV and v1.1, the ESP32-C3 AI Passport, the AtomS3).
 // Keep this reduction local to the profiles that need it.
 #if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \
                               CONFIG_MUSE_BOARD_AI_PASSPORT || \
                               CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
 #define CARDPUTER_CONTROL_SESSION 1
@@ -229,7 +233,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
-// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// The Cardputers ADV and v1.1 decrypt each inbound frame in place in rx_buf rather than
 // into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
 // TLS and the display didn't fit ("session buffer alloc failed" after the
 // WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
@@ -237,7 +241,8 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // dispatched before the next read, and mbedtls's AES-GCM decrypts in place, as
 // it does TLS records. A frame that can't be decoded ends the session, so
 // nothing retries the payload it overwrote.
-#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
 #define INBOUND_IN_PLACE 1
 #else
 #define INBOUND_IN_PLACE 0
@@ -260,6 +265,7 @@ static char s_wifi_ssid[33];
 static noise_ctrl_status_cb s_status_cb = nullptr;
 static noise_ctrl_command_cb s_command_cb = nullptr;
 static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = nullptr;
 
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
@@ -323,7 +329,7 @@ static void release_stack(void) {}
 extern "C" {
 #include "config_store.h"
 }
-// On the Cardputer ADV the session's buffers are taken once, from
+// On the Cardputer ADV and v1.1 the session's buffers are taken once, from
 // noise_ctrl_init() on a set-up board's boot while internal RAM is still
 // whole, and kept for every session. Taken per session, they failed once the heap had fragmented: with
 // 84 KB free and no block over 31 KB, there were no two 17 KB blocks for
@@ -349,6 +355,24 @@ static bool keep_session_buffers(void) {
 static SemaphoreHandle_t s_connect_mutex = nullptr;
 // Only the single Noise session task advances this nonzero generation.
 static noise_ctrl_session_generation_t s_session_generation_counter = 0;
+// Its low 32 bits (never 0), for other tasks: noise_ctrl_session_live().
+static std::atomic<uint32_t> s_live_session{0};
+
+// The open session's generation once it takes requests (0: none): noise_ctrl_session_live()'s. A BLE session's
+// (with the BLE session task) once link.register is acknowledged: defined there.
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+static uint32_t req_session_live(void);
+#else
+static uint32_t req_session_live(void) {
+    return s_connected ? s_live_session.load() : 0;
+}
+#endif
+
+static void session_generation_set(noise_ctrl_session_generation_t generation) {
+    s_session_generation_counter = generation;
+    uint32_t live = (uint32_t)generation;
+    s_live_session.store(live ? live : 1);
+}
 
 // The session is owned by the session task; outbound calls from other tasks
 // go through a queue.
@@ -1236,6 +1260,8 @@ static size_t body_chunk_max(const ClientSession &) {
 
 // Owned by the session task. Registration, results and heartbeats share one
 // slot, so another u32-LE message never interleaves with a paused message.
+// Its json is always from cJSON's allocator (printed text, or json_copy's), so
+// one free, cJSON_free, fits every message: cJSON's hooks may not be the heap's.
 struct pending_json_body {
     char *json = nullptr;
     size_t json_len = 0;
@@ -1248,7 +1274,7 @@ struct pending_json_body {
 };
 
 static void clear_pending_json_body(pending_json_body &body) {
-    free(body.json);
+    cJSON_free(body.json);
     body = {};
 }
 
@@ -1475,6 +1501,8 @@ struct req_op {
     bool resent;         // Open: re-sent after a session's unasked end (once only)
     noise_ctrl_req_hdr_cb hdr_cb;   // Open: the response head's headers (nullptr: not wanted)
     bool gadget_api;     // Open: the request goes to the Gadget API, not the daemon
+    bool bound;          // bound to the session open when it was made (noise_ctrl_req_open_bound_hdr)
+    uint32_t session;    // bound: that session (noise_ctrl_session_live())
 };
 
 // The BLE device session keeps what a GET or HEAD request sent (its Open and
@@ -1500,6 +1528,7 @@ struct req_stream {
     int64_t opened_us;
     noise_ctrl_req_hdr_cb hdr_cb;   // the response head's headers, before cb (nullptr: none)
     bool gadget_api;     // every frame of the stream, a re-send's too, names the service its open did
+    bool bound;          // bound to its session: never kept to re-send, it ends with the session
 };
 
 static ServiceType req_service(bool gadget_api) {
@@ -1508,7 +1537,7 @@ static ServiceType req_service(bool gadget_api) {
 
 static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
                            const char *const *headers, bool end_body,
-                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx);
+                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx, uint32_t bound = 0);
 
 static QueueHandle_t s_req_q = nullptr;
 static std::atomic<uint32_t> s_req_next_id{REQ_STREAM_BASE};
@@ -1517,19 +1546,109 @@ static std::atomic<uint32_t> s_req_next_id{REQ_STREAM_BASE};
 // reserve and stall the very sends that would release it.
 static std::atomic<int32_t> s_req_queued_bytes{0};
 
-static bool req_take(req_op *op) {
+// Bound Opens in s_req_q, counted under s_req_put_lock with their put and their take: what's queued beyond them is
+// owed work.
+static std::atomic<int> s_req_bound_queued{0};
+// Every put into s_req_q and every take out of it, with the counts that follow them (bound Opens, the session's
+// waiting opens), and the passes that take ops out and put some back (a close's bound opens failing, the 10 s
+// wait's end), one at a time: a count never goes out of step with the queue, and a put from another task never
+// takes a slot such a pass freed, so what it puts back always fits (nothing accepted is dropped for want of room).
+static SemaphoreHandle_t s_req_put_lock = nullptr;
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+static std::atomic<int> s_req_wait_opens{0};   // opens waiting for the BLE session (at most REQ_MAX_STREAMS)
+static std::atomic<bool> s_req_ready{false};       // the session is open and link.register acknowledged
+// The oldest waiting request's start (0: none waits), its 10 s deadline's base: set and cleared with the queue's
+// membership under s_req_put_lock (a waiting put, the register ack, a close, the 10 s pass), never apart from it.
+static std::atomic<int64_t> s_req_wait_since{0};
+#endif
+
+// With s_req_put_lock held.
+static bool req_take_locked(req_op *op) {
     if (xQueueReceive(s_req_q, op, 0) != pdTRUE) return false;
     s_req_queued_bytes -= (int32_t)op->len;
+    if (op->kind == req_op_kind::Open && op->bound) s_req_bound_queued--;
     return true;
 }
 
-// Queues op, counting its payload first so a quick dequeue can't go negative.
-static bool req_put(const req_op &op, TickType_t wait) {
+static bool req_take(req_op *op) {
+    if (!s_req_q) return false;
+    xSemaphoreTake(s_req_put_lock, portMAX_DELAY);   // (held only for a put or a pass over the queue: short)
+    bool ok = req_take_locked(op);
+    xSemaphoreGive(s_req_put_lock);
+    return ok;
+}
+
+// The lock is held only for a put, a take or one pass over the queue (each well under a tick): a put's wait for it is
+// at least this long, so a put with no time of its own (wait 0) fails only when the queue is full, as a plain
+// xQueueSend(..., 0) does, never because the lock happened to be held.
+#define REQ_LOCK_FLOOR_TICKS 2
+static uint32_t req_session_live(void);
+// Queues op within wait ticks (the lock's wait at least REQ_LOCK_FLOOR_TICKS; a full queue with wait 0 refuses at
+// once), counting its payload first so a quick dequeue can't go negative, and its counts under the lock with the put.
+// waiting: an open that waits for the BLE session (refused past REQ_MAX_STREAMS of them). A bound Open is refused
+// under the lock if its session is no longer live: a close takes the same lock after it ends the session, so it
+// either fails the op it finds queued (req_fail_bound_queued) or the put sees the session gone and refuses.
+static bool req_put(const req_op &op, TickType_t wait, bool waiting = false) {
+    (void)waiting;   // (only the BLE session's opens wait)
+    if (!s_req_q) return false;
+    TickType_t start = xTaskGetTickCount();
     s_req_queued_bytes += (int32_t)op.len;
-    if (xQueueSend(s_req_q, &op, wait) == pdTRUE) return true;
+    for (;;) {
+        TickType_t spent = xTaskGetTickCount() - start;
+        TickType_t left = spent >= wait ? 0 : wait - spent;
+        if (xSemaphoreTake(s_req_put_lock, left > REQ_LOCK_FLOOR_TICKS ? left : REQ_LOCK_FLOOR_TICKS) != pdTRUE) break;
+        bool ok = false, full = false;
+        bool gone = op.kind == req_op_kind::Open && op.bound && op.session != req_session_live();
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+        full = waiting && s_req_wait_opens.load() >= REQ_MAX_STREAMS;
+#endif
+        if (!full && !gone) ok = xQueueSend(s_req_q, &op, 0) == pdTRUE;
+        if (ok) {
+            if (op.kind == req_op_kind::Open && op.bound) s_req_bound_queued++;
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+            // Still waiting (the register ack, which clears these under this lock, hasn't come): counted, and its
+            // 10 s start with it if none runs.
+            if (waiting && !s_req_ready.load()) {
+                s_req_wait_opens++;
+                if (!s_req_wait_since.load()) s_req_wait_since = esp_timer_get_time();
+            }
+#endif
+        }
+        xSemaphoreGive(s_req_put_lock);
+        if (ok) return true;
+        if (full || gone || left == 0) break;
+        vTaskDelay(1);
+    }
     s_req_queued_bytes -= (int32_t)op.len;
     return false;
 }
+
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+// An op in the queue that's owed work: anything but bound Opens (each bound one fails at the close of its session).
+// Read-only: it takes nothing out of the queue.
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+// A close: what's queued and not bound waits for the next session from since (or an earlier start already set),
+// set under the put lock with the queue it measures.
+static void req_wait_arm(int64_t since) {
+    if (!s_req_q) return;
+    xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+    int bound = s_req_bound_queued.load();
+    if ((int)uxQueueMessagesWaiting(s_req_q) > (bound > 0 ? bound : 0)) {
+        int64_t cur = s_req_wait_since.load();
+        if (!cur || since < cur) s_req_wait_since = since;
+    }
+    xSemaphoreGive(s_req_put_lock);
+}
+#endif
+static bool req_unbound_queued(void) {
+    if (!s_req_q) return false;
+    xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+    int bound = s_req_bound_queued.load();
+    bool owed = (int)uxQueueMessagesWaiting(s_req_q) > (bound > 0 ? bound : 0);
+    xSemaphoreGive(s_req_put_lock);
+    return owed;
+}
+#endif
 // Session-task-owned.
 static req_stream s_req_streams[REQ_MAX_STREAMS];
 
@@ -1581,7 +1700,33 @@ static void req_end_all(void) {
 // reopen and the link.register ack, its 10 s still counted from its open.
 // One that got bytes, or was already re-sent, fails as before; what's queued
 // waits for the next session. Returns the requests re-queued.
+// The BLE session closed: the bound Opens still queued (their session gone) end now, each with NOISE_CTRL_REQ_NO_SESSION
+// (callbacks outside the lock); the rest stays, in order. Under s_req_put_lock, as the 10 s pass: nothing else puts
+// meanwhile, so what goes back fits, and nothing is allocated.
+static void req_fail_bound_queued(void) {
+    if (!s_req_q) return;
+    req_op keep[REQ_QUEUE_LEN], gone[REQ_QUEUE_LEN], op;
+    size_t nkeep = 0, ngone = 0;
+    xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+    if (s_req_bound_queued.load() > 0) {
+        while (nkeep + ngone < REQ_QUEUE_LEN && req_take_locked(&op)) {
+            if (op.kind == req_op_kind::Open && op.bound) {
+                gone[ngone++] = op;
+            } else {
+                keep[nkeep++] = op;
+            }
+        }
+        for (size_t i = 0; i < nkeep; i++) {   // back in order: the slots are this pass's
+            s_req_queued_bytes += (int32_t)keep[i].len;
+            xQueueSend(s_req_q, &keep[i], 0);
+        }
+    }
+    xSemaphoreGive(s_req_put_lock);
+    for (size_t i = 0; i < ngone; i++) req_drop(gone[i], NOISE_CTRL_REQ_NO_SESSION);
+}
+
 static int req_streams_requeue(int64_t *oldest_us) {
+    if (!s_req_q) return 0;
     req_stream *mine[REQ_MAX_STREAMS];
     int n = 0;
     for (auto &s : s_req_streams) {
@@ -1610,23 +1755,26 @@ static int req_streams_requeue(int64_t *oldest_us) {
         }
         memcpy(open, s->replay, s->open_len);
         if (body_len) memcpy(body, s->replay + s->open_len, body_len);
-        bool ok = true;
-        if (body_len || (s->body_end && !s->open_end)) {
-            req_op b = {req_op_kind::Body, s->body_end, s->id, body, body_len, nullptr, nullptr, 0, false, nullptr, false};
-            s_req_queued_bytes += (int32_t)body_len;
-            ok = xQueueSendToFront(s_req_q, &b, 0) == pdTRUE;
-            if (!ok) {
-                s_req_queued_bytes -= (int32_t)body_len;
-                free(body);
-            }
-        }
-        req_op o = {req_op_kind::Open, s->open_end, s->id, open, s->open_len, s->cb, s->ctx, s->opened_us, true, s->hdr_cb, s->gadget_api};
-        s_req_queued_bytes += (int32_t)s->open_len;
-        if (!ok || xQueueSendToFront(s_req_q, &o, 0) != pdTRUE) {
-            s_req_queued_bytes -= (int32_t)s->open_len;
+        bool with_body = body_len || (s->body_end && !s->open_end);
+        // Its Open and body together or neither (no other put between them, and room for both first): never a
+        // body in the queue without its Open. One that doesn't fit fails below with the rest.
+        xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+        if (REQ_QUEUE_LEN - (int)uxQueueMessagesWaiting(s_req_q) < (with_body ? 2 : 1)) {
+            xSemaphoreGive(s_req_put_lock);
             free(open);
+            free(body);
             continue;
         }
+        if (with_body) {
+            req_op b = {req_op_kind::Body, s->body_end, s->id, body, body_len, nullptr, nullptr, 0, false, nullptr, false, false, 0};
+            s_req_queued_bytes += (int32_t)body_len;
+            xQueueSendToFront(s_req_q, &b, 0);   // (room checked under the lock: it fits)
+        }
+        req_op o = {req_op_kind::Open, s->open_end, s->id, open, s->open_len, s->cb, s->ctx, s->opened_us, true, s->hdr_cb, s->gadget_api, false, 0};
+        s_req_queued_bytes += (int32_t)s->open_len;
+        xQueueSendToFront(s_req_q, &o, 0);
+        s_req_wait_opens++;   // it waits for the reopen as a new open does
+        xSemaphoreGive(s_req_put_lock);
         ESP_LOGI(REQ_BLE_TAG, "request %lld was in flight with no reply when the session ended unasked: "
                                  "it goes again after the reopen", (long long)s->id);
         if (s->opened_us && (!*oldest_us || s->opened_us < *oldest_us)) *oldest_us = s->opened_us;
@@ -1641,6 +1789,10 @@ static int req_streams_requeue(int64_t *oldest_us) {
 template <typename Session>
 static bool req_open(esp_tls_t *tls, Session &session, req_op &op,
                      uint8_t *svc_scratch, uint8_t *env_scratch, uint8_t *ws_buf) {
+    if (op.bound && op.session != req_session_live()) {
+        req_drop(op);   // made for a session that has ended: it never goes on another
+        return true;
+    }
     req_stream *slot = req_find(0);
     if (!slot) {
         ESP_LOGW(TAG, "request %lld: no free stream", (long long)op.id);
@@ -1678,13 +1830,14 @@ static bool req_open(esp_tls_t *tls, Session &session, req_op &op,
     slot->ctx = op.ctx;
     slot->hdr_cb = op.hdr_cb;
     slot->gadget_api = op.gadget_api;
+    slot->bound = op.bound;
     slot->resent = op.resent;
     slot->opened_us = op.opened_us;
     slot->open_end = op.end_body;
     if (op.resent) {
         ESP_LOGI(REQ_BLE_TAG, "request %lld re-sent after the session's unasked end", (long long)op.id);
     }
-    if (s_req_replay_on && !op.resent && op.len <= REQ_REPLAY_MAX && req_resendable(verb)) {
+    if (s_req_replay_on && !op.resent && !op.bound && op.len <= REQ_REPLAY_MAX && req_resendable(verb)) {
         // Kept until the first response bytes: it may go again once.
         slot->replay = op.data;
         slot->open_len = slot->replay_len = op.len;
@@ -1702,7 +1855,7 @@ static bool req_pump_tx(esp_tls_t *tls, Session &session,
                         uint8_t *ws_buf, bool *did) {
     // The loop turns every tick; the heap checks below walk the heap, so only
     // when there is something to send.
-    if (!uxQueueMessagesWaiting(s_req_q)) return true;
+    if (!s_req_q || !uxQueueMessagesWaiting(s_req_q)) return true;
     int32_t queued = s_req_queued_bytes;
     if (tx_needs_dma_reserve<Session>::value
         && (!noise_tx_has_dma_headroom_reclaiming(queued > 0 ? (size_t)queued : 0)
@@ -1794,11 +1947,24 @@ static bool req_on_frame(const DecodedServiceFrame &frame) {
     return true;
 }
 
-static void req_init(void) {
-    s_req_q = xQueueCreate(REQ_QUEUE_LEN, sizeof(req_op));
+// The queue and its lock, both or neither: without them every request is refused (s_req_q stays null, and nothing
+// takes a lock that doesn't exist).
+static bool req_init(void) {
+    if (s_req_q) return true;
+    QueueHandle_t q = xQueueCreate(REQ_QUEUE_LEN, sizeof(req_op));
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+    if (!q || !lock) {
+        if (q) vQueueDelete(q);
+        if (lock) vSemaphoreDelete(lock);
+        ESP_LOGE(TAG, "requests unavailable: no memory for their queue");
+        return false;
+    }
+    s_req_put_lock = lock;
+    s_req_q = q;
+    return true;
 }
 #else
-static void req_init(void) {}
+static bool req_init(void) { return true; }
 static void req_end_all(void) {}
 static void req_streams_end(void) {}
 static bool req_on_frame(const DecodedServiceFrame &) { return false; }
@@ -1971,7 +2137,29 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
     cJSON_AddStringToObject(*metadata, key, value);
 }
 
+// params.boot: how this run started and how long it has been up, sent again
+// on every reconnect (protocols/ERROR_REPORT.md, How every run started).
+// Muse tells runs apart with it, so a reset that sends no error report (losing
+// power, a restart) still shows up. Only with CONFIG_HOMEHUB_ERROR_REPORT,
+// the switch for crash reporting as a whole.
+static void add_register_boot(cJSON *params) {
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    cJSON *boot = cJSON_CreateObject();
+    if (!boot) return;
+    if (!cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()))
+        || !cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000))
+        || !cJSON_AddItemToObject(params, "boot", boot)) {
+        cJSON_Delete(boot);
+    }
+#else
+    (void)params;
+#endif
+}
+
 static char *build_register_json(void) {
+    // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
+    // device, so none goes out (the caller logs it).
+    if (!s_node_id[0]) return NULL;
     char wifi_ssid[sizeof(s_wifi_ssid)];
     copy_wifi_ssid(wifi_ssid, sizeof(wifi_ssid));
 
@@ -2076,9 +2264,8 @@ static char *build_register_json(void) {
                  "the rest stay dark, with no dithering, so draw it in white "
                  "#ffffff (lit) on black #000000 (dark) at exactly %dx%d: "
                  "icons, symbols and simple shapes work, photos and words "
-                 "don't. Plain http:// uses the least device memory. Replies "
-                 "when the image is drawn. Hides the status picture until "
-                 "display.show_animation.",
+                 "don't. Replies when the image is drawn. Hides the status "
+                 "picture until display.show_animation.",
                  disp_w, disp_h, disp_w * 2, disp_w, disp_h);
 #else
         bool mono = bits == 1;
@@ -2098,8 +2285,8 @@ static char *build_register_json(void) {
                  "baseline "
                  "(not progressive) JPEG, shrunk 1/2, 1/4 or 1/8 on the "
                  "device if needed and centred across, or raw RGB565 (high "
-                 "byte first, %d bytes per row).%s Plain http:// uses the least "
-                 "device memory. Replies when the image is drawn. Hides the "
+                 "byte first, %d bytes per row).%s Replies when the image "
+                 "is drawn. Hides the "
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE
                  "avatar until display.show_animation, a tap or the talk button. "
                  "Some Muse screens are round and cut off the corners, so keep "
@@ -2163,7 +2350,7 @@ static char *build_register_json(void) {
         // a URL there): only display.draw_file, from the VM.
         cJSON *url_required = cJSON_CreateObject();
         cJSON_AddItemToObject(url_required, "url",
-                              string_param("http:// or https:// URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, "display.draw_url", desc, url_required, row_params());
         // The six-colour e-paper may first finish a status screen refresh,
         // then takes as long again for the image.
@@ -2217,7 +2404,7 @@ static char *build_register_json(void) {
                  "Clears the canvas before drawing and replies after one full refresh.", gray_desc);
         cJSON *gray_required = cJSON_CreateObject();
         cJSON_AddItemToObject(gray_required, "url",
-                              string_param("HTTP or HTTPS URL of the image."));
+                              string_param("https:// URL of the image."));
         add_command(commands, gray_command, gray_help, gray_required, row_params());
         cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, gray_command), "timeout_ms", 150000);
 #endif
@@ -2406,12 +2593,28 @@ static char *build_register_json(void) {
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
     char *json = nullptr;
+    int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
-        json = (char *)malloc(size);
+        json = (char *)cJSON_malloc(size);   /* the slot frees it with cJSON_free */
         if (!json) break;
         if (!cJSON_PrintPreallocated(root, json, size, false)) {
-            free(json);
+            cJSON_free(json);
             json = nullptr;
+        } else {
+            json_size = size;
+        }
+    }
+    // boot goes only in the buffer the registration takes without it, so it
+    // never costs one more memory to build, hold or send than it would without
+    // boot: the registration goes without it otherwise.
+    if (json) {
+        add_register_boot(params);
+        if (cJSON_GetObjectItem(params, "boot") && !cJSON_PrintPreallocated(root, json, json_size, false)) {
+            cJSON_DeleteItemFromObject(params, "boot");
+            if (!cJSON_PrintPreallocated(root, json, json_size, false)) {   // it printed just now
+                cJSON_free(json);
+                json = nullptr;
+            }
         }
     }
     cJSON_Delete(root);
@@ -2580,7 +2783,7 @@ static void send_device_health(
     cJSON *result = cJSON_CreateObject();
     cJSON_AddBoolToObject(result, "ok", true);
     cJSON_AddStringToObject(result, "payload_json", payload);
-    free(payload);
+    cJSON_free(payload);
     queue_result(session_generation, request_id, result);
 }
 
@@ -2704,6 +2907,9 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_command();   // every command, built-in ones too (daily_wake.h)
+#endif
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {
@@ -2894,6 +3100,14 @@ static void reconnect_delay(uint32_t delay_ms) {
         vTaskDelay(pdMS_TO_TICKS(step));
         delay_ms -= step;
     }
+}
+
+// A wait at a random point in [ms, ms + ms/4]: devices dropped together (a VM
+// or ingress restart) don't all reconnect in the same instant, and no wait is
+// shorter than its policy's (the 60 s after a refused session, say).
+static uint32_t jittered_ms(uint32_t ms) {
+    uint32_t quarter = ms / 4;
+    return ms + (quarter ? esp_random() % (quarter + 1) : 0);
 }
 
 // Counts consecutive sessions ending in the same device-auth result and
@@ -3092,6 +3306,14 @@ static void process_inbound_body_chunk(
     }
 }
 
+// A fixed message for the slot, from cJSON's allocator as the printed ones are.
+static char *json_copy(const char *text) {
+    size_t n = strlen(text) + 1;
+    char *copy = static_cast<char *>(cJSON_malloc(n));
+    if (copy) memcpy(copy, text, n);
+    return copy;
+}
+
 // One turn of the control stream's sender, the same over either transport.
 // It keeps exactly one control message in flight across loop turns: a paused
 // slot prevents dequeue/serialization of the next result. A stale message is
@@ -3114,7 +3336,7 @@ static bool control_tx_step(esp_tls_t *tls, Session &session, pending_json_body 
     if (!control_tx.json &&
         noise_ctrl_heartbeat_due(s_heartbeat_registered, heartbeat_sent,
                                  esp_timer_get_time(), last_heartbeat_us)) {
-        char *json = strdup("{\"method\":\"link.heartbeat\"}");
+        char *json = json_copy("{\"method\":\"link.heartbeat\"}");
         if (json) {
             control_tx = {json, strlen(json), 0, false, session_generation};
             control_tx.is_heartbeat = true;
@@ -3258,9 +3480,11 @@ static bool dispatch_inbound_frame(const DecodedServiceFrame &frame, identity_fe
             copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
             ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
                      (int)frame.reset.code, reason);
+            // The reason is the server's text: shown in device.health,
+            // never saved to NVS with the connectivity history.
             char why[TUNNEL_FAILURE_MAX];
             snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
-                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                     (int)frame.reset.code, reason[0] ? LINK_EVENTS_RAM_ONLY ": " : "", reason);
             noise_tunnel_on_server_drop(why);
         } else {
             ESP_LOGW(TAG, "server reset stream %lld",
@@ -3467,6 +3691,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
                                 : "WebSocket upgrade failed");
+        // The edge has no route to the VM: suspended, most likely, and only
+        // a wake brings it back. The app sends one; this session backs off as
+        // for any failure.
+        noise_ctrl_vm_unreachable_cb on_unreachable = s_vm_unreachable_cb;
+        if (upgrade == NOISE_UPGRADE_VM_UNREACHABLE && on_unreachable) {
+            on_unreachable();
+        }
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -3547,7 +3778,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
     }
     session_generation = noise_ctrl_next_session_generation(
         s_session_generation_counter);
-    s_session_generation_counter = session_generation;
+    session_generation_set(session_generation);
 
     // 4. Open POST /api/gadget/control stream
     {
@@ -3590,6 +3821,11 @@ static session_result_t run_session(stack_monitor_t *stack) {
         s_register_rejected = false;
         s_heartbeat_registered = false;
         char *reg_json = build_register_json();
+        if (!reg_json && !s_node_id[0]) {
+            ESP_LOGE(TAG, "no node id to register with");
+            end_reason = "no node id";
+            goto cleanup;
+        }
         if (!reg_json) {
             ESP_LOGE(TAG, "could not build link.register: int=%u/%u dma=%u/%u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -4000,10 +4236,11 @@ static void noise_ctrl_task(void *arg) {
         if (device != NOISE_DEVICE_KEY_AUTH_OK) {
             notify_status(noise_device_key_auth_ws_status(device));
         }
+        uint32_t wait_ms = jittered_ms(backoff);
         ESP_LOGI(TAG, "reconnect in %u ms (last session %llu ms)",
-                 (unsigned)backoff, (unsigned long long)up_ms);
+                 (unsigned)wait_ms, (unsigned long long)up_ms);
         stack_monitor_record(&stack);
-        reconnect_delay(backoff);
+        reconnect_delay(wait_ms);
     }
     stack_monitor_record(NULL);
     s_task = nullptr;
@@ -4233,14 +4470,19 @@ static uint32_t s_ble_pairing_seen;
 // most (mgcommands.h; iOS ends the relay's sockets at each
 // Bluetooth wake, and a picture test pressed in that gap failed with "press
 // again"); the first asks the client for a session at once.
-static std::atomic<bool> s_req_ready{false};       // the session is open and link.register acknowledged
-static std::atomic<int64_t> s_req_wait_since{0};   // a request waits since (0: none)
-static std::atomic<int> s_req_wait_opens{0};       // ...this many (at most REQ_MAX_STREAMS)
+// s_req_ready, s_req_wait_since: with s_req_wait_opens, beside the put lock (above).
 #endif
 // noise_ctrl_ble_request_open(): ask now (the picture test's press with no
 // session), from any task.
 static std::atomic<bool> s_ble_ask_now{false};
 static TaskHandle_t s_ble_task = nullptr;
+
+static uint32_t req_session_live(void) {
+#if CONFIG_HOMEHUB_DAEMON_REQUESTS
+    if (s_ble_task && !s_req_ready.load()) return 0;   // a BLE session takes requests once link.register is acknowledged
+#endif
+    return s_connected ? s_live_session.load() : 0;
+}
 // session.ping from the console or the Nordic UART (noise_ctrl_ble_ping()):
 // the task takes it on its next pass.
 static std::atomic<bool> s_ble_ping{false};
@@ -4302,23 +4544,20 @@ static void ble_session_end(ble_link &link, bool too_large) {
         // what's queued keeps waiting for the next session, its 10 s counted
         // from here if it wasn't already.
         req_streams_end();
-        int64_t none = 0;
-        if (uxQueueMessagesWaiting(s_req_q)) s_req_wait_since.compare_exchange_strong(none, esp_timer_get_time());
+        req_fail_bound_queued();   // bound requests still queued end with their session, now
+        req_wait_arm(esp_timer_get_time());
     } else if (s_ble_carry && !too_large && mg_ble_connected()) {
         // Ended unasked (closed, no_network: iOS ends the relay at a wake) on
         // a link that's still up: a request in flight with no reply yet goes
         // again once, after the reopen; the rest of the queue waits for it
         // too. The link's loss fails them as before.
         int64_t oldest = 0;
-        int requeued = req_streams_requeue(&oldest);
+        // Bound requests still queued end with their session first: their slots are free before a replay needs one
+        // (a full queue would otherwise refuse the in-flight request's replay for an open that can't go anyway).
+        req_fail_bound_queued();
+        req_streams_requeue(&oldest);   // never a bound one (nothing of it kept to re-send); counted as waiting
         req_streams_end();
-        s_req_wait_opens += requeued;
-        if (uxQueueMessagesWaiting(s_req_q)) {
-            int64_t now = esp_timer_get_time();
-            int64_t since = oldest ? oldest : now;
-            int64_t cur = s_req_wait_since.load();
-            if (!cur || since < cur) s_req_wait_since = since;
-        }
+        req_wait_arm(oldest ? oldest : esp_timer_get_time());
     } else {
         req_end_all();
     }
@@ -4368,7 +4607,7 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     link.last_activity_us = esp_timer_get_time();
     noise_ctrl_session_generation_t prev_generation = s_session_generation_counter;
     link.session_generation = noise_ctrl_next_session_generation(s_session_generation_counter);
-    s_session_generation_counter = link.session_generation;
+    session_generation_set(link.session_generation);
     link.active = true;
     if (!link.svc_scratch || !link.env_scratch || !link.chunk_scratch || !link.rx) {
         ESP_LOGE(MG_SESSION_TAG, "device session: buffer alloc failed");
@@ -4415,9 +4654,13 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     s_register_acked = false;
     s_register_rejected = false;
     s_heartbeat_registered = false;
+    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
+    // registers once the store reads.
+    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
     char *reg_json = build_register_json();
     if (!reg_json) {
-        ESP_LOGE(MG_SESSION_TAG, "device session: could not build link.register");
+        ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"
+                                                                  : "no node id to register with");
         return false;
     }
     link.control_tx = {reg_json, strlen(reg_json), 0, false, link.session_generation};
@@ -4541,7 +4784,7 @@ static bool ble_session_turn(ble_link &link, bool *did) {
     if (mg_ble_session_room() >= OUT_ENV_SCRATCH) {
         if (link.ping_pending && !link.control_tx.json) {
             link.ping_pending = false;
-            char *json = strdup(BLE_PING_JSON);
+            char *json = json_copy(BLE_PING_JSON);
             if (json) {
                 link.control_tx = {json, strlen(json), 0, false, link.session_generation};
                 link.ping_in_slot = true;
@@ -4572,11 +4815,17 @@ static bool ble_session_turn(ble_link &link, bool *did) {
     }
 #if CONFIG_HOMEHUB_DAEMON_REQUESTS
     // Requests go once link.register is acknowledged (the session is ready).
-    if (s_register_acked && !s_req_ready.exchange(true)) {
-        if (s_req_wait_since.exchange(0)) {
+    if (s_register_acked && !s_req_ready.load() && s_req_put_lock) {   // (no lock: no session starts without it)
+        // Ready, the waiting count and the 10 s start cleared, all under the put lock: a waiting put lands wholly
+        // before (and is cleared here) or after (and doesn't wait).
+        xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+        s_req_ready = true;
+        bool waited = s_req_wait_since.exchange(0) != 0;
+        s_req_wait_opens = 0;
+        xSemaphoreGive(s_req_put_lock);
+        if (waited) {
             ESP_LOGI(MG_SESSION_TAG, "requests that waited for the session go now");
         }
-        s_req_wait_opens = 0;
     }
     if (s_req_ready && mg_ble_session_room() >= OUT_ENV_SCRATCH
         && !req_pump_tx(nullptr, link.out, link.svc_scratch, link.env_scratch,
@@ -4693,9 +4942,11 @@ static bool ble_ask_marks(const ble_link &link, uint32_t hellos, uint32_t saved)
 static bool ble_task_owed(const ble_link &link) {
     if (uxQueueMessagesWaiting(s_result_q)) return true;
 #if CONFIG_HOMEHUB_DAEMON_REQUESTS
-    if (uxQueueMessagesWaiting(s_req_q) || s_req_wait_since.load()) return true;
+    // A bound request (a background fetch on the session open anyway) is no task: queued or open on its stream,
+    // it neither asks for a session nor keeps one from its idle close. (Read-only: nothing taken out here.)
+    if (req_unbound_queued() || s_req_wait_since.load()) return true;
     for (const auto &s : s_req_streams) {
-        if (s.id) return true;
+        if (s.id && !s.bound) return true;
     }
 #endif
     return link.active && ((!s_register_acked && !s_register_rejected) || link.control_tx.json || link.ping_pending);
@@ -4910,46 +5161,51 @@ static bool ble_session_poll(ble_link &link, uint32_t &seen) {
     // Requests that waited NOISE_CTRL_REQ_WAIT_OPEN_MS for a session end with NOISE_CTRL_REQ_NO_SESSION.
     int64_t since = s_req_wait_since.load();
     const int64_t wait_us = (int64_t)NOISE_CTRL_REQ_WAIT_OPEN_MS * 1000;
-    if (since && !s_req_ready && esp_timer_get_time() - since >= wait_us) {
+    if (since && !s_req_ready && s_req_put_lock && esp_timer_get_time() - since >= wait_us) {
         // Only those that waited their own 10 s (the first one's deadline failed newer ones too). Each
         // Open's wait counts from opened_us; its body and cancel go with it. The rest stay, in order, at the front.
+        // Under s_req_put_lock: no other task's put takes a slot this frees, so each op kept goes back in the
+        // place it had (nothing accepted is lost), and nothing is allocated (the queue holds REQ_QUEUE_LEN).
         int64_t now = esp_timer_get_time(), oldest = 0;
-        size_t queued = (size_t)uxQueueMessagesWaiting(s_req_q);
-        req_op *keep = queued ? static_cast<req_op *>(calloc(queued, sizeof(req_op))) : nullptr;
-        int64_t *gone = queued ? static_cast<int64_t *>(calloc(queued, sizeof(int64_t))) : nullptr;
-        size_t nkeep = 0, ngone = 0;
+        req_op keep[REQ_QUEUE_LEN], gone_ops[REQ_QUEUE_LEN];
+        int64_t gone[REQ_QUEUE_LEN];
+        size_t nkeep = 0, ngone = 0, ndropped = 0;
         req_op op;
         int n = 0;
-        // At most the counted ones: keep/gone are sized from that count, and the queue may refill while this
-        // drains; anything newer waits in the queue behind the ones put back.
-        for (size_t taken = 0; taken < queued && req_take(&op); taken++) {
-            bool drop = !keep || !gone;   // no room to sort them: all go, as before
-            if (!drop && op.kind == req_op_kind::Open) {
+        xSemaphoreTake(s_req_put_lock, portMAX_DELAY);
+        while (nkeep + ndropped < REQ_QUEUE_LEN && req_take_locked(&op)) {
+            bool drop = false;
+            if (op.kind == req_op_kind::Open) {
                 drop = now - op.opened_us >= wait_us;
                 if (drop) gone[ngone++] = op.id;
-            } else if (!drop) {
+            } else {
                 for (size_t i = 0; i < ngone && !drop; i++) drop = gone[i] == op.id;
             }
             if (drop) {
-                n += op.kind == req_op_kind::Open;
-                req_drop(op, NOISE_CTRL_REQ_NO_SESSION);
+                n += op.kind == req_op_kind::Open && !op.bound;   // (a bound one never counted as waiting)
+                gone_ops[ndropped++] = op;
                 continue;
             }
-            if (op.kind == req_op_kind::Open && (!oldest || op.opened_us < oldest)) oldest = op.opened_us;
+            if (op.kind == req_op_kind::Open && !op.bound && (!oldest || op.opened_us < oldest)) oldest = op.opened_us;
             keep[nkeep++] = op;
         }
-        for (size_t i = nkeep; i-- > 0;) {   // back in front of anything queued meanwhile, oldest first
+        for (size_t i = nkeep; i-- > 0;) {   // back where they were, in order (the slots are this pass's)
             s_req_queued_bytes += (int32_t)keep[i].len;
-            if (xQueueSendToFront(s_req_q, &keep[i], 0) != pdTRUE) {
+            if (keep[i].kind == req_op_kind::Open && keep[i].bound) s_req_bound_queued++;
+            if (xQueueSendToFront(s_req_q, &keep[i], 0) != pdTRUE) {   // (can't: nothing else put meanwhile)
                 s_req_queued_bytes -= (int32_t)keep[i].len;
-                n += keep[i].kind == req_op_kind::Open;
-                req_drop(keep[i], NOISE_CTRL_REQ_NO_SESSION);
+                if (keep[i].kind == req_op_kind::Open && keep[i].bound) s_req_bound_queued--;
+                gone_ops[ndropped++] = keep[i];   // (every op is in keep or gone_ops: at most REQ_QUEUE_LEN)
             }
         }
-        free(keep);
-        free(gone);
         s_req_wait_opens = s_req_wait_opens > n ? s_req_wait_opens - n : 0;
-        s_req_wait_since = nkeep ? (oldest ? oldest : now) : 0;
+        // The next 10 s start, with what stays queued (still under the lock: a waiting put from another task lands
+        // before, and is counted here, or after, and sets its own).
+        int bound_left = s_req_bound_queued.load();
+        bool owed = (int)uxQueueMessagesWaiting(s_req_q) > (bound_left > 0 ? bound_left : 0);
+        s_req_wait_since = oldest ? oldest : owed ? now : 0;
+        xSemaphoreGive(s_req_put_lock);
+        for (size_t i = 0; i < ndropped; i++) req_drop(gone_ops[i], NOISE_CTRL_REQ_NO_SESSION);   // callbacks unlocked
         ESP_LOGW(MG_SESSION_TAG, "%d request(s) waited %d s for the session and failed (%u still wait)", n,
                  NOISE_CTRL_REQ_WAIT_OPEN_MS / 1000, (unsigned)nkeep);
         did = true;
@@ -5050,7 +5306,12 @@ extern "C" bool noise_ctrl_ble_start(const char *node_id, const char *display_na
     strncpy(s_node_id, node_id, sizeof(s_node_id) - 1);
     strncpy(s_display_name, display_name, sizeof(s_display_name) - 1);
     if (!s_result_q) s_result_q = xQueueCreate(8, sizeof(pending_result));
-    req_init();
+    if (!req_init()) {
+        // No request queue (no memory for it or its lock): the device session doesn't start. Its pass takes that
+        // lock (link.register's ack, the 10 s wait), and a session the gadget can't make requests on isn't one.
+        ESP_LOGE(MG_SESSION_TAG, "device session unavailable: no memory for its request queue");
+        return false;
+    }
 #if CONFIG_SPIRAM
     // A BLE-only build's cJSON is this session's (and its commands'): its
     // nodes PSRAM first.
@@ -5145,7 +5406,7 @@ extern "C" void noise_ctrl_init(const char *node_id, const char *display_name,
     s_status_cb = on_status;
     s_connect_mutex = xSemaphoreCreateMutex();
     s_result_q = xQueueCreate(8, sizeof(pending_result));
-    req_init();
+    (void)req_init();   // without it (no memory) every request is refused; nothing on Wi-Fi takes the lock then
     reserve_stack();
 #if INBOUND_IN_PLACE
     // Not while unpaired: setup runs BLE beside Wi-Fi and a TLS connection,
@@ -5158,6 +5419,10 @@ extern "C" void noise_ctrl_init(const char *node_id, const char *display_name,
 
 extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
     s_status_cb = on_status;
+}
+
+extern "C" void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb) {
+    s_vm_unreachable_cb = cb;
 }
 
 extern "C" void noise_ctrl_set_agent_name_cb(noise_ctrl_agent_name_cb cb) {
@@ -5173,9 +5438,9 @@ extern "C" void noise_ctrl_set_power_save(bool on) {
 }
 
 extern "C" void noise_ctrl_set_node_id(const char *node_id) {
-    if (!node_id || !*node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
-    // Changes only when a setup commits (stores new credentials); a
-    // registration then follows.
+    if (!node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
+    // Changes when a setup commits (stores new credentials), a registration then following, or to "" while the
+    // id the credentials are for can't be read (none registers).
     snprintf(s_node_id, sizeof(s_node_id), "%s", node_id);
 }
 
@@ -5195,6 +5460,84 @@ extern "C" void noise_ctrl_set_host(const char *host) {
     if (!allowed) ESP_LOGW(TAG, "Noise host not allowed in this build; using the default");
     snprintf(s_noise_host, sizeof(s_noise_host), "%s",
              allowed && host && *host ? host : NOISE_DEFAULT_HOST);
+}
+
+// The cached VM token, wiped before it's freed. Under s_connect_mutex.
+static void drop_auth_token(void) {
+    if (s_auth_token) device_key_wipe(s_auth_token, strlen(s_auth_token));
+    free(s_auth_token);
+    s_auth_token = nullptr;
+}
+
+// A setup's hold on the next session's start (noise_ctrl_hold_start()). While it's on, noise_ctrl_connect() only
+// records the session, and noise_ctrl_release_start() starts its task; the deadline runs from that deferred connect.
+static std::atomic<bool> s_start_held{false};
+static std::atomic<uint32_t> s_hold_generation{0};        // one per hold: a stale deadline lets go of nothing newer
+static std::atomic<uint32_t> s_hold_timer_generation{0};  // the hold the armed deadline belongs to
+static std::atomic<bool> s_start_deferred{false};         // a connect waits for the release (set under s_connect_mutex)
+static int64_t s_start_deferred_at_us = 0;
+static esp_timer_handle_t s_hold_timer = nullptr;
+
+// Starts the session task for the recorded VM and token (s_connect_mutex held, s_running set).
+static bool start_session_task_locked(void) {
+    release_stack();
+    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
+                           tskNO_AFFINITY) != pdPASS) {
+        s_running = false;
+        s_task = nullptr;
+        reserve_stack();
+        ESP_LOGE(TAG, "failed to start noise control task");
+        return false;
+    }
+    return true;
+}
+
+extern "C" void noise_ctrl_release_start(void) {
+    s_start_held.store(false);
+    if (s_hold_timer) (void)esp_timer_stop(s_hold_timer);
+    if (!s_connect_mutex) return;
+    xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
+    if (s_start_deferred) {
+        s_start_deferred = false;
+        if (s_running && !s_task) {
+            ESP_LOGI(TAG, "session start held %lld ms for the setup's BLE to stop",
+                     (long long)(((int64_t)esp_timer_get_time() - s_start_deferred_at_us) / 1000));
+            (void)start_session_task_locked();
+        }
+    }
+    xSemaphoreGive(s_connect_mutex);
+}
+
+// A held start nobody let go (BLE never stopped): the session starts anyway, unless a newer hold has begun since.
+// Off the timer's task, which mustn't wait for s_connect_mutex.
+static void hold_expired_task(void *arg) {
+    uint32_t generation = (uint32_t)(uintptr_t)arg;
+    if (generation == s_hold_generation.load()) {
+        ESP_LOGW(TAG, "setup's hold on the session ran out; starting it");
+        noise_ctrl_release_start();
+    }
+    vTaskDelete(NULL);   // a plain task (xTaskCreate), not a task slot's
+}
+
+static void hold_expired(void *arg) {
+    (void)arg;
+    void *generation = (void *)(uintptr_t)s_hold_timer_generation.load();
+    if (xTaskCreate(hold_expired_task, "noise_hold", 3072, generation, 5, nullptr) != pdPASS && s_hold_timer) {
+        (void)esp_timer_start_once(s_hold_timer, 100 * 1000);   // no RAM for the task yet: soon again
+    }
+}
+
+extern "C" void noise_ctrl_hold_start(void) {
+    if (!s_hold_timer) {
+        const esp_timer_create_args_t args = {.callback = hold_expired, .arg = nullptr,
+                                              .dispatch_method = ESP_TIMER_TASK, .name = "noise_hold",
+                                              .skip_unhandled_events = true};
+        if (esp_timer_create(&args, &s_hold_timer) != ESP_OK) s_hold_timer = nullptr;
+    }
+    if (!s_hold_timer) return;   // no deadline, no hold: the session starts as before
+    (void)esp_timer_stop(s_hold_timer);
+    s_hold_generation.fetch_add(1);
+    s_start_held.store(true);
 }
 
 extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
@@ -5219,26 +5562,31 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     strncpy(s_vm_id, vm_id, sizeof(s_vm_id) - 1);
     s_vm_id[sizeof(s_vm_id) - 1] = '\0';
     store_wifi_ssid(network_ssid);
-    free(s_auth_token);
+    drop_auth_token();
     s_auth_token = strdup(auth_token);
 
     s_running = true;
-    release_stack();
-    if (muse_task_slot_run(&s_task_slot, noise_ctrl_task, "noise_ctrl", NOISE_CTRL_STACK, nullptr, 5, &s_task,
-                           tskNO_AFFINITY) != pdPASS) {
-        s_running = false;
-        s_task = nullptr;
-        reserve_stack();
-        ESP_LOGE(TAG, "failed to start noise control task");
-        xSemaphoreGive(s_connect_mutex);
-        return false;
+    if (s_start_held.load()) {
+        // A setup still has BLE up: the task (its 12 KB stack, then TLS, WebSocket and Noise) starts once BLE is
+        // down (noise_ctrl_release_start()). The deadline runs from here: what's left is the setup's commit, the
+        // phone leaving and BLE's teardown.
+        s_hold_timer_generation.store(s_hold_generation.load());
+        (void)esp_timer_stop(s_hold_timer);
+        if (esp_timer_start_once(s_hold_timer, (uint64_t)NOISE_CTRL_START_HOLD_MAX_MS * 1000) == ESP_OK) {
+            s_start_deferred = true;
+            s_start_deferred_at_us = esp_timer_get_time();
+            ESP_LOGI(TAG, "session starts once the setup's BLE has stopped");
+            xSemaphoreGive(s_connect_mutex);
+            return true;
+        }
+        s_start_held.store(false);   // no deadline, no hold
     }
-
+    s_start_deferred = false;
+    bool ok = start_session_task_locked();
     xSemaphoreGive(s_connect_mutex);
-    return true;
+    return ok;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5247,7 +5595,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;
@@ -5257,14 +5604,17 @@ extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     char *token = s_auth_token ? strdup(s_auth_token) : nullptr;
     xSemaphoreGive(s_connect_mutex);
     bool ok = token && noise_ctrl_connect(vm_id, token, network_ssid);
+    if (token) device_key_wipe(token, strlen(token));
     free(token);
     return ok;
 }
 
-extern "C" void noise_ctrl_disconnect(void) {
+// forget: the VM and token go too, so noise_ctrl_reconnect() has nothing to start.
+static void end_session(bool forget) {
     if (!s_connect_mutex) return;
     xSemaphoreTake(s_connect_mutex, portMAX_DELAY);
     s_running = false;
+    s_start_deferred = false;   // a start still held goes with it
     // Wait for the task to exit (bounded, see noise_ctrl_connect), then drain
     // any orphaned queue items so their request_id strings and cJSON trees
     // are freed.
@@ -5281,15 +5631,31 @@ extern "C" void noise_ctrl_disconnect(void) {
             cJSON_Delete(stale.result);
         }
     }
+    if (forget) {
+        s_vm_id[0] = '\0';
+        drop_auth_token();
+    }
     xSemaphoreGive(s_connect_mutex);
+}
+
+extern "C" void noise_ctrl_disconnect(void) {
+    end_session(false);
+}
+
+extern "C" void noise_ctrl_forget(void) {
+    end_session(true);
 }
 
 extern "C" bool noise_ctrl_is_connected(void) {
     return s_connected;
 }
 
+extern "C" uint32_t noise_ctrl_session_live(void) {
+    return req_session_live();
+}
+
 extern "C" bool noise_ctrl_is_running(void) {
-    return s_task != nullptr;
+    return s_task != nullptr || s_start_deferred.load();   // a start held for a setup's BLE counts
 }
 
 extern "C" void noise_ctrl_send_command_result(
@@ -5329,16 +5695,30 @@ extern "C" int64_t noise_ctrl_req_open_gadget_api_hdr(const char *verb, const ch
     return req_open_on(true, verb, path, headers, end_body, cb, hdr_cb, ctx);
 }
 
+extern "C" int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const char *verb, const char *path,
+                                                 const char *const *headers, bool end_body,
+                                                 noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx) {
+    if (!session) return 0;
+    return req_open_on(gadget_api, verb, path, headers, end_body, cb, hdr_cb, ctx, session);
+}
+
 static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
                            const char *const *headers, bool end_body,
-                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx) {
+                           noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx, uint32_t bound) {
     bool waits = false;
+    uint32_t live = 0;
+    if (bound) {
+        // Bound to the caller's session: refused unless that one is open and takes requests now (none, a BLE one
+        // not ready yet, or another that replaced it), never a wait or an ask.
+        live = req_session_live();
+        if (live != bound) return 0;
+    }
 #if CONFIG_MUSE_GADGET_BLE_SESSION
     // The BLE device session: a request made while it isn't ready (open, its
     // link.register acknowledged) waits for it (NOISE_CTRL_REQ_WAIT_OPEN_MS),
     // three at most, and asks for it at once.
-    if (s_ble_task && !s_req_ready.load()) {
-        if (s_req_wait_opens.load() >= REQ_MAX_STREAMS) return 0;
+    if (s_ble_task && !s_req_ready.load() && !bound) {
+        if (s_req_wait_opens.load() >= REQ_MAX_STREAMS) return 0;   // (rechecked under the lock with the put)
         waits = true;
     }
 #endif
@@ -5363,16 +5743,14 @@ static int64_t req_open_on(bool gadget_api, const char *verb, const char *path,
     *p = '\0';
     int64_t id = s_req_next_id.fetch_add(1);
     req_op op = {req_op_kind::Open, end_body, id,
-                 reinterpret_cast<uint8_t *>(blob), len, cb, ctx, esp_timer_get_time(), false, hdr_cb, gadget_api};
-    if (!req_put(op, 0)) {
+                 reinterpret_cast<uint8_t *>(blob), len, cb, ctx, esp_timer_get_time(), false, hdr_cb, gadget_api,
+                 bound != 0, live};
+    if (!req_put(op, 0, waits)) {   // its counts (bound, waiting) with the put, under its lock
         free(blob);
         return 0;
     }
 #if CONFIG_MUSE_GADGET_BLE_SESSION
-    if (waits) {
-        s_req_wait_opens++;
-        int64_t none = 0;
-        s_req_wait_since.compare_exchange_strong(none, esp_timer_get_time());
+    if (waits) {   // (its 10 s start set with the put, under the lock)
         ESP_LOGI(MG_SESSION_TAG, "request %lld waits for the session (asking the client for one now)", (long long)id);
         noise_ctrl_ble_request_open();   // at once
     }
@@ -5386,7 +5764,7 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
     uint8_t *copy = static_cast<uint8_t *>(malloc(len ? len : 1));
     if (!copy) return false;
     if (len) memcpy(copy, data, len);
-    req_op op = {req_op_kind::Body, end_body, id, copy, len, nullptr, nullptr, 0, false, nullptr, false};
+    req_op op = {req_op_kind::Body, end_body, id, copy, len, nullptr, nullptr, 0, false, nullptr, false, false, 0};
     int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
     while (s_req_queued_bytes > 0
            && s_req_queued_bytes + (int32_t)len > REQ_QUEUE_BYTES) {
@@ -5407,7 +5785,7 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
 
 extern "C" void noise_ctrl_req_cancel(int64_t id) {
     if (!s_req_q || id < REQ_STREAM_BASE) return;
-    req_op op = {req_op_kind::Cancel, false, id, nullptr, 0, nullptr, nullptr, 0, false, nullptr, false};
+    req_op op = {req_op_kind::Cancel, false, id, nullptr, 0, nullptr, nullptr, 0, false, nullptr, false, false, 0};
     req_put(op, pdMS_TO_TICKS(100));
 }
 

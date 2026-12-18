@@ -46,5 +46,4 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 
 ## Sources
 
-- [WeatherXM Weather Stations](https://weatherxm.com/stations/)
 - [WeatherXM WG1200 setup guide](../../esp32/devices/wxm-wg1200.md)

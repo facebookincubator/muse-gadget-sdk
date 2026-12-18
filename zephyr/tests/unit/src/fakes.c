@@ -23,6 +23,7 @@
 
 #include <zephyr/kernel.h>
 
+#include "mg_clock.h"
 #include "mg_led.h"
 #include "mg_session.h"
 #include "mg_settings.h"
@@ -287,6 +288,18 @@ const char *mg_app_version(void)
 }
 
 void mg_ble_refresh_advertising(void)
+{
+}
+
+/* main.c's: the live copies of what the owner left beside the setup (no
+ * health module here). */
+void mg_app_owner_forget(void)
+{
+	mg_settings_reset();
+	mg_clock_forget();
+}
+
+void mg_app_crash_forget(void)
 {
 }
 

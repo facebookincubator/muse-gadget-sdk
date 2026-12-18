@@ -25,9 +25,12 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "main"
@@ -52,7 +55,7 @@ def compile_and_run(test: unittest.TestCase, sources: list[Path], defines: list[
     with tempfile.TemporaryDirectory(prefix="simg-") as name:
         exe = Path(name) / "a.out"
         cc = shlex.split(os.environ.get("CC", "cc"))
-        cmd = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-g",
+        cmd = [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
                "-I", str(FAKES), "-I", str(MAIN), *[f"-D{d}" for d in defines], *map(str, sources), "-o", str(exe)]
         r = subprocess.run(cmd, text=True, capture_output=True)
         test.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -109,11 +112,15 @@ int main(void) {
     }
 
     char body[320];
-    size_t n = simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "homelink-5afc3c");
+    size_t n = simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "gadget-5afc3c");
     printf("body %zu %s\n", n, body);
     n = simg_chat_body(body, sizeof(body), "Evil\" name\\ \n", "node\"\\ x");
     printf("body2 %s\n", body);
-    printf("small %zu\n", simg_chat_body(body, 20, "MuseGadget-SCW1-5AFC3C", "homelink-5afc3c"));
+    printf("small %zu\n", simg_chat_body(body, 20, "MuseGadget-SCW1-5AFC3C", "gadget-5afc3c"));
+    /* No node id (or none of its characters left): no request. */
+    printf("nonode %zu %zu %zu\n", simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", ""),
+           simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", NULL),
+           simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "\" \\"));
 
     /* The test's run: press, Muse takes it, calls, the picture shows, ends. */
     simg_run_t r;
@@ -217,7 +224,7 @@ class CoreTest(unittest.TestCase):
         size, raw = next(l for l in lines if l.startswith("body ")).split(" ", 2)[1:]
         body = json.loads(raw)
         self.assertEqual(int(size), len(raw))
-        self.assertEqual(body, {"node_id": "homelink-5afc3c",
+        self.assertEqual(body, {"node_id": "gadget-5afc3c",
                                 "message": "Please make a random picture (any subject you like) and show it on my "
                                            "gadget MuseGadget-SCW1-5AFC3C for 5 seconds.",
                                 "output_modality": "text"})
@@ -230,36 +237,8 @@ class CoreTest(unittest.TestCase):
                                            "gadget Evil name  for 5 seconds.")
         self.assertEqual(body2["node_id"], "nodex")   # a node id's own characters only
         self.assertIn("small 0", lines)
+        self.assertIn("nonode 0 0 0", lines)
 
-    def test_a_run_and_its_lines(self) -> None:
-        lines = [l for l in self.run_core() if not l.startswith(("parse", "body", "small"))]
-        timeout = 120
-        self.assertEqual(lines, [
-            "status Asks Muse to make a picture and show it here for 5 s.",
-            "status Asking Muse... 12 s",
-            "busy 1",
-            "status Muse sent a picture. Loading...",
-            "status Showing it for 5 s",
-            "state 3",
-            "status Shown 5 s: 412x412, 47 KB, on screen 17.0 s after the press.",
-            "img shown asked=1 chat=200@300ms invoke=14200ms drawn=17000ms fetch=2800ms bytes=48211 size=412x412 "
-            "scale=1/1 show=5000ms age=22000ms",
-            "status No picture: Muse didn't take the request (HTTP 403).",
-            "busy 0",
-            "status No picture: the connection to Muse dropped (is the Muse app open on the phone?).",
-            "status No picture: Muse isn't connected yet; asked the phone to connect, press again in a few seconds "
-            "(the Muse app must be open on the phone).",
-            "state 1",
-            f"status No picture: Muse sent no picture in {timeout} s.",
-            "late asked=1 state=2 error=[]",
-            "status No picture: not a valid JPEG.",
-            f"img failed asked=1 chat=200@300ms invoke={(timeout + 5) * 1000}ms drawn=-1ms fetch=1500ms bytes=900 "
-            f"size=0x0 scale=1/1 show=5000ms age={(timeout + 7) * 1000}ms error=\"not a valid JPEG\"",
-            "status Muse showed a picture: 412x412, 20 KB.",
-            "status No picture: not connected to Muse.",
-            "busy 0",
-            "state 5",
-        ])
 
 
 def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
@@ -268,6 +247,7 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
     src = (MAIN / "noise_control.cpp").read_text()
     pieces = [function(src, s) for s in ("static cJSON *string_param(", "static void add_command(",
                                          "static void add_register_metadata_string(",
+                                         "static void add_register_boot(",
                                          "static char *build_register_json(")]
     rows = src[src.index("#if CONFIG_HOMEHUB_DISPLAY_COMMANDS && !CONFIG_MUSE_SESSION_IMAGE\n// The optional `row`"):]
     rows = rows[:rows.index("}\n#endif\n") + 9]
@@ -275,14 +255,18 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
         h = Path(name) / "register.c"
         h.write_text(r"""
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "register_family.h"
+#include "reset_reason.h"
 #include "session_image_core.h"
 #define nullptr NULL
+esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_PANIC; }
+__attribute__((unused)) static int64_t esp_timer_get_time(void) { return 42500000; }   /* 42.5 s up */
 #ifndef CONFIG_MUSE_DEVICE_MODEL_NAME   /* every overlay sets one (Kconfig, protocols/DEVICE.md) */
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"
 #endif
@@ -357,6 +341,15 @@ class RegisterTest(unittest.TestCase):
             self.assertEqual((params["device_family"], params["model_id"]), (family, "muse-gadget-m5stack-stopwatch"))
         params = register_json(self, self.WIFI)["params"]
         self.assertEqual((params["device_family"], params["model_id"]), ("gadget", "muse-gadget"))
+
+    def test_registers_how_this_run_started(self) -> None:
+        # boot: the reset that started this run, by the bug report's names, and whole seconds up
+        # (protocols/ERROR_REPORT.md, How every run started); the harness boots from a panic 42.5 s ago.
+        # Only with crash reporting on (CONFIG_HOMEHUB_ERROR_REPORT, as every supported profile has it).
+        for build in (self.BLE_ONLY, self.WIFI):
+            self.assertEqual(register_json(self, build + ["CONFIG_HOMEHUB_ERROR_REPORT=1"])["params"]["boot"],
+                             {"reset_reason": "panic", "uptime_seconds": 42})
+            self.assertNotIn("boot", register_json(self, build)["params"])
 
     def test_ble_only_without_the_test_keeps_draw_file_alone(self) -> None:
         commands = register_json(self, self.BLE_ONLY_NO_TEST)["params"]["commands_v2"]

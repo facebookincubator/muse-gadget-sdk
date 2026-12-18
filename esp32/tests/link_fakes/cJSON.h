@@ -43,6 +43,10 @@ enum {
     for ((element) = ((array) ? (array)->child : NULL); (element); (element) = (element)->next)
 
 cJSON *cJSON_ParseWithLength(const char *value, size_t buffer_length);
+/* As cJSON's: *return_parse_end just past the value; anything after it is
+ * accepted unless require_null_terminated. */
+cJSON *cJSON_ParseWithLengthOpts(const char *value, size_t buffer_length, const char **return_parse_end,
+                                 int require_null_terminated);
 void cJSON_Delete(cJSON *item);
 
 cJSON *cJSON_CreateObject(void);
@@ -52,12 +56,14 @@ cJSON *cJSON_CreateArray(void);
 cJSON *cJSON_CreateString(const char *string);
 int cJSON_AddItemToArray(cJSON *array, cJSON *item);
 void cJSON_DeleteItemFromArray(cJSON *array, int which);
+void cJSON_DeleteItemFromObject(cJSON *object, const char *string);
 cJSON *cJSON_AddItemToObject(cJSON *object, const char *name, cJSON *item);
 cJSON *cJSON_AddStringToObject(cJSON *object, const char *name, const char *string);
 cJSON *cJSON_AddBoolToObject(cJSON *object, const char *name, int boolean);
 cJSON *cJSON_AddNumberToObject(cJSON *object, const char *name, double number);
 char *cJSON_PrintUnformatted(const cJSON *item);
 int cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const int format);
+void *cJSON_malloc(size_t size);
 void cJSON_free(void *object);
 
 int cJSON_IsArray(const cJSON *item);

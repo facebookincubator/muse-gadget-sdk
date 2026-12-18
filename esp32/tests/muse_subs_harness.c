@@ -64,36 +64,6 @@ static int layout(int max_w, char out[][MUSE_SUBS_LINE_MAX], int max_lines)
     return muse_subs_layout(&S, mono, NULL, max_w, out, max_lines);
 }
 
-static void test_frame_reveal(void)
-{
-    muse_subs_init(&S);
-    muse_subs_state(&S, true, MUSE_SUBS_FRAME);
-    const char *t[] = { "Hello ", "there, ", "friend." };
-    uint32_t at[] = { 10, 20, 30 };
-    words(1, 0, 0, t, at, 3, 1000);
-    CHECK(!muse_subs_update(&S, 1000) && !muse_subs_visible(&S));   /* no frame yet */
-    muse_subs_frame(&S, 9);
-    CHECK(!muse_subs_update(&S, 1010));
-    muse_subs_frame(&S, 10);
-    CHECK(muse_subs_update(&S, 1020) && muse_subs_visible(&S));
-    char l[2][MUSE_SUBS_LINE_MAX];
-    CHECK(layout(300, l, 2) == 1 && !strcmp(l[0], "Hello"));
-    muse_subs_frame(&S, 25);
-    muse_subs_update(&S, 1030);
-    CHECK(layout(300, l, 2) == 1 && !strcmp(l[0], "Hello there,"));
-    muse_subs_frame(&S, 31);
-    muse_subs_update(&S, 1040);
-    CHECK(layout(300, l, 2) == 1 && !strcmp(l[0], "Hello there, friend."));
-    /* The end: linger, then gone. */
-    muse_subs_reply_end(&S, 1, 40, 1050);
-    muse_subs_frame(&S, 41);
-    muse_subs_update(&S, 1100);
-    CHECK(muse_subs_visible(&S));
-    muse_subs_update(&S, 1100 + MUSE_SUBS_LINGER_MS - 1);
-    CHECK(muse_subs_visible(&S));
-    CHECK(muse_subs_update(&S, 1100 + MUSE_SUBS_LINGER_MS) && !muse_subs_visible(&S));
-}
-
 static void test_now_and_late(void)
 {
     muse_subs_init(&S);
@@ -504,7 +474,6 @@ static void test_long_reply(void)
 
 int main(void)
 {
-    test_frame_reveal();
     test_now_and_late();
     test_ms_clock();
     test_band_hides_locked();

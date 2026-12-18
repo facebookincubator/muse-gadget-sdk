@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "muse_clock.h"
+#include "muse_owner_keys.h"
 
 #include <string.h>
 #include <sys/time.h>
@@ -25,7 +26,7 @@
 
 static const char *TAG = "muse_clock";
 
-#define NVS_NS "muse_clock"
+#define NVS_NS MUSE_CLOCK_NS   /* muse_owner_keys.h */
 #define SYNCED_MAGIC 0x434C4B53u   /* "CLKS" */
 
 /* Survives a software restart, as the system time does. */
@@ -47,7 +48,7 @@ static void load(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         int16_t off;
         uint8_t fl;
-        if (nvs_get_i16(h, "off", &off) == ESP_OK) {
+        if (nvs_get_i16(h, MUSE_CLOCK_KEY_OFFSET, &off) == ESP_OK) {
             s_offset = s_saved_offset = off;
         }
         if (nvs_get_u8(h, "flags", &fl) == ESP_OK) {
@@ -82,7 +83,7 @@ void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool h
         /* Only when they change: no flash write on every connection. */
         nvs_handle_t h;
         if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_i16(h, "off", off);
+            nvs_set_i16(h, MUSE_CLOCK_KEY_OFFSET, off);
             nvs_set_u8(h, "flags", fl);
             if (nvs_commit(h) == ESP_OK) {
                 s_saved_offset = off;
@@ -93,6 +94,17 @@ void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool h
     }
     ESP_LOGI(TAG, "set from the phone%s: UTC offset %+d min, %s clock%s", first ? " (first since power-on)" : "",
              off, fl & 1 ? "24-hour" : "12-hour", store ? "" : " (not stored: no token proof)");
+}
+
+void muse_clock_forget_owner(void)
+{
+    load();
+    portENTER_CRITICAL(&s_mux);
+    s_offset = 0;
+    s_flags = 0;
+    s_saved_offset = 0;   /* what NVS holds once its records are erased: the next owner's are stored, any value */
+    s_saved_flags = 0;
+    portEXIT_CRITICAL(&s_mux);
 }
 
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags)

@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -60,7 +61,7 @@ class MotionTests(unittest.TestCase):
         cls.binary = tmp / "motion"
         built = subprocess.run([
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-            "-Wno-unused-parameter", "-fsanitize=undefined,address",
+            "-Wno-unused-parameter", *sanitizer_flags(),
             "-I", str(tmp), "-I", str(MUSE), "-I", str(MUSE / "boards"),
             "-I", str(ROOT / "tests/pmu_fakes"), str(ROOT / "tests/motion_harness.c"),
             str(MUSE / "muse_motion_core.c"), str(tmp / "muse_motion.c"),

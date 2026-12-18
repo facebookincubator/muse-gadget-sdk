@@ -380,7 +380,12 @@ class Device:
         if len(frame) < 2 or frame[0] != MG_COMMAND_SESSION:
             return [error_frame(INVALID_LENGTH)] if len(frame) < 2 else []
         sub, p = frame[1], frame[2:]
-        if sub == HELLO:
+        if self.clear_pending and sub not in (HELLO, CREDIT, DATA, ABORT) \
+                and not (sub == STATE and p[:1] and p[0] != OPEN):
+            # A sealed clear taken: the session ends with its answer and nothing reopens it. A state that closes
+            # still ends the message part way out ahead of the answer.
+            out.append(error_frame(INVALID_VALUE))
+        elif sub == HELLO:
             out += self.on_hello(p)
         elif sub == STATE:
             out += self.on_state(p)
@@ -720,7 +725,7 @@ class Device:
         if st in (NOT_ENROLLED, AUTH_FAILED, TOO_LARGE):
             self.no_reask = True    # asking again can't fix these
             return []
-        if st in (CLOSED, NO_NETWORK) and self.task and not self.no_reask:
+        if st in (CLOSED, NO_NETWORK) and self.task and not self.no_reask and not self.clear_pending:
             # An end the device didn't ask for (it never sends open_request [0]
             # here), with a task still active: it asks again. The first ask of a
             # series goes at once; while a series runs (the session since lasted
@@ -1162,6 +1167,23 @@ def clear_hold_exchange() -> dict:
     r.drain(f"credit: the rest of the registration, then the sealed [1] on device counter {r.dev.tx}; the session "
             "ends")
     r.proof(2, "a new token proof: the gadget holds no token any more")
+    return r.ex
+
+
+def clear_late_open_exchange() -> dict:
+    r = Recorder("a state open while a sealed clear's answer waits at MTU 247", 247,
+                 "A taken sealed clear ends the session with its answer, and nothing reopens it: a state open "
+                 "meanwhile is refused invalid_value and the device message part way out goes on, the answer behind "
+                 "it; a state that closes ends that message, so the answer goes at once, and the device asks for no "
+                 "new session though a task is active. The client's window here is 64 bytes, so the registration is "
+                 "still going out when the clear arrives.", task=True)
+    opened(r, client_window=64, reply=False)
+    r.write(r.frames(r.blob(b"\x00"), CLEAR)[0],
+            f"the sealed clear (counter {r.ctr - 1}): erased at once, its answer waiting for the registration")
+    r.write(state(OPEN, 2), "a state open: invalid_value; the registration stays, nothing registers again")
+    r.write(credit(64), "64 more bytes: the registration goes on")
+    r.write(state(CLOSED, 2), f"closed: the registration ends, the sealed [1] at once on device counter {r.dev.tx}; "
+                              "no open_request, though a task is active; the session ends")
     return r.ex
 
 
@@ -3280,7 +3302,8 @@ def build() -> dict:
             credit_exchange(), credentials_exchange(), bound_exchange(), session_exchange(),
             credit_counter_exchange(), credit_overrun_exchange(), small_window_exchange(), clear_exchange(),
             clear_busy_exchange(),
-            clear_hold_exchange(), replay_after_proof_exchange(), stored_too_large_exchange(),
+            clear_hold_exchange(), clear_late_open_exchange(), replay_after_proof_exchange(),
+            stored_too_large_exchange(),
             reask_exchange(), wake_exchange(),
             errors_exchange(), malformed_data_exchange(),
             gating_exchange("no token", "A device that holds no token.", holds_token=False),

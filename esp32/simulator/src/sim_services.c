@@ -47,8 +47,8 @@ static muse_ble_status_t s_ble = {
     .secure = true,
     .name = SIM_DEFAULT_NAME,
 };
-static muse_hatch_status_t s_chat = {
-    .state = MUSE_HATCH_REACHABLE,
+static muse_chat_status_t s_chat = {
+    .state = MUSE_CHAT_REACHABLE,
 };
 static muse_link_state_t s_link = MUSE_LINK_ONLINE;
 static int s_brightness = 75;
@@ -83,8 +83,8 @@ void sim_services_reset(void)
         .secure = true,
         .name = SIM_DEFAULT_NAME,
     };
-    s_chat = (muse_hatch_status_t){
-        .state = MUSE_HATCH_REACHABLE,
+    s_chat = (muse_chat_status_t){
+        .state = MUSE_CHAT_REACHABLE,
     };
     s_link = MUSE_LINK_ONLINE;
     s_brightness = 75;
@@ -111,20 +111,20 @@ void sim_services_set_ble(muse_ble_state_t state, const char *name, uint32_t pas
 
 bool sim_services_paired(void)
 {
-    return s_chat.state != MUSE_HATCH_NOT_SET;
+    return s_chat.state != MUSE_CHAT_NOT_SET;
 }
 
 void sim_services_set_paired(bool paired)
 {
     if (!paired) {
-        s_chat.state = MUSE_HATCH_NOT_SET;
+        s_chat.state = MUSE_CHAT_NOT_SET;
         s_chat.detail[0] = '\0';
-    } else if (s_chat.state == MUSE_HATCH_NOT_SET) {
-        s_chat.state = MUSE_HATCH_REACHABLE;
+    } else if (s_chat.state == MUSE_CHAT_NOT_SET) {
+        s_chat.state = MUSE_CHAT_REACHABLE;
     }
 }
 
-void sim_services_set_chat_status(muse_hatch_state_t state, const char *detail)
+void sim_services_set_chat_status(muse_chat_state_t state, const char *detail)
 {
     s_chat.state = state;
     copy_text(s_chat.detail, sizeof(s_chat.detail), detail);
@@ -150,6 +150,11 @@ void muse_link_prompt_shown(void)
         s_prompt_seq++;
         s_prompt_armed = true;
     }
+}
+
+void muse_link_prompt_hidden(void)
+{
+    s_prompt_armed = false;
 }
 
 uint32_t muse_link_prompt_seq(void)
@@ -228,7 +233,7 @@ void muse_ble_status(muse_ble_status_t *out)
     }
 }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+void muse_chat_status(muse_chat_status_t *out)
 {
     if (out) {
         *out = s_chat;
@@ -286,9 +291,16 @@ bool muse_console_write(const void *buf, size_t n)
     return buf && fwrite(buf, 1, n, stdout) == n && fflush(stdout) == 0;
 }
 
+static bool s_touch_talk;
+
 void muse_input_touch_talk(bool pressed)
 {
-    (void)pressed;
+    s_touch_talk = pressed;
+}
+
+bool sim_services_touch_talk(void)
+{
+    return s_touch_talk;
 }
 
 /* No voice task here: its answer to a tap on the hold region. */

@@ -95,14 +95,14 @@ INPUTS = [
     {
         "name": "basic",
         "access_token": "mga_test_access_0123456789abcdef",
-        "node_id": "homelink-1a2b3c",
+        "node_id": "gadget-1a2b3c",
         "client_nonce": bytes(range(16)),
         "device_nonce": bytes(range(0xF0, 0x100)),
     },
     {
         "name": "bench tokens",
         "access_token": "bench-access-" + det("bench access", 16).hex(),
-        "node_id": "homelink-a7f5b4",
+        "node_id": "gadget-a7f5b4",
         "client_nonce": det("bench client nonce", 16),
         "device_nonce": det("bench device nonce", 16),
     },
@@ -111,7 +111,7 @@ INPUTS = [
         # takes the token as IKM, which is never hashed first).
         "name": "long token",
         "access_token": "eyJ" + det("long access", 300).hex(),
-        "node_id": "homelink-000001",
+        "node_id": "gadget-000001",
         "client_nonce": det("long client nonce", 16),
         "device_nonce": det("long device nonce", 16),
     },
@@ -122,6 +122,15 @@ INPUTS = [
         "node_id": "gadget-\u00e9\u00e8-01",
         "client_nonce": bytes(16),
         "device_nonce": bytes([0xFF] * 16),
+    },
+    {
+        # A set stored under homelink- (Home Link firmware, or a gadget set up before gadget- ids) keeps its K:
+        # "basic" under that id, the known answer those setups were made with.
+        "name": "homelink- node_id",
+        "access_token": "mga_test_access_0123456789abcdef",
+        "node_id": "homelink-1a2b3c",
+        "client_nonce": bytes(range(16)),
+        "device_nonce": bytes(range(0xF0, 0x100)),
     },
 ]
 

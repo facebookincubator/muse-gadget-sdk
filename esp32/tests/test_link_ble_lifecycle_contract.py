@@ -43,22 +43,102 @@ def _function_body(source: str, signature: str) -> str:
 
 class LinkBleLifecycleContractTest(unittest.TestCase):
 
-    def test_forgetting_phones_works_before_ble_starts(self) -> None:
-        # On the lazy-BLE boards the stack may still be down when Settings'
-        # "Forget paired phones" runs. ble_store_clear() can't reach the bonds
-        # then, and NimBLE would load them again on start: clear its NVS store.
+    def test_forgetting_phones_leaves_nothing_of_them(self) -> None:
+        # Settings' "Forget paired phones": with the stack up, NimBLE's store and then its NVS namespace, which holds
+        # the address records (rpa_rec_*) ble_store_clear() never matches and any bond a failed delete left there.
+        # With the stack still down (the lazy-BLE boards), the namespace, and the first connection clears a store a
+        # racing start had already loaded.
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
         source = (ROOT / "components" / "muse" / "muse_ble.c").read_text()
-        forget = _function_body(source, "void muse_ble_forget_all(void)")
-        started, stopped = forget.split("return;", 1)
-        self.assertIn("if (muse_link_ble_started())", started)
-        self.assertIn("ble_store_clear();", started)
-        self.assertIn('#define NIMBLE_BOND_NS "nimble_bond"', source)
-        self.assertIn("nvs_open(NIMBLE_BOND_NS, NVS_READWRITE, &h)", stopped)
-        self.assertIn("nvs_erase_all(h)", stopped)
-        self.assertIn("nvs_commit(h)", stopped)
-        # A start racing the erase may already hold the bonds in RAM: the
-        # first connection clears them before the link can encrypt.
-        self.assertLess(stopped.index("s_forget_pending = true;"), stopped.index("nvs_open("))
+        fns = ""
+        if "static void forget_addr_records(void)" in source:
+            fns += "static void forget_addr_records(void)\n{" + _function_body(source, "static void forget_addr_records(void)") + "}\n"
+        if "static esp_err_t erase_bond_ns(void)" in source:
+            fns += "static esp_err_t erase_bond_ns(void)\n{" + _function_body(source, "static esp_err_t erase_bond_ns(void)") + "}\n"
+        fns += "void muse_ble_forget_all(void)\n{" + _function_body(source, "void muse_ble_forget_all(void)") + "}\n"
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef unsigned nvs_handle_t;
+typedef enum { NVS_READONLY, NVS_READWRITE } nvs_open_mode_t;
+#define ESP_OK 0
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+#define MYNEWT_VAL(x) 4
+#define BLE_STORE_OBJ_TYPE_PEER_ADDR 7
+typedef struct { unsigned char type, val[6]; } ble_addr_t;
+struct ble_store_value_rpa_rec { ble_addr_t peer_rpa_addr, peer_addr; };
+union ble_store_key { struct { ble_addr_t peer_rpa_addr; unsigned char idx; } rpa_rec; };
+#define ESP_LOGI(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
+#define ESP_LOGE(tag, ...) ((void)(tag), printf(__VA_ARGS__), puts(""))
+#define NIMBLE_BOND_NS "nimble_bond"
+static const char *TAG = "t";
+static const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
+static bool started, s_forget_pending;
+static int ram_bonds, nvs_bonds, nvs_addr_records, ram_addr_records, erase_fails;
+static bool muse_link_ble_started(void) { return started; }
+/* IDF v6.0.1: the bonds from RAM and their NVS copies; never the address records. */
+static int ble_store_clear(void) { ram_bonds = 0; nvs_bonds = 0; return 0; }
+static esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *h) {
+    assert(!strcmp(ns, NIMBLE_BOND_NS));
+    (void)mode;
+    *h = 1;
+    return ESP_OK;
+}
+/* The address records: rpa_rec_1.. in NVS, each with its copy in RAM, which a later store write puts back. */
+static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    (void)h;
+    int i = 0;
+    if (sscanf(key, "rpa_rec_%d", &i) != 1 || i < 1 || i > nvs_addr_records) return ESP_ERR_NVS_NOT_FOUND;
+    struct ble_store_value_rpa_rec v;
+    memset(&v, 0, sizeof(v));
+    v.peer_rpa_addr.val[0] = (unsigned char)i;
+    memcpy(out, &v, sizeof(v));
+    *len = sizeof(v);
+    return ESP_OK;
+}
+static int ble_store_delete(int type, const union ble_store_key *k) {
+    assert(type == BLE_STORE_OBJ_TYPE_PEER_ADDR && k->rpa_rec.peer_rpa_addr.val[0]);
+    if (ram_addr_records) ram_addr_records--;
+    return 0;
+}
+static esp_err_t nvs_erase_all(nvs_handle_t h) {
+    (void)h;
+    if (erase_fails) return 0x1105;
+    nvs_bonds = nvs_addr_records = 0;
+    return ESP_OK;
+}
+static esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+@FNS@
+int main(void) {
+    for (int on = 0; on < 2; on++) {
+        started = on;
+        s_forget_pending = false;
+        ram_bonds = on ? 2 : 0;
+        nvs_bonds = 2;
+        nvs_addr_records = 2;   /* two phones' random addresses and identities */
+        ram_addr_records = on ? 2 : 0;
+        muse_ble_forget_all();
+        assert(ram_bonds == 0 && nvs_bonds == 0 && nvs_addr_records == 0);
+        assert(ram_addr_records == 0);   /* through the store: RAM's copies go too, so none is written back */
+        assert(s_forget_pending == !on);   /* stack down: the first connection clears a store a start loaded */
+    }
+    puts("PASS nothing of the phones left");
+    return 0;
+}
+""".replace("@FNS@", fns)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / "forget.c", str(Path(tmp) / "forget")
+            src.write_text(harness)
+            subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(src),
+                            "-o", exe], check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+        self.assertIn("PASS nothing of the phones left", out)
         gap = _function_body(source, "int muse_ble_gap_event(struct ble_gap_event *ev)")
         connect = gap[gap.index("case BLE_GAP_EVENT_CONNECT:"):gap.index("case BLE_GAP_EVENT_DISCONNECT:")]
         self.assertIn("if (s_forget_pending) {", connect)

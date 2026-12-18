@@ -146,38 +146,6 @@ class MgConfirmTest(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(path.read_bytes(), b"old\n")
 
-    def test_a_port_at_end_of_file_is_reopened(self) -> None:
-        # A read of 0 bytes is the port's end of file (it hung up): the descriptor is dropped and the next read
-        # opens the port again, not reading a dead descriptor forever.
-        console = mg_confirm.Console(self.port)
-        self.addCleanup(console.close)
-        reads = iter([b""])
-        real_read = os.read
-
-        def fake_read(fd, n):
-            try:
-                return next(reads)
-            except StopIteration:
-                return real_read(fd, n)
-
-        self.assertTrue(console._open())
-        first = console.fd
-        orig = mg_confirm.os.read
-        mg_confirm.os.read = fake_read
-        try:
-            self.assertEqual(console.read_lines(0.0), [])
-            self.assertIsNone(console.fd)
-            os.write(self.master, b"after\n")
-            got = []
-            end = time.monotonic() + 2.0
-            while not got and time.monotonic() < end:
-                got = console.read_lines(0.01)
-        finally:
-            mg_confirm.os.read = orig
-        self.assertEqual(got, [b"after"])
-        self.assertIsNotNone(console.fd)
-        self.assertNotEqual(first, None)
-
 
 class FirmwareContractTest(unittest.TestCase):
     """Both SDKs print the same marker and take the same line, and the command is the

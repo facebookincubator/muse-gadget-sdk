@@ -31,6 +31,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
 ESP32 = TESTS.parent
@@ -103,7 +105,7 @@ def build(directory, sanitized=False):
     opt.write_text(wrapper("opt", ESP32 / "avatar" / "muse_pixel.c"))
     ref.write_text(wrapper("ref", TESTS / "muse_pixel_perf_reference.c"))
     exe = directory / ("renderer-sanitized" if sanitized else "renderer")
-    extra = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"] if sanitized else []
+    extra = sanitizer_flags("-fno-sanitize-recover=all") if sanitized else []
     run(CC + FLAGS + extra + [str(opt), str(ref), str(TESTS / "muse_pixel_perf_harness.c"), "-lm", "-o", str(exe)])
     return exe
 

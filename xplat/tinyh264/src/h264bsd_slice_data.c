@@ -103,9 +103,10 @@ static void SetMbParams(mbStorage_t *pMb, sliceHeader_t *pSlice, u32 sliceId,
  * every residual block h264bsdWriteOutputBlocks adds is empty or all zero
  * after the inverse transform (an encoder may code coefficients that
  * reconstruct to nothing: a coefficient count would call those changed).
- * When its slice deblocks, a macroblock with luma coefficients is changed even
- * so: the loop filter's boundary strength counts them and filters the
- * macroblock's inner edges. Anything else (intra, I_PCM, a vector, a
+ * A macroblock with luma coefficients is changed even so: the loop filter's
+ * boundary strength counts them and filters its inner edges, or, when its own
+ * slice doesn't deblock, the edge a neighbouring slice filters across, beside
+ * a neighbour that may be clean. Anything else (intra, I_PCM, a vector, a
  * residual sample, another reference) leaves its bit 0: changed. Called
  * after h264bsdDecodeMacroblock (the residual still in pStorage->mbLayer). */
 H264BSD_HOT static void ChmMb(storage_t *s, const mbStorage_t *mb, u32 addr)
@@ -121,7 +122,7 @@ H264BSD_HOT static void ChmMb(storage_t *s, const mbStorage_t *mb, u32 addr)
             return;
     if (mb->mbType != P_Skip)
     {
-        if (mb->disableDeblockingFilterIdc != 1 && mb->nzMask)
+        if (mb->nzMask)
             return;
 #ifdef H264DEC_OMXDL
         for (i = 0; i < 27; i++)

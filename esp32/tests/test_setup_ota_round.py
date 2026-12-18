@@ -39,6 +39,26 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "main" / "app.c"
 
 
+# What on_provision() needs of app.c besides itself.
+FUNCTIONS = (
+    "static esp_err_t running_image_rollback_pending(",
+    "static bool commit_pending_image_on_this_stack(",
+    "static bool commit_pending_image(",
+    "static bool store_device_key_binding(",
+    "static bool save_setup_endpoints(",
+    "static bool save_setup_vm(",
+    "static bool save_setup_wifi(",
+    "static void commit_setup_wifi(",
+    "static void give_back_trial(",
+    "static wifi_known_auth_t owe_kept(",
+    "static wifi_known_auth_t joined_kind(",
+    "static bool put_back_setup_wifi(",
+    "static bool start_wifi_join_ota_if_requested(",
+    "static void ble_ota_status(const ota_event_t *ev, void *user) {",
+    "static void on_provision(",
+)
+
+
 def function_source(source: str, signature: str) -> str:
     start = source.index(signature)
     brace = source.index("{", start)
@@ -53,7 +73,8 @@ def function_source(source: str, signature: str) -> str:
     raise AssertionError(f"Unclosed function: {signature}")
 
 
-HARNESS = r'''
+# The fakes on_provision() runs against (test_link_open_wifi_setup.py uses them too).
+FAKES = r'''
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -66,6 +87,7 @@ HARNESS = r'''
 #include "led_status.h"
 #include "network_proxy.h"
 #include "ota.h"
+#include "wifi_known.h"
 
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -101,14 +123,26 @@ static bool g_attestation_supported = true;
 static bool g_commit_ok = true;
 static bool g_tokens_ok = true;
 static bool g_endpoints_ok = true;
+static bool g_complete_ok = true;
+static __attribute__((unused)) bool g_vm_ok = true;   /* (no VM check in a pair-then-restart build) */
+static bool g_remember_ok = true;
+static wifi_known_auth_t g_network_auth = WIFI_KNOWN_AUTH_OPEN;   /* what a scan says of the network */
+static const char *g_last_join_failure = "";   /* what an earlier join left (wifi_mgr_last_join_failure) */
+static bool g_trial_ok = true;
+static __attribute__((unused)) bool g_answered;   /* Muse's API answered during the VM check */
+static __attribute__((unused)) bool g_asks = true;   /* the VM check asked the API at all */
 static atomic_bool s_ota_pending_verify;
+static atomic_bool s_link_wifi_left;
 static char g_status[48];
 
-static bool operation_gate_take(TickType_t wait, const char *op) { (void)wait; (void)op; ev("gate"); return true; }
+static bool provision_gate_take(void) { ev("gate"); return true; }
 static void operation_gate_give(void) { ev("ungate"); }
 static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0; }
+static bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
+static bool link_pairing_session_is_current(uint32_t g) { return g != 0; }
 static void setup_stage_set(const char *s) { (void)s; }
+static atomic_bool s_setup_credentials_on_trial;
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
     (void)g;
     snprintf(g_status, sizeof(g_status), "%s", s);
@@ -119,19 +153,57 @@ static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
 }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static void ui_set_status(const char *s) { (void)s; }
 static void ui_set_wifi(const char *s) { (void)s; }
 void led_status_set_state(led_state_t s) { (void)s; }
-static bool wifi_mgr_connect(const char *ssid, const char *pw, int timeout) {
-    (void)ssid; (void)pw; (void)timeout; ev("wifi_connect"); return true;
+static bool g_join_ok = true;
+static wifi_known_auth_t g_join_kind;
+static bool wifi_mgr_connect(const char *ssid, const char *pw, wifi_known_auth_t auth, int timeout) {
+    (void)ssid; (void)pw; (void)timeout; ev("wifi_connect");
+    g_join_kind = auth;
+    if (!g_join_ok) g_last_join_failure = "wrong_password";
+    return g_join_ok;
 }
-static bool wifi_mgr_is_connected(void) { return true; }
-static void setup_fail_for_session(const char *stage, const char *status, uint32_t g) {
+static const char *wifi_mgr_last_join_failure(void) { return g_last_join_failure; }
+static bool g_connected = true;   /* Wi-Fi up after the join */
+static bool g_set_up;             /* a set-up gadget set up again: its old setup stays on failure */
+static bool wifi_mgr_is_connected(void) { return g_connected; }
+static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (g_set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
+/* app.c's: a setup's network out on trial (save_setup_wifi() to done:). */
+static __attribute__((unused)) bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;
+static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
     (void)g;
     char e[48];
+    /* A re-setup's failure owes its network's revert before its journal is rolled back (app.c). */
+    if (g_set_up && s_setup_wifi_out) { ev("owe"); s_setup_wifi_owed_now = true; }
     snprintf(e, sizeof(e), "fail:%s:%s", stage, status);
     ev(e);
+    snprintf(e, sizeof(e), "reason:%s", reason);
+    ev(e);
 }
+/* A boot that left the last owner's unpair for later, which a setup finishes first (app.c): none here
+ * (test_link_token_refusal.py runs it). */
+static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+static __attribute__((unused)) bool config_unpair(void) { ev("unpair"); return true; }
+static __attribute__((unused)) bool setup_unpair_keeping_network(const char *ssid) {
+    (void)ssid; ev("unpair"); return true;
+}
+static __attribute__((unused)) bool owner_data_forget_making_room(const char *why, bool forget_wifi, bool locks_held) {
+    (void)why; (void)forget_wifi; (void)locks_held; return true;
+}
+static __attribute__((unused)) bool forget_owner_live(bool keep_phone) { (void)keep_phone; ev("forget_owner_live"); return true; }
 static bool config_set_str(const char *key, const char *value) {
     (void)value;
     char e[48];
@@ -145,10 +217,99 @@ static bool config_erase_key(const char *key) {
     ev(e);
     return true;
 }
-static void remember_joined_wifi(const char *ssid, const char *pw) {
-    (void)ssid; (void)pw; ev("set:ssid"); ev("set:password");
+static wifi_known_auth_t g_saved_kind;   /* the kind the setup saved its network as */
+static bool remember_joined_wifi(const char *ssid, const char *pw, wifi_known_auth_t auth) {
+    (void)ssid; (void)pw;
+    if (!g_remember_ok) return false;
+    g_saved_kind = auth;
+    ev("set:ssid"); ev("set:password");
+    return true;
 }
-static bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
+/* The saved networks (wifi_known.h): a copy taken, put back or dropped, and a trial. */
+static wifi_known_list_t g_saved_copy;
+wifi_known_list_t *wifi_known_snapshot(void) { ev("snapshot"); return &g_saved_copy; }
+bool wifi_known_put_back(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("put_back"); return true; }
+void wifi_known_drop(wifi_known_list_t *l) { assert(l == &g_saved_copy); ev("drop"); }
+static const char *g_prior_trial;
+static int g_trial_joins;
+bool wifi_known_trial_begin(const wifi_known_list_t *before, const char *ssid) {
+    assert(before == &g_saved_copy); (void)ssid; ev("trial_begin");
+    if (g_trial_ok && g_prior_trial[0]) g_trial_joins = 0;   /* another network takes the trial: its joins start over */
+    return g_trial_ok;
+}
+bool wifi_known_trial_end(void) { ev("trial_end"); return true; }
+/* A trial an earlier setup left running (its network's name), given back by one that fails. */
+static const char *g_prior_trial = "";
+bool wifi_known_trial_ssid(char *ssid, size_t cap) {
+    snprintf(ssid, cap, "%s", g_prior_trial);
+    return g_prior_trial[0] != '\0';
+}
+bool wifi_known_trial_rename(const char *ssid) {
+    char e[48];
+    snprintf(e, sizeof(e), "trial_rename:%s", ssid);
+    ev(e);
+    return true;
+}
+/* The kind the network is saved as, if it is (wifi_known_lookup), and whether
+ * the saved networks could be read to tell. */
+static wifi_known_auth_t g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+static bool g_lookup_ok = true;
+bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
+    (void)ssid;
+    ev("lookup");
+    *found = g_saved_auth != WIFI_KNOWN_AUTH_UNKNOWN;
+    *auth = g_saved_auth;
+    return g_lookup_ok;
+}
+/* Whether this build joins OWE networks (wifi_mgr_joins). */
+static bool g_owe_joins = true;
+static bool wifi_mgr_joins(wifi_known_auth_t auth) {
+    return auth == WIFI_KNOWN_AUTH_OPEN || auth == WIFI_KNOWN_AUTH_PSK || auth == WIFI_KNOWN_AUTH_SAE
+           || (auth == WIFI_KNOWN_AUTH_OWE && g_owe_joins);
+}
+static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; ev("network_auth"); return g_network_auth; }
+/* The access point the join took speaks WPA3 alone (wifi_mgr_connected_wpa3_only), the
+ * kind the device's scans heard the network as (wifi_mgr_heard_network_auth), and the
+ * connection held to WPA3 (wifi_mgr_require_wpa3). */
+static bool g_wpa3_only;
+static wifi_known_auth_t g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+static bool wifi_mgr_connected_wpa3_only(void) { return g_wpa3_only; }
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) {
+    (void)ssid; assert(with_password); return g_listed;
+}
+static bool g_require_fails;
+static bool wifi_mgr_require_wpa3(void) { ev("require_wpa3"); return !g_require_fails; }
+/* A revert a re-setup a power cut stopped owes (wifi_known_trial_revert_owed), and
+ * whether it holds. */
+static bool g_revert_owed, g_revert_fails;
+static bool s_trial_revert_due;   /* app.c's: a cut-short re-setup's revert boot couldn't owe */
+bool wifi_known_trial_revert_owed(void) { return g_revert_owed; }
+bool wifi_known_trial_owe_clear(void) { ev("owe_clear"); g_revert_owed = false; return true; }
+bool wifi_known_trial_revert(void) {
+    ev("trial_revert");
+    if (g_revert_fails) return false;
+    g_revert_owed = false;
+    return true;
+}
+/* The trial's joins as stored (wifi_known_trial_joins: a trial already running
+ * keeps its count until another takes its name). */
+static int g_trial_joins;
+int wifi_known_trial_joins(int added) { return g_trial_joins += added; }
+static bool g_joins_unread;   /* the running trial's joins can't be read */
+int wifi_known_trial_joins_read(void) { ev("joins_read"); return g_joins_unread ? WIFI_KNOWN_TRIAL_UNSTORED : g_trial_joins; }
+/* The heartbeat's clock for the network on trial (wifi_trial_tick()), started
+ * (with what the trial it took over had used up), and given back with it. */
+static int g_clock_joins = -1;
+static void trial_clock_take(void) { ev("clock_lock"); }
+static void trial_clock_give(void) { ev("clock_unlock"); }
+static void wifi_trial_clock_take_over(int prior_joins) { g_clock_joins = prior_joins; ev("clock_take_over"); }
+static void wifi_trial_clock_start(const char *ssid) { (void)ssid; ev("trial_clock"); }
+static void wifi_trial_clock_give_back(const char *prior) {
+    char e[48];
+    snprintf(e, sizeof(e), "clock_back:%s", prior);
+    ev(e);
+}
+bool wifi_known_set_proxy(const char *ssid, const network_proxy_config_t *p) {
     (void)ssid; (void)p; ev("set:proxy"); return true;
 }
 static void network_proxy_set_active(const network_proxy_config_t *p) { (void)p; ev("proxy_live"); }
@@ -169,6 +330,7 @@ void ota_log_refusal(const char *via, const char *url, const char *offered_versi
 static bool noise_ctrl_attestation_supported(void) { return g_attestation_supported; }
 static bool config_clear_device_key(void) { ev("clear_device_key"); return true; }
 static bool config_set_device_key(const device_key_binding_t *k) { (void)k; ev("set_device_key"); return true; }
+static __attribute__((unused)) bool config_mark_setup_staged(void) { ev("stage_setup"); return true; }
 void device_key_id_hint(const uint8_t key_id[DEVICE_KEY_ID_BYTES], char *out) { (void)key_id; strcpy(out, "00000000"); }
 static bool accept_pairing_credentials(const char *a, const char *r, const char *u) {
     (void)a; (void)r; (void)u;
@@ -177,14 +339,105 @@ static bool accept_pairing_credentials(const char *a, const char *r, const char 
     return true;
 }
 bool ota_is_enabled(void) { return g_ota_enabled; }
+static int g_ota_result = -1;   /* <0: the update runs on (g_ota_cb finishes it); else it ends at once so */
+static ota_status_cb g_ota_cb;
+static void *g_ota_user;
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
-    (void)url; (void)force; (void)cb; (void)user; ev("ota_start");
+    (void)url; (void)force; ev("ota_start");
+    g_ota_cb = cb;
+    g_ota_user = user;
+    if (g_ota_result >= 0) {
+        ota_event_t e = {.result = (ota_result_t)g_ota_result};
+        cb(&e, user);
+    }
 }
-static void ble_ota_status(const ota_event_t *e, void *user) { (void)e; (void)user; }
+/* The OTA boot (#605): a restart that runs the update before anything else. */
+void ota_start_or_restart(const char *url, bool force, ota_status_cb cb, void *user) {
+    (void)url; (void)force; (void)cb; (void)user; ev("ota_boot_restart");
+}
+static __attribute__((unused)) void ota_finish(ota_result_t result) {
+    ota_event_t e = {.result = result};
+    g_ota_cb(&e, g_ota_user);
+}
+static wifi_known_list_t *s_ota_wifi_before;
+static void ble_ota_status(const ota_event_t *ev, void *user);
+/* What was set by hand on the unset gadget goes (app.c owner_change_forget(), test_link_token_refusal.py). */
+static __attribute__((unused)) bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
+    (void)why; (void)keep_phone; (void)owned; ev("forget_hand_set"); return true;
+}
 #if !PAIR_THEN_RESTART
-static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; ev("connect_vm"); return true; }
+/* The VM check: it asks the API (g_asks; not when it fails before, on a
+ * binding it can't use), which answers (g_answered) or not at all. */
+static int64_t g_clock_us = 1000;
+static int64_t g_answer_us, g_request_us;
+static int64_t esp_timer_get_time(void) { return ++g_clock_us; }   /* time goes on */
+static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
+static int64_t vm_api_last_request_us(void) { return g_request_us; }
+static bool connect_preferred_vm_with_gate_held(uint32_t g) {
+    (void)g; ev("connect_vm");
+    g_clock_us += 1000;
+    if (g_asks || g_vm_ok) g_request_us = g_clock_us;
+    if (g_vm_ok || (g_asks && g_answered)) g_answer_us = g_clock_us;
+    return g_vm_ok;
+}
+/* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
+static bool owner_data_restart_owed(void) { return false; }
+static __attribute__((unused)) bool owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); return true; }
+/* app.c's sweep before a gadget's auth_ok and its failure path (test_link_gadget_setup.py runs it): no owner change. */
+static __attribute__((unused)) bool sweep_before_answer(uint32_t g) {
+    (void)g;
+    return !owner_data_restart_owed() || owner_data_sweep_before_answer();
+}
+static void vTaskDelay(TickType_t t) { (void)t; }
+static void restart_after_setup_reset(void) { ev("restart"); }
 #endif
-static bool complete_setup_and_stop_ble(const char *r, uint32_t g) { (void)r; (void)g; ev("setup_complete"); return true; }
+static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* A gadget set up again commits through its journal (app.c's gadget_commit_*,
+ * config_store.h), with no VM check before it. */
+#include "link_pairing.h"
+link_wifi_mode_t link_pairing_wifi_mode(void) { return LINK_WIFI_REQUIRED; }
+static bool provision_token_only_with_gate_held(const char *a, const char *r, const char *u, const char *api,
+                                                const char *api2, const char *noise,
+                                                const device_key_binding_t *k, const char *vm, uint32_t g) {
+    (void)a; (void)r; (void)u; (void)api; (void)api2; (void)noise; (void)k; (void)vm; (void)g;
+    ev("token_only");
+    return false;
+}
+static uint32_t s_consumed_session;
+static struct { bool attempted, have_key; } s_gadget_commit;
+static bool reprovision_begin_holding_session_tokens(void) { ev("journal_open"); return true; }
+static bool gadget_commit_prepare(bool token_only, const char *a, const char *r) {
+    (void)token_only; (void)a; (void)r;
+    s_gadget_commit.have_key = true;
+    return true;
+}
+static bool commit_setup(void) {
+    if (!g_complete_ok) return false;
+    ev("setup_complete");
+    return true;
+}
+bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) {
+    (void)g;
+    s_gadget_commit.attempted = true;
+    return commit();
+}
+static void gadget_commit_clear(void) { memset(&s_gadget_commit, 0, sizeof(s_gadget_commit)); }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+static void forget_vm_session(void) { ev("disconnect_vm"); }   /* a gadget set up again (app.c on_provision) */
+#else
+static void disconnect_vm_transports(void) { ev("disconnect_vm"); }
+#endif
+static void mg_glue_setup_changed(void) {}
+static void session_tokens_release(void) {}
+static void stop_setup_ble(const char *why) { (void)why; ev("stop_ble"); }
+#endif
+static bool complete_setup_and_stop_ble(const char *r, uint32_t g) {
+    (void)r; (void)g;
+    if (!g_complete_ok) return false;
+    ev("setup_complete");
+    return true;
+}
 /* The running app and otadata's two copies, as the bootloader keeps them:
  * PENDING_VERIFY until committed, whoever installed it (a Bluetooth update
  * leaves the Wi-Fi health-check flag alone). */
@@ -225,7 +478,7 @@ static void set_running_state(int state) {
     g_otadata_copy[0].ota_state = (uint32_t)state;
     g_otadata_copy[0].crc = 1;
 }
-static bool running_pending(void) { return g_otadata_copy[0].ota_state == ESP_OTA_IMG_PENDING_VERIFY; }
+static __attribute__((unused)) bool running_pending(void) { return g_otadata_copy[0].ota_state == ESP_OTA_IMG_PENDING_VERIFY; }
 static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
     ev("commit_image");
     if (g_commit_ok && g_mark_holds && g_otadata_copy[0].ota_seq == 1) g_otadata_copy[0].ota_state = ESP_OTA_IMG_VALID;
@@ -235,12 +488,14 @@ static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
 static void vTaskDelay(TickType_t t) { (void)t; }
 #define MUSE_RESTART_SETUP 0
 #define SETUP_RESTART_DELAY_MS 500
-static void stack_monitor_record(void *m) { (void)m; }
-static void muse_restart_soon_after(int why, int ms) { (void)why; (void)ms; ev("restart"); }   /* the restart task */
+/* The restart task, after an owner change's last sweep (owner_data.h). */
+static void __attribute__((unused)) restart_after_setup_reset(void) { ev("restart"); }
 #endif
 
 @FUNCTIONS@
+'''
 
+SCENARIOS = r'''
 // ---- Scenarios -------------------------------------------------------------------
 
 static device_key_binding_t key(device_vm_kind_t kind) {
@@ -260,6 +515,22 @@ static void reset(bool pending) {
     g_commit_ok = true;
     g_tokens_ok = true;
     g_endpoints_ok = true;
+    g_complete_ok = true;
+    g_vm_ok = true;
+    g_connected = true;
+    g_set_up = false;
+    g_join_ok = true;
+    g_ota_result = -1;
+    g_remember_ok = true;
+    g_network_auth = WIFI_KNOWN_AUTH_OPEN;
+    g_last_join_failure = "";
+    g_trial_ok = true;
+    g_prior_trial = "";
+    g_saved_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_lookup_ok = true;
+    g_owe_joins = true;
+    g_answered = false;
+    g_asks = true;
     atomic_store(&s_ota_pending_verify, pending);
     set_running_state(pending ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID);
     g_running.subtype = ESP_PARTITION_SUBTYPE_APP_OTA_MIN;
@@ -268,8 +539,9 @@ static void reset(bool pending) {
 }
 
 static void provision(const char *ota_url, const device_key_binding_t *k) {
-    on_provision("home", "pw", "access", "refresh", "user", ota_url, false,
-                 "https://api.example", "https://api-v2.example", "noise.example", NULL, k, 7);
+    on_provision("home", "pw", WIFI_KNOWN_AUTH_UNKNOWN, "access", "refresh", "user", ota_url, false,
+                 "https://api.example", "https://api-v2.example", "noise.example", NULL, k,
+                 "4e024627-69ec-4c83-a7fa-9ff8b8d73c61", 7);
 }
 
 #define EXPECT(cond, what) do { if (!(cond)) { \
@@ -280,7 +552,7 @@ static void provision(const char *ota_url, const device_key_binding_t *k) {
 static const char *const kCredentials[] = {
     "store_tokens", "set_device_key", "clear_device_key", "commit_image", "connect_vm",
     "setup_complete", "set:api_url", "set:api_url_v2", "set:noise_host", "noise_host_live",
-    "erase:vm_url",
+    "erase:vm_url", "set:setup_vm", "forget_hand_set", "stage_setup",
 };
 
 static void expect_ota_round_stores_only_wifi(const char *what) {
@@ -324,6 +596,14 @@ int main(void) {
     EXPECT(find("commit_image") < find("set_device_key"), "commit before the key");
     EXPECT(find("commit_image") < find("store_tokens"), "commit before the tokens");
     EXPECT(find("set_device_key") < find("store_tokens"), "key before the tokens");
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // What the setup stores is staged once the image is committed (the update round is past), before the key, so a
+    // boot never takes it for a pair from older firmware; what was set by hand stays until the commit (commit_setup,
+    // test_link_token_refusal.py), so a setup that fails before it keeps that.
+    EXPECT(find("commit_image") < find("stage_setup") && find("stage_setup") < find("set_device_key"),
+           "the setup staged between the update round and the key");
+    EXPECT(!has("forget_hand_set"), "nothing set by hand forgotten before the commit");
+#endif
     EXPECT(has("setup_complete"), "keyed setup completes");
     EXPECT(!atomic_load(&s_ota_pending_verify), "no longer pending");
     // Server endpoints are saved only with this setup's stored credentials,
@@ -331,6 +611,11 @@ int main(void) {
     EXPECT(find("store_tokens") < find("set:api_url_v2")
            && find("store_tokens") < find("set:noise_host"), "endpoints after the tokens");
     EXPECT(find("set:noise_host") < find("noise_host_live"), "saved host goes live");
+    // The VM setup named goes with them, before the VM step that uses it.
+    EXPECT(find("store_tokens") < find("set:setup_vm"), "setup's VM after the tokens");
+#if !PAIR_THEN_RESTART
+    EXPECT(find("set:setup_vm") < find("connect_vm"), "setup's VM saved before the VM step");
+#endif
 #if PAIR_THEN_RESTART
     EXPECT(find("noise_host_live") < find("restart"), "saved host goes live before the restart");
 #else
@@ -395,6 +680,7 @@ int main(void) {
     EXPECT(has("fail:auth:auth_failed"), "token refusal fails setup");
     EXPECT(!has("set:api_url") && !has("set:api_url_v2") && !has("set:noise_host")
            && !has("api_url_live") && !has("noise_host_live"), "no endpoints without credentials");
+    EXPECT(!has("set:setup_vm"), "no setup VM without credentials");
 
     // An endpoint that cannot be saved fails setup (which wipes the binding and
     // tokens) before any host goes live or the VM is reached.
@@ -456,16 +742,8 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_ota_round_stores_nothing_and_pairing_commits_the_image_first(self) -> None:
         app = APP.read_text()
-        functions = "\n".join(function_source(app, signature) for signature in (
-            "static esp_err_t running_image_rollback_pending(",
-            "static bool commit_pending_image_on_this_stack(",
-            "static bool commit_pending_image(",
-            "static bool store_device_key_binding(",
-            "static bool save_setup_endpoints(",
-            "static bool start_wifi_join_ota_if_requested(",
-            "static void on_provision(",
-        ))
-        source = HARNESS.replace("@FUNCTIONS@", functions)
+        functions = "\n".join(function_source(app, signature) for signature in FUNCTIONS)
+        source = (FAKES + SCENARIOS).replace("@FUNCTIONS@", functions)
         for restart in ("0", "1"):  # control-only, and Muse (pairs then restarts)
             with self.subTest(pair_then_restart=restart):
                 out = self.compile_and_run(source, [f"-DPAIR_THEN_RESTART={restart}"])
@@ -473,10 +751,16 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_boot_decision(self) -> None:
         cases = []
-        for complete, provisioned, wifi, absent, override, muse, pending, skipped, gadget in itertools.product(
-                (0, 1), repeat=9):
-            if not complete and provisioned and pending and not skipped:
+        for complete, provisioned, wifi, absent, override, muse, pending, skipped, gadget, staged in itertools.product(
+                (0, 1), repeat=10):
+            if staged:
+                # A Wi-Fi setup that hadn't committed: never promoted. Beside the marker it went over a last owner's
+                # setup whose unpair hadn't finished: that unpair is finished, the staged pair with it.
+                expected = "SETUP_BOOT_FINISH_UNPAIR" if complete else "SETUP_BOOT_CLEAR_PARTIAL"
+            elif not complete and provisioned and pending and not skipped:
                 expected = "SETUP_BOOT_CLEAR_OTA_ROUND"   # a token-only setup never runs one
+            elif complete and not provisioned and absent:
+                expected = "SETUP_BOOT_FINISH_UNPAIR"   # whatever supplies Wi-Fi: the owner's networks go with it
             elif override:
                 expected = ("SETUP_BOOT_MARK_COMPLETE" if not complete and provisioned
                             else "SETUP_BOOT_KEEP")
@@ -484,26 +768,29 @@ class SetupOtaRoundTest(unittest.TestCase):
                 if skipped:
                     expected = "SETUP_BOOT_CLEAR_UNFINISHED"   # a token-only setup cut short goes whole
                 elif not provisioned:
-                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone is an unpaired device
+                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone (joined before pairing) is no pair
                 else:
                     # A gadget's marker goes last, with its proof key: no legacy pair there.
                     expected = ("SETUP_BOOT_MARK_COMPLETE" if wifi and not gadget
                                 else "SETUP_BOOT_CLEAR_PARTIAL")
-            elif not provisioned and absent:
-                expected = "SETUP_BOOT_FINISH_UNPAIR"
             elif not wifi and muse and not skipped:
                 expected = "SETUP_BOOT_CLEAR_NO_WIFI"
             else:
                 expected = "SETUP_BOOT_KEEP"
             cases.append(
                 f"    assert(setup_boot_action({complete}, {provisioned}, {wifi}, {absent}, "
-                f"{override}, {muse}, {pending}, {skipped}, {gadget}) == {expected});")
+                f"{override}, {muse}, {pending}, {skipped}, {gadget}, {staged}) == {expected});")
         # The two that matter most, spelled out.
         cases.append("    // A setup-time OTA round's tokens on the new image: never promoted.")
-        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 1, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
-        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 1, 1, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 1, 0, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 1, 1, 0, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
         cases.append("    // An online device.ota of a paired device keeps everything.")
-        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 1, 0, 0) == SETUP_BOOT_KEEP);")
+        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 1, 0, 0, 0) == SETUP_BOOT_KEEP);")
+        cases.append("    // A Wi-Fi setup's staged tokens and network, cut short: dropped, never a legacy pair.")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 1, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
+        cases.append("    // The same staged over a last owner's setup (its marker still there): never kept with their data.")
+        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 0, 0, 0, 1) == SETUP_BOOT_FINISH_UNPAIR);")
         source = ("#include <assert.h>\n#include <stdio.h>\n#include \"setup_boot.h\"\n"
                   "int main(void) {\n" + "\n".join(cases)
                   + "\n    printf(\"boot decision: all checks passed\\n\");\n    return 0;\n}\n")
@@ -511,12 +798,15 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_app_run_follows_the_boot_decision(self) -> None:
         run = function_source(APP.read_text(), "void app_run(void)")
-        decide = run.index("switch (setup_boot_action(setup_complete, provisioned, have_wifi,")
-        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF))", run[decide:decide + 320])
+        decide = run.index("setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi,")
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", run[decide:decide + 500])
+        self.assertIn("setup_complete ? staged_over_owner", run[decide:decide + 600])
+        self.assertIn(": staged == CONFIG_KEY_FOUND && !commit_owed);", run[decide:decide + 700])
+        self.assertIn("switch (boot_action) {", run[decide:])
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]
         ota_round = ota_round[:ota_round.index("break;")]
-        self.assertIn("config_unpair()", ota_round)
+        self.assertIn("config_clear_pairing()", ota_round)   # a setup's: its network stays
         self.assertNotIn("config_mark_setup_complete", ota_round)
         # The rollback waits for a setup in progress and re-checks.
         verify = function_source(APP.read_text(), "static void ota_verify_task(")

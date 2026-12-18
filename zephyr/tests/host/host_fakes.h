@@ -48,6 +48,8 @@ extern uint32_t host_conn_gen; /* mg_transport_conn_gen */
 extern int host_notify_skip;
 extern int host_notify_fail;
 extern int host_adv_boosts; /* mg_transport_adv_boost */
+extern int host_owner_forgets; /* mg_app_owner_forget: the live copies of what the owner left beside the setup */
+extern int host_crash_forgets; /* mg_app_crash_forget: a first setup's live crash breadcrumb */
 /* Control notifications fail with -ENOTCONN (the client unsubscribed). */
 extern bool host_notify_unsubscribed;
 

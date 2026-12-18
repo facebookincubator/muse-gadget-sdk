@@ -323,6 +323,22 @@ static cJSON *parse_value(parser_t *p) {
     return NULL;
 }
 
+cJSON *cJSON_ParseWithLengthOpts(const char *value, size_t buffer_length, const char **return_parse_end,
+                                 int require_null_terminated) {
+    if (!value) return NULL;
+    parser_t p = {.cur = value, .end = value + buffer_length};
+    cJSON *root = parse_value(&p);
+    if (root && return_parse_end) *return_parse_end = p.cur;
+    if (root && require_null_terminated) {
+        skip_ws(&p);
+        if (p.cur != p.end) {
+            cJSON_Delete(root);
+            return NULL;
+        }
+    }
+    return root;
+}
+
 cJSON *cJSON_ParseWithLength(const char *value, size_t buffer_length) {
     if (!value) return NULL;
     parser_t p = {.cur = value, .end = value + buffer_length};
@@ -392,6 +408,16 @@ void cJSON_DeleteItemFromArray(cJSON *array, int which) {
     if (!item) return;
     if (item->prev) item->prev->next = item->next;
     else array->child = item->next;
+    if (item->next) item->next->prev = item->prev;
+    item->next = item->prev = NULL;
+    cJSON_Delete(item);
+}
+
+void cJSON_DeleteItemFromObject(cJSON *object, const char *string) {
+    cJSON *item = cJSON_GetObjectItem(object, string);
+    if (!item) return;
+    if (item->prev) item->prev->next = item->next;
+    else object->child = item->next;
     if (item->next) item->next->prev = item->prev;
     item->next = item->prev = NULL;
     cJSON_Delete(item);
@@ -490,6 +516,10 @@ int cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const i
     if (ok) memcpy(buffer, json, len + 1);
     free(json);
     return ok;
+}
+
+void *cJSON_malloc(size_t size) {
+    return malloc(size);
 }
 
 void cJSON_free(void *object) {

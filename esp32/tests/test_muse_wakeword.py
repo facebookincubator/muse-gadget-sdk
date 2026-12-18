@@ -32,10 +32,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WW = ROOT / 'components/muse_wakeword'
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 ENV = {**os.environ,
        'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
        'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
@@ -382,11 +383,22 @@ class WakeWordFirmwareContract(unittest.TestCase):
         for name in ('enable_wakeword', 'disable_wakeword', 'wakeword.enable'):
             self.assertNotIn(name, noise)
             self.assertNotIn(name, app)
-        # The only call from the Link side sets it off.
+        # Every call from the Link side sets it off (wakeword.disable, an owner change).
+        # main/wake_word.c is the screenless boards' glue (as muse_wakeword_glue.c is
+        # the full UI's): it defines the setter, and its one call that can turn
+        # listening on is the USB console's wake.on, as on the full UI.
         main_calls = [line.strip() for path in (ROOT / 'main').glob('*.c*')
+                      if path.name != 'wake_word.c'
                       for line in path.read_text().splitlines()
                       if 'muse_wakeword_set_enabled(' in line]
-        self.assertEqual(main_calls, ['muse_wakeword_set_enabled(false);'])
+        self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
+        glue = (ROOT / 'main/wake_word.c').read_text()
+        calls = [line.strip() for line in glue.splitlines() if 'set_enabled(' in line]
+        self.assertEqual(calls, ['static bool set_enabled(bool on) {',
+                                 'void muse_wakeword_set_enabled(bool on) {',
+                                 '(void)set_enabled(on);',
+                                 'return set_enabled(false);',   # wake_word_disable(): wakeword.disable
+                                 'if (line[4] == \'.\' && !set_enabled(!strcmp(line, "wake.on"))) {'])
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()

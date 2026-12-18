@@ -24,13 +24,14 @@ from dataclasses import dataclass
 from typing import Callable
 
 from musegadget import __version__, config, identity, muse_api, network, tls
-from musegadget.ble_setup import Credentials, ProvisionFailed, SetupController
+from musegadget.ble_setup import BluetoothUnavailable, Credentials, ProvisionFailed, SetupController
 from musegadget.pairing import PairingSession
 
 log = logging.getLogger("musegadget")
 
 SETUP_WINDOW_S = 600
 BLE_SHUTDOWN_DELAY_S = 1.5
+FIRST_PROBE_WAIT_S = 2.0   # setup opens as offline if the first network probe takes longer
 
 
 class PairOutcome(enum.Enum):
@@ -56,12 +57,50 @@ class SetupWindow:
 
 
 class _SystemNetwork:
-    is_online = staticmethod(network.is_online)
+    """Whether the device is online, for setup.
+
+    ``network.is_online()`` can take longer than its timeout (the DNS lookup,
+    then one connect per address), and the app gives up on get_device_info
+    after about 3 s, so get_device_info and wifi_scan read ``cached_online()``:
+    the latest answer of a probe on its own thread, run when setup opens and
+    every ``refresh_s`` after. Provisioning, on its own thread too, checks
+    live with ``is_online()``.
+    """
+
+    def __init__(self, probe: Callable[[], bool] | None = None, refresh_s: float = 10.0) -> None:
+        self._probe = probe or (lambda: network.is_online())
+        self._refresh_s = refresh_s
+        self._online = False
+        self._stopped = threading.Event()
+
+    def start(self, wait_s: float) -> None:
+        """Start probing, and wait at most ``wait_s`` for the first answer (offline until then)."""
+        answered = threading.Event()
+        threading.Thread(target=self._run, args=(answered,), name="network-probe", daemon=True).start()
+        answered.wait(wait_s)
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+    def _run(self, answered: threading.Event) -> None:
+        self._online = self._probe()
+        answered.set()
+        while not self._stopped.wait(self._refresh_s):
+            self._online = self._probe()
+
+    def is_online(self) -> bool:
+        online = self._probe()   # this probe's own answer: the probe thread writes _online too
+        self._online = online
+        return online
+
+    def cached_online(self) -> bool:
+        return self._online
+
     current_connection_entry = staticmethod(network.current_connection_entry)
 
 
 def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bool]], bool],
-                     sdk_token: str | None = None, node_id: str | None = None) -> None:
+                     node_id: str, sdk_token: str | None = None) -> None:
     api_url = credentials.api_url if credentials.api_url.startswith("https://") else ""
     api_url_v2 = credentials.api_url_v2 if credentials.api_url_v2.startswith("https://") else ""
     vms, status = muse_api.fetch_vms_with_status(
@@ -82,14 +121,18 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
         "access_token_saved_at": int(time.time()),
         # Muse records the SDK token only at pairing; see Service.
         "sdk_token_hint": config.sdk_token_hint(sdk_token),
-    }
-    if node_id:
         # The id device_info offered, which the tokens are for, in the same
         # write: the id in use until the next pairing (identity.py).
-        record["node_id"] = node_id
+        "node_id": node_id,
+    }
+    preferred_vm_id = getattr(credentials, "preferred_vm_id", "")
+    if preferred_vm_id:
+        # The VM the Muse app was on during setup: Service connects to it
+        # while fetch_vms lists it (service.select_vm).
+        record["preferred_vm_id"] = preferred_vm_id
 
     def save() -> bool:
-        config.save_json(config.PAIRING_FILE, record)
+        config.save_pairing(record)   # the earlier owner's files go first, under the unpair's lock
         return True
 
     if not commit(save):
@@ -104,7 +147,8 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     saves the pairing on success. It prints nothing. ``on_open`` runs once
     setup is about to open, so the caller can tell the user what to do.
     Raises ``tls.TrustStoreError`` first if the system trust store isn't
-    safe to use, since pairing checks the device token with the Muse API.
+    safe to use, since pairing checks the device token with the Muse API,
+    and ``BluetoothUnavailable`` before ``on_open`` when Bluetooth won't turn on.
     """
     tls.client_context()
     # BleServer needs D-Bus, which only a device that pairs has to install.
@@ -134,32 +178,43 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         on_disconnect=lambda: controller.on_disconnect(),
     )
 
+    shutdown = threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop)   # time for the phone to read the last status
+    shutdown.daemon = True
+    system_network = _SystemNetwork()
+
     def finish() -> None:
-        completed.set()
-        threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop).start()
+        if not completed.is_set():
+            completed.set()
+            shutdown.start()
 
     controller = SetupController(
         pairing=pairing,
         identity=ident,
         version=__version__,
         transport=server,
-        network=_SystemNetwork(),
+        network=system_network,
         provision=lambda credentials, commit: _verify_and_save(
-            credentials, commit, sdk_token, ident.setup_node_id),
+            credentials, commit, ident.setup_node_id, sdk_token),
         on_complete=finish,
     )
     window = threading.Timer(timeout_s, server.stop)
     window.daemon = True
 
-    on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
-    controller.start()
-    window.start()
     try:
+        server.open()
+        # Inside the try: Ctrl-C while it waits closes setup quietly, and its
+        # thread stops with setup. After open(): no probe if Bluetooth is off.
+        system_network.start(FIRST_PROBE_WAIT_S)
+        on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
+        controller.start()
+        window.start()
         server.run()
     except KeyboardInterrupt:
         pass
     finally:
         window.cancel()
         controller.stop()
+        shutdown.cancel()   # setup ended first (window, Ctrl-C): it never fires later
+        system_network.stop()
 
     return PairResult(PairOutcome.PAIRED if completed.is_set() else PairOutcome.WINDOW_CLOSED)

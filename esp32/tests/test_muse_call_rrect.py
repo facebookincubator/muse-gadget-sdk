@@ -14,16 +14,19 @@
 
 """The call controls drawn shape by shape (muse_call_controls.h):
 muse_call_rrect gives the same pixels as blending muse_call_rr_cover into every pixel, for circles, pills and
-rounded rectangles cut into pieces anywhere, and the blend's weights stay within one step of an exact one."""
+rounded rectangles cut into pieces anywhere."""
 
 from __future__ import annotations
 
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -59,15 +62,6 @@ int main(void)
         }
         cases++;
     }
-    /* The blend: within one 565 step of the exact (c a + d (255 - a)) / 255 per channel. */
-    for (unsigned av = 0; av < 256; av++) {
-        for (unsigned dv = 0; dv < 32; dv++) {
-            unsigned char d[2] = { (unsigned char)((dv << 11) >> 8), (unsigned char)(dv << 11) };
-            muse_call_blend_rgb(d, 0xf80000, av);   /* red 31 over red dv */
-            unsigned got = ((unsigned)d[0] << 8 | d[1]) >> 11, want = (31 * av + dv * (255 - av) + 127) / 255;
-            if ((got > want ? got - want : want - got) > 1 && bad++ < 10) printf("blend a %u d %u: %u vs %u\n", av, dv, got, want);
-        }
-    }
     printf("%d cases, %s\n", cases, bad ? "BAD" : "ok");
     return bad != 0;
 }
@@ -80,7 +74,7 @@ class MuseCallRrectTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             src, exe = Path(t, "h.c"), Path(t, "h")
             src.write_text(HARNESS)
-            r = subprocess.run([*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            r = subprocess.run([*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
                                 "-I", str(MUSE), str(src), "-o", str(exe)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)

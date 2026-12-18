@@ -75,6 +75,14 @@ static void noise_ctrl_send_command_result(noise_ctrl_session_generation_t gener
     cJSON_Delete(result);
 }
 
+// The daily wake's after-command minute: it must restart while the scan
+// still holds the slot, so the board stays up to send the reply.
+static int commands;
+static void daily_wake_command(void) {
+    assert(!discover_try_begin());
+    commands++;
+}
+
 static void stack_monitor_record(const char *name) { (void)name; }
 static void vTaskDeleteWithCaps(void *task) { (void)task; }
 
@@ -96,9 +104,11 @@ static void run(bool scanned, int at, int from) {
     fail_at = at;
     fail_from = from;
     sent = 0;
+    commands = 0;
     assert(discover_try_begin());   // as the command handler does
     discover_task(args);
     assert(sent == 1);
+    assert(commands == 1);
     assert(live == 0);
 }
 

@@ -17,33 +17,57 @@
 #include "vm_api.h"
 #include "muse_server_hosts.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
+#include <sys/time.h>
 
 #include "esp_http_client.h"
 #include "network_proxy_tls.h"
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "cJSON.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static const char *TAG = "link.vm_api";
 static char s_api_base[256] = VM_API_DEFAULT_BASE_URL;
+// When the API was last asked, and last answered (vm_api_last_answer_us()).
+static _Atomic int64_t s_last_request_us;
+static _Atomic int64_t s_last_answer_us;
+static void (*s_answer_hook)(void);   // vm_api_on_answer()
+#if CONFIG_HOMEHUB_DAILY_WAKE
+static void (*s_date_hook)(int64_t);  // vm_api_on_date()
+#endif
 static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
 #define MINT_TOKEN_PATH "/device_token/mint"
 #define REFRESH_TOKEN_PATH "/device_token/refresh"
+#define WAKE_PATH "/vm/wake"
 
 #define MAX_RESPONSE_BYTES (32 * 1024)
 // Retry transient network/DNS failures. The first DNS query after WiFi gets
 // an IP often loses to a race (DHCP hands DNS via DNS option, but the lwIP
 // resolver may not be ready yet — symptom: getaddrinfo returns EAI_FAIL).
-// Backoff doubles between the four attempts: 500ms, 1s, 2s.
+// Backoff doubles between the four attempts: 500ms, 1s, 2s, each waited out
+// for that long plus a random part of its half (vm_api_jittered_ms()).
 #define MAX_FETCH_ATTEMPTS 4
 #define INITIAL_BACKOFF_MS 500
+// The most one call waits between its attempts, in all (it can hold the
+// operation gate meanwhile). A wait that doesn't fit in what is left, a 429 or
+// 503's Retry-After included, ends the call: the caller's own schedule comes
+// back to it.
+#define MAX_RETRY_WAIT_MS 10000
+#define REQUEST_TIMEOUT_MS 15000
+// Under a caller's budget (vm_api_budget_begin()), no request starts with less
+// than this left, and no wait leaves less for the request after it. A request
+// once started keeps its own timeout: cut short, a refresh could lose the
+// tokens the server has just issued in its place.
+#define MIN_REQUEST_MS 2000
 #define MAX_REDIRECTS 5   // followed within the origin, per attempt
 
 typedef struct {
@@ -51,7 +75,13 @@ typedef struct {
     size_t len;
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+    unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
+    long retry_after_delta;   // a delta-seconds Retry-After, read whole as it came in (-1: none, or a date)
+    char retry_after[40];     // an HTTP-date Retry-After as sent ("": none), read once the Date is known too
+    int heard_status;         // this request's status as it came in, kept if its body is then cut short (0: none)
+    bool unsent;      // it failed before the server had it whole (request_never_whole()): nothing used it
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
+    bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -120,8 +150,87 @@ static __attribute__((noinline)) bool redirect_within_origin(esp_http_client_han
            && http_origin(client, after, sizeof(after)) && strcasecmp(before, after) == 0;
 }
 
+// The task whose vm_api calls are bounded by s_budget_end_us (NULL: none).
+static TaskHandle_t s_budget_task;
+static int64_t s_budget_end_us;
+
+void vm_api_budget_begin(uint32_t ms) {
+    s_budget_end_us = esp_timer_get_time() + (int64_t)ms * 1000;
+    s_budget_task = xTaskGetCurrentTaskHandle();
+}
+
+void vm_api_budget_end(void) {
+    s_budget_task = NULL;
+}
+
+int64_t vm_api_last_answer_us(void) {
+    return atomic_load(&s_last_answer_us);
+}
+
+void vm_api_on_answer(void (*hook)(void)) {
+    s_answer_hook = hook;
+}
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+void vm_api_on_date(void (*hook)(int64_t date_s)) {
+    s_date_hook = hook;
+}
+#endif
+
+int64_t vm_api_last_request_us(void) {
+    return atomic_load(&s_last_request_us);
+}
+
+// What is left of the calling task's budget, in ms; UINT32_MAX with none.
+static uint32_t budget_left_ms(void) {
+    if (!s_budget_task || s_budget_task != xTaskGetCurrentTaskHandle()) return UINT32_MAX;
+    int64_t left_us = s_budget_end_us - esp_timer_get_time();
+    return left_us > 0 ? (uint32_t)(left_us / 1000) : 0;
+}
+
+uint32_t vm_api_jittered_ms(uint32_t ms) {
+    uint32_t half = ms / 2;
+    return ms + (half ? esp_random() % (half + 1) : 0);
+}
+
+long vm_api_retry_after_s(const char *s, int64_t date_s, int64_t now_s) {
+    if (!s || !*s) return -1;
+    if (*s >= '0' && *s <= '9') {   // delta-seconds: digits only
+        unsigned long v = 0;
+        for (const char *p = s; *p; p++) {
+            if (*p < '0' || *p > '9') return -1;
+            if (v < 86400) v = v * 10 + (unsigned long)(*p - '0');
+        }
+        return v > 86400 ? 86400 : (long)v;
+    }
+    int64_t at = vm_api_parse_http_date(s);
+    int64_t from = date_s ? date_s : now_s;
+    if (!at || !from) return -1;
+    int64_t d = at - from;
+    return d <= 0 ? 0 : d > 86400 ? 86400 : (long)d;
+}
+
+unsigned vm_api_parse_retry_after(const char *s) {
+    // Delta-seconds only (RFC 9110 10.2.3); an HTTP-date form is ignored.
+    if (!s || !*s || strlen(s) > 9) return 0;
+    unsigned v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        v = v * 10 + (unsigned)(*p - '0');
+    }
+    return v > 86400 ? 86400 : v;
+}
+
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
+    // As the status comes in, over the connection that brought it (one that
+    // drops before the body, or a link taking over, changes nothing of that).
+    if (evt->event_id == HTTP_EVENT_ON_STATUS_CODE && r) {
+        r->heard_status = esp_http_client_get_status_code(evt->client);
+        void (*hook)(void) = r->https ? s_answer_hook : NULL;
+        if (hook) hook();
+        return ESP_OK;
+    }
     if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
         r->redirected = true;
         return ESP_OK;
@@ -130,6 +239,19 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
         r->date_s = t >= HTTP_DATE_AFTER ? t : 0;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+        void (*hook)(int64_t) = s_date_hook;
+        if (hook && r->https && r->date_s) hook(r->date_s);
+#endif
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
+        && strcasecmp(evt->header_key, "Retry-After") == 0) {
+        r->retry_after_s = vm_api_parse_retry_after(evt->header_value);
+        const char *v = evt->header_value ? evt->header_value : "";
+        bool delta = *v >= '0' && *v <= '9';
+        r->retry_after_delta = delta ? vm_api_retry_after_s(v, 0, 0) : -1;
+        snprintf(r->retry_after, sizeof(r->retry_after), "%s", delta ? "" : v);
         return ESP_OK;
     }
     if (evt->event_id != HTTP_EVENT_ON_DATA || !r) return ESP_OK;
@@ -175,17 +297,28 @@ static char *str_dup(const cJSON *item) {
     return strdup(item->valuestring);
 }
 
-static int http_json(const char *url, esp_http_client_method_t method,
-                     const char *auth_header, const char *body,
-                     resp_buf_t *resp, int *status_out) {
+// esp_http_client_perform()'s failures from before the server had the whole request: connecting (the TLS handshake
+// and a proxy's tunnel included) and writing it. After those it may have been used: a read that timed out, a
+// connection closed, an answer cut short.
+static bool request_never_whole(esp_err_t err) {
+    return err == ESP_ERR_HTTP_CONNECT || err == ESP_ERR_HTTP_WRITE_DATA || err == ESP_ERR_HTTP_INVALID_TRANSPORT
+           || err == ESP_ERR_HTTP_CONNECTING;
+}
+
+// A redirect within the origin is followed only when it keeps the method and body: a GET follows any, every other
+// request (mint, refresh, wake) only a 307 or 308, as the Linux client does. A 301, 302 or 303 there isn't followed.
+static int http_json_redirects(const char *url, esp_http_client_method_t method,
+                               const char *auth_header, const char *body,
+                               resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
-    *resp = (resp_buf_t){0};
+    *resp = (resp_buf_t){.retry_after_delta = -1, .unsent = true};   // until a request goes
     *status_out = 0;
+    resp->https = strncasecmp(url, "https://", 8) == 0;   // a redirect followed stays within the origin
 
     esp_http_client_config_t cfg = {
         .url = url,
         .method = method,
-        .timeout_ms = 15000,
+        .timeout_ms = REQUEST_TIMEOUT_MS,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
         .event_handler = http_event_handler,
@@ -239,16 +372,31 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // The status can be the last request's when this one fails early, so a
         // redirect is told by ESP-IDF's event for this request.
         resp->redirected = false;
+        resp->heard_status = 0;
+        atomic_store(&s_last_request_us, esp_timer_get_time());
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
+        resp->unsent = err != ESP_OK && !resp->heard_status && request_never_whole(err);
+        // Any status over HTTPS came over a connection whose certificate
+        // checked out: the network reaches the API (a captive portal's never
+        // does), whatever the answer says.
+        if (*status_out >= 100 && strncasecmp(url, "https://", 8) == 0) {
+            atomic_store(&s_last_answer_us, esp_timer_get_time());
+        }
         if (!resp->redirected) break;
-        // A 3xx whose body didn't all arrive is still a redirect: not followed.
-        if (err != ESP_OK || hops == MAX_REDIRECTS || !redirect_within_origin(client)) {
+        // A 3xx whose body didn't all arrive is still a redirect: not followed;
+        // nor one there's no time left in the budget to follow.
+        if (err != ESP_OK || hops == MAX_REDIRECTS || budget_left_ms() < MIN_REQUEST_MS
+            || (method != HTTP_METHOD_GET && *status_out != 307 && *status_out != 308)
+            || !redirect_within_origin(client)) {
             unfollowed = true;
             break;
         }
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
+        resp->retry_after_s = 0;
+        resp->retry_after_delta = -1;
+        resp->retry_after[0] = '\0';
     }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
@@ -277,15 +425,33 @@ static int http_json(const char *url, esp_http_client_method_t method,
     return 0;
 }
 
+static int http_json(const char *url, esp_http_client_method_t method,
+                     const char *auth_header, const char *body,
+                     resp_buf_t *resp, int *status_out) {
+    return http_json_redirects(url, method, auth_header, body, resp, status_out);
+}
+
 static bool http_status_retryable(int status) {
     return status <= 0 || status == 408 || status == 429 ||
            (status >= 500 && status < 600);
 }
 
+// A failure of a request that rotates what it presents (a device-token refresh), as answered: whether the server
+// never used it, so the same request can go again. Not sent whole, or a 408, a 429 or a 503 (the token service's
+// "the refresh token was not used; retry with the same token"); a 3xx not followed and any other 4xx are answers
+// that used nothing either, but aren't retried.
+static bool request_unused(int status, const resp_buf_t *resp) {
+    if (status <= 0) return resp->unsent;
+    return status < 500 || status == 503;
+}
+
+// once: the request rotates what it presents (a device-token refresh). It goes again only after a failure that
+// proves the server never used it (request_unused()); any other failure ends the call with VM_API_ERR_UNANSWERED.
 static int http_json_with_retries(const char *url, esp_http_client_method_t method,
                                   const char *auth_header, const char *body,
-                                  resp_buf_t *resp, int *status_out) {
+                                  resp_buf_t *resp, int *status_out, bool once) {
     int backoff_ms = INITIAL_BACKOFF_MS;
+    uint32_t waited_ms = 0;
     int status = 0;
     if (status_out) *status_out = 0;
 
@@ -294,6 +460,10 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
         resp->buf = NULL;
         resp->len = 0;
         resp->cap = 0;
+        if (budget_left_ms() < MIN_REQUEST_MS) {
+            ESP_LOGW(TAG, "no time left in the caller's budget for a request");
+            return VM_API_ERR_FAILED;
+        }
 
         int rc = http_json(url, method, auth_header, body, resp, &status);
         if (status_out) *status_out = status;
@@ -307,15 +477,48 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             resp->buf = NULL;
             return VM_API_ERR_AUTH;
         }
+        if (once && !request_unused(status, resp)) {
+            // The server may have used it: sent again, the token it rotated would be one behind once more.
+            ESP_LOGW(TAG, "no answer to keep (status=%d); not sending it again", status);
+            free(resp->buf);
+            resp->buf = NULL;
+            return VM_API_ERR_UNANSWERED;
+        }
         if (!http_status_retryable(status)) {   // http_json logged why
             free(resp->buf);
             resp->buf = NULL;
             return VM_API_ERR_FAILED;
         }
         if (attempt < MAX_FETCH_ATTEMPTS) {
-            ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %d ms",
-                     attempt, status, backoff_ms);
-            vTaskDelay(pdMS_TO_TICKS(backoff_ms));
+            uint32_t wait_ms = vm_api_jittered_ms((uint32_t)backoff_ms);
+            unsigned retry_after_s = (status == 429 || status == 503) ? resp->retry_after_s : 0;
+            uint32_t retry_after_ms = retry_after_s * 1000u;   // at most a day's
+            if (retry_after_ms && retry_after_ms >= wait_ms) {
+                // Devices told the same number come back spread over the
+                // quarter after it (a second at least), not all on it.
+                uint32_t spread_ms = retry_after_ms / 4 > 1000 ? retry_after_ms / 4 : 1000;
+                wait_ms = retry_after_ms + esp_random() % (spread_ms + 1);
+            }
+            // A wait that doesn't fit ends the call rather than being cut
+            // short: shortened, it would bunch devices at the limit, or retry
+            // sooner than its backoff.
+            uint32_t left_ms = MAX_RETRY_WAIT_MS - waited_ms;
+            uint32_t budget_ms = budget_left_ms();
+            if (budget_ms != UINT32_MAX) {
+                budget_ms = budget_ms > MIN_REQUEST_MS ? budget_ms - MIN_REQUEST_MS : 0;
+                if (budget_ms < left_ms) left_ms = budget_ms;
+            }
+            if (wait_ms > left_ms) {
+                ESP_LOGW(TAG, "HTTP %d: the next wait (%u ms) doesn't fit in the %u ms left; not retrying now",
+                         status, (unsigned)wait_ms, (unsigned)left_ms);
+                free(resp->buf);
+                resp->buf = NULL;
+                return VM_API_ERR_FAILED;
+            }
+            waited_ms += wait_ms;
+            ESP_LOGW(TAG, "attempt %d failed (status=%d), retry in %u ms",
+                     attempt, status, (unsigned)wait_ms);
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
             backoff_ms *= 2;
         } else {
             ESP_LOGE(TAG, "all %d attempts failed (last status=%d)",
@@ -396,7 +599,7 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
 
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_GET, auth_header, NULL,
-                                    &resp, NULL);
+                                    &resp, NULL, false);
     free_auth_header(auth_header);
     if (rc != 0) return rc;
 
@@ -474,6 +677,57 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     return count;
 }
 
+int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_after_s) {
+    if (retry_after_s) *retry_after_s = -1;
+    if (!access_token || !*access_token || !vm_id || !*vm_id) return VM_API_ERR_FAILED;
+    if (budget_left_ms() < MIN_REQUEST_MS) {   // as every other call: none starts past the caller's budget
+        ESP_LOGW(TAG, "no time left in the caller's budget for a wake");
+        return VM_API_ERR_FAILED;
+    }
+
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
+    // Only the id: the wake's optional attribution fields are the Muse app's.
+    char *body = NULL;
+    cJSON *root = cJSON_CreateObject();
+    if (root && cJSON_AddStringToObject(root, "vm_id", vm_id)) body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!body) {
+        ESP_LOGE(TAG, "wake body allocation failed");
+        free_auth_header(auth_header);
+        return VM_API_ERR_FAILED;
+    }
+    char url[320];
+    make_api_url(url, sizeof(url), WAKE_PATH);
+
+    resp_buf_t resp = {0};
+    int status = 0;
+    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status);
+    free(resp.buf);
+    free_auth_header(auth_header);
+    cJSON_free(body);
+    // The answer counts even when its body was then cut short (http_json() reports that as no answer): the wake
+    // reads no body.
+    if (rc == VM_API_ERR_FAILED && !status) status = resp.heard_status;
+    if (rc == VM_API_ERR_FAILED && status >= 200 && status < 300) rc = 0;
+    if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
+    // A limit (429), or an outage that says when to come back (503 with a Retry-After that reads): the next wake
+    // waits for it.
+    long after = -1;
+    if (rc == VM_API_ERR_FAILED && (status == 429 || status == 503)) {
+        struct timeval tv;
+        int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;
+        after = resp.retry_after_delta >= 0 ? resp.retry_after_delta
+                                            : vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
+    }
+    if (rc == VM_API_ERR_FAILED && (status == 429 || (status == 503 && after >= 0))) {
+        if (retry_after_s) *retry_after_s = after;
+        return VM_API_ERR_LIMITED;
+    }
+    if (rc == VM_API_ERR_FAILED && status == 404) return VM_API_ERR_NOT_FOUND;
+    return rc;
+}
+
 static int parse_token_pair(resp_buf_t *resp, vm_device_tokens_t *out) {
     if (!resp || !out) return VM_API_ERR_FAILED;
     cJSON *root = cJSON_ParseWithLength(resp->buf, resp->len);
@@ -538,7 +792,7 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     resp_buf_t resp = {0};
     int status = 0;
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
-                                    &resp, &status);
+                                    &resp, &status, false);
     free_auth_header(auth_header);
     cJSON_free(body);
     if (rc != 0) return revoked_if_401(rc, status);
@@ -560,10 +814,11 @@ static int do_refresh(const char *auth_header, const char *device_id,
 
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
-                                    &resp, status_out);
+                                    &resp, status_out, true);
     cJSON_free(body);
     if (rc != 0) return rc;
-    return parse_token_pair(&resp, out);
+    // A 2xx is a rotation done: one whose pair can't be read is a pair lost.
+    return parse_token_pair(&resp, out) == 0 ? 0 : VM_API_ERR_UNANSWERED;
 }
 
 int vm_api_refresh_device_token(const char *access_token,

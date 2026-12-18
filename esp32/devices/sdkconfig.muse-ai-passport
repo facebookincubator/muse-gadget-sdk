@@ -28,8 +28,6 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1
 # Two-button-style menu on a small screen.
 CONFIG_LV_FONT_MONTSERRAT_12=y
-# Muse often answers in Chinese; the fallback font lives in flash, not RAM.
-CONFIG_MUSE_CJK_FONT=y
 
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_8mb.csv"
 # An update's download would need RAM the session already uses; untested here.
@@ -96,7 +94,7 @@ CONFIG_ESP_WIFI_RX_BA_WIN=6
 CONFIG_LV_DRAW_THREAD_STACK_SIZE=5120
 CONFIG_LV_DRAW_LAYER_SIMPLE_BUF_SIZE=4096
 # Bound chat RX/TX bursts so TCP and Wi-Fi leave room for TLS records and the
-# UI while a voice note uploads, as the Cardputer ADV does: four-MSS TCP
+# UI while a voice note uploads, as the Cardputer ADV does: 5760-byte TCP
 # windows (validate_config.cmake allows them on this board).
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760

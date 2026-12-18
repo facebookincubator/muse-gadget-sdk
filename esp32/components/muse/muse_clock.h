@@ -34,6 +34,9 @@ extern "C" {
 /* From the phone: unix_ms (UTC), and the offset / flags when it sent them.
  * store false: they apply in RAM only (an unproven central on a set-up gadget). */
 void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool has_flags, uint8_t flags, bool store);
+/* An owner change (main/app.c forget_owner_live(); main/owner_data.c erases the records): the live offset back to
+ * UTC and the flags to their defaults, before anything could store them again. */
+void muse_clock_forget_owner(void);
 /* The time now (INT64_MIN: never set since power-on), the offset and flags. */
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags);
 /* Local time for a face: false until the phone has set it. */

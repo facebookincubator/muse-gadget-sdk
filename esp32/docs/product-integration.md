@@ -152,6 +152,37 @@ holding the gate, and the next boot runs the update before the control session,
 BLE or the tunnel take memory; one that does not install is reported to the next
 request (`main/ota.h`).
 
+## Product crash-report component
+
+A product can supply its own implementation of `main/error_report.h` (the
+`link.error_report` crash summary) in place of the SDK's `main/error_report.c`.
+Set this before including `esp32/cmake/project.cmake`, as above:
+
+```cmake
+set(PRODUCT_ERROR_REPORT_COMPONENT my_error_report)
+```
+
+It must be one external component name (not `main`). `main` then requires that
+component and does not compile `error_report.c`. The component defines every
+function in the header and `muse_crashrec_panic_hook()`, which
+`components/muse_restart`'s panic wrapper calls after its own crash record; it
+adds no `--wrap=esp_panic_handler` of its own. The hook can sit in any of the
+component's files: with `CONFIG_HOMEHUB_ERROR_REPORT` on there is no default
+for it, so an image without one fails to link. The component reads the header
+through a private include directory and must not require `main`.
+`CONFIG_HOMEHUB_ERROR_REPORT` still gates the calls in `main`, so the component
+compiles its sources only when that option is on. The message must follow
+`../protocols/ERROR_REPORT.md`, including "What it must never carry".
+
+The retained record then links from the component's library, not from just
+before `ota.c` in `main`'s, so its address can differ from an SDK build's. A
+product switching implementations checks the record's address in the map file:
+an image that an OTA or rollback moves to reads the record where the last one
+wrote it.
+
+Left unset, which is the default, the SDK's implementation is used and nothing
+changes.
+
 ## Registration family
 
 The SDK registers `device_family` `"gadget"` in `link.register`. A product
@@ -165,12 +196,56 @@ target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_DEVICE_FAMILY="<famil
 
 `model_id` stays the board's `CONFIG_MUSE_DEVICE_MODEL_ID` either way.
 
+## Node id prefix
+
+Every build of the SDK offers node ids `gadget-XXXXXX` at setup
+(`main/identity.c`). Firmware for a product whose devices hold Muse's Home
+Link device token offers `homelink-XXXXXX` instead: it defines
+`MUSE_NODE_ID_PREFIX` for `main`, as it defines `MUSE_DEVICE_FAMILY`:
+
+```cmake
+target_compile_definitions(${COMPONENT_LIB} INTERFACE MUSE_NODE_ID_PREFIX="homelink")
+```
+
+It is a product identity, not a setting: community builds never set it.
+Setup stores the id it offered with the device tokens, and a device keeps a
+stored id until it is set up again. Credentials stored without one (firmware
+before ids were stored, which offered `homelink-XXXXXX`) are kept only by a
+build whose prefix is `homelink`; any other build unpairs the device at boot,
+as an unpair does, and it is set up again (`identity_unstored_id_usable()`).
+A product moving to this SDK from firmware that stored no id must define the
+prefix in the same update, or its devices are unpaired on that update.
+`test_link_node_id.py` checks the ids; `test_link_token_refusal.py` and
+`test_link_gadget_setup.py` the boot's unpair.
+
 ## Firmware version
 
 The SDK's own builds take their version from `esp32/version.txt` and the SDK's
 commit (`cmake/version.cmake`). A product with a `version.txt` of its own beside
 its top-level `CMakeLists.txt` keeps that version: the SDK leaves `PROJECT_VER`
 to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
+
+## LVGL
+
+The UI's LVGL is the `lvgl/lvgl` component that `components/muse/idf_component.yml`
+pins (`lvgl__lvgl` in ESP-IDF). The build compiles fixed copies of two of its
+files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) into
+that component only, so it stops if a product brings LVGL in a component of
+another name, alone or beside it (`cmake/lvgl_component.cmake` looks for LVGL's
+sources at the top of each component and one directory below), or if any other
+target compiles LVGL's library sources. Don't link a prebuilt LVGL, or add
+LVGL's sources through a generator expression: neither fix would reach it, and
+the check can't see it.
+
+The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe, and
+an image whose `data_size` doesn't cover all of it (an indexed palette, an
+RGB565A8 alpha plane): give an RGB565A8 canvas a buffer from
+`lv_draw_buf_create()` with `lv_canvas_set_draw_buf()` (one set with
+`lv_canvas_set_buffer()` isn't drawn), and declare an image's whole data.
+`lv_snapshot_take_to_buf()`, partial display buffers of any size or stride and
+buffers laid out for a display turned a quarter work as before, keeping the
+stride they're given (the build fixes `lv_snapshot.c` and `lv_display.c` for
+them), and a display handed buffers it can't take keeps its own.
 
 ## Transport compatibility
 
@@ -188,7 +263,11 @@ leaves the name unknown. Extra `noise_ctrl_req_*` requests target
 ## Focused host checks
 
 `test_product_hooks.py` checks complete control-component selection, the
-single shared updater source, and public/product registration and dispatch.
+single shared updater source, public/product registration and dispatch, and
+that a crash-report component replaces the built-in source.
+`test_link_error_report.py` runs the crash-report harness against the source
+named in `LinkErrorReportHarnessTest.IMPLEMENTATION`; a product subclasses it
+to hold its own component to the same contract.
 `test_ble_ota.py` exercises queued/stale requests,
 operation-gate contention and lifetime, synchronous failures, delayed results,
 and success-through-reboot. `test_setup_ota_round.py` preserves the Wi-Fi-only
@@ -197,5 +276,6 @@ verification records/Mosaico. `test_gadget_transport.py` runs the real session
 and codec on the three routes; the existing tunnel and daemon-request suites
 cover their separate traffic and failure handling. `test_minimal_profile.py`
 covers console selection and service-frame bounds with daemon requests on and
-off. New compiled harnesses use ASan/UBSan by default (`HOST_SANITIZERS` can
-explicitly select or disable them).
+off. Compiled harnesses take their flags from `tests/host_sanitizers.py`:
+ASan/UBSan by default, and `HOST_SANITIZERS` can explicitly select or disable
+them.

@@ -38,8 +38,8 @@ unit; xiaozhi doesn't use either.
 
 ## Build and flash
 
-After activating ESP-IDF v6.0.3, set your SDK token in the build directory's
-`sdkconfig` (see [`../AGENTS.md`](../AGENTS.md)), then:
+After activating ESP-IDF v6.0.3, put your SDK token in its own file (see
+[`../AGENTS.md`](../AGENTS.md), Build), then:
 
 ```sh
 tools/muse/board.sh build atk-box2
@@ -51,8 +51,7 @@ port. To keep the factory firmware, back up the whole flash first and store it
 outside version control:
 
 ```sh
-BK=~/.local/share/muse-gadgets/backups && install -d -m 700 "$BK"   # flash backups: 0600 in a 0700 directory
-(umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 "$BK/atk-box2-factory.bin")
+tools/flash_backup.py atk-box2 --chip esp32s3 -p PORT 0 0x1000000
 ```
 
 ### Options
@@ -88,7 +87,8 @@ turns them on.
   it as it is.
 - The key icons sit along the top edge, M in the middle and R on the right;
   they don't move when the picture turns over.
-- Captions show Chinese, Japanese and Korean (`CONFIG_MUSE_CJK_FONT`).
+- Chinese, Japanese and Korean captions are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+  ([CJK captions](README.md#cjk-captions)).
 - LVGL draws through two 8-line strips in internal RAM (`DRAW_BUF_LINES`,
   10 KB). Larger strips leave Link and Muse's sessions too little internal RAM:
   with 32 lines Muse couldn't connect (`int=12K/4K` in the heartbeat).

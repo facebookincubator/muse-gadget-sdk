@@ -42,6 +42,14 @@ submission. Image choices, multiple simultaneous selections, URL actions,
 free-text entry, and non-touch/e-ink pickers are outside this version's scope.
 Use the Muse app for those cases.
 
+Research activity such as “Checking products” and “Comparing options” uses the
+caption area below the avatar, in the working accent color. The header keeps
+the short “Working” label. Local hints, spoken replies, and reply review take
+priority, and so does any caption written while activity shows (a board's own
+warning, a volume line): activity covers only what was already on the line
+when it began, and never replaces the stored reply caption, which returns when
+Muse finishes.
+
 ## Protocol and failure behavior
 
 The gadget receives a `kind: "option"` widget in an assistant message's
@@ -52,9 +60,12 @@ widget identifier, labels, selected index, and state version after a turn ends.
 
 Current canonical messages can omit top-level `display_text` and `content`;
 their text is in `transcript.messages[].content[]` blocks with `type: "text"`.
-The picker reads assistant text from those blocks, as well as older reply-text
-fields. A done event carrying only widgets can use the already-streamed text
-of its own message; it never borrows another message's question.
+The picker reads assistant text from those blocks (never `commentary` ones),
+as well as older reply-text fields. A done event carrying only widgets can use
+the already-streamed text of its own message; it never borrows another
+message's question. An empty `display_text` is the message's text emptied on
+purpose: only the widget's own title is its question then, and a question
+shown from the message before goes.
 
 Selecting sends the original option label to `POST /chat/stream`. The request's
 `metadata.message_origin` contains `kind: "options_widget"`, `widget_id`,

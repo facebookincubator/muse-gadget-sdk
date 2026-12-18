@@ -59,6 +59,7 @@ static int muse_link_state() { return pairing ? MUSE_LINK_CONFIRM : 0; }
 static bool muse_link_confirm_key_press() { confirms++; return true; }
 static void muse_input_touch_talk(bool down) { ptt.push_back(down); }
 static void muse_state_poke() { pokes++; }
+static void muse_state_caption_shown() {}
 static bool muse_state_asleep() { return asleep; }
 static void muse_state_set_asleep(bool v) { asleep = v; wakes++; }
 static void xTaskNotifyGive(int) { notifications++; }

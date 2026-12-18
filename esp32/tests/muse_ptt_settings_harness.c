@@ -32,6 +32,8 @@ static int gain_writes;
 static bool vol_saved, spk_saved;
 static uint8_t vol_value, spk_value;
 static int vol_writes;
+/* The brightness's key (-1: none stored). */
+static int bright = -1;
 esp_err_t nvs_flash_init(void) { return ESP_OK; }
 esp_err_t nvs_flash_erase(void) { assert(!"must preserve existing NVS"); return ESP_FAIL; }
 esp_err_t nvs_open(const char *ns,nvs_open_mode_t mode,nvs_handle_t *h) {
@@ -44,6 +46,7 @@ esp_err_t nvs_get_u8(nvs_handle_t h,const char *key,uint8_t *v) {
     if(!strcmp(key,"mic_gain") && gain_saved) { *v=gain_value; return ESP_OK; }
     if(!strcmp(key,"volume") && vol_saved) { *v=vol_value; return ESP_OK; }
     if(!strcmp(key,"speaker") && spk_saved) { *v=spk_value; return ESP_OK; }
+    if(!strcmp(key,"bright") && bright>=0) { *v=(uint8_t)bright; return ESP_OK; }
     return ESP_FAIL;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h,const char *key) {
@@ -60,6 +63,7 @@ esp_err_t nvs_set_u8(nvs_handle_t h,const char *key,uint8_t v) {
     if(!strcmp(key,"mic_gain")) { gain_saved=true; gain_value=v; ++gain_writes; return ESP_OK; }
     if(!strcmp(key,"volume")) { vol_saved=true; vol_value=v; ++vol_writes; return ESP_OK; }
     if(!strcmp(key,"speaker")) { spk_saved=true; spk_value=v; ++vol_writes; return ESP_OK; }
+    if(!strcmp(key,"bright")) { bright=v; return ESP_OK; }
     assert(!strcmp(key,"voice_notes")); saved=true; value=v; return ESP_OK;
 }
 esp_err_t nvs_commit(nvs_handle_t h) {
@@ -67,7 +71,12 @@ esp_err_t nvs_commit(nvs_handle_t h) {
     ++commits; return ESP_OK;
 }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-static void changed(muse_setting_t what) { assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER); ++notices; }
+int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }   /* one thread here */
+int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
+static void changed(muse_setting_t what) {
+    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_SERVER);
+    ++notices;
+}
 /* A boot's view: the RAM defaults again (a fresh process), the NVS as it was left. */
 static void boot(void) { s.mic_gain=MUSE_MIC_GAIN_TUNED; assert(muse_settings_init()==ESP_OK); }
 /* The stored mic gain is the user's: every value boots as stored, and a fresh NVS boots at the default. */
@@ -218,10 +227,43 @@ static int bench_volume(void) {
     assert(!strcmp(MUSE_VOL_USAGE, "vol=N (0-100, RAM only), vol=saved or vol?"));
     return 0;
 }
+/* The lowest brightness a person can choose: 10, unless the device set its own before init
+ * (CONFIG_MUSE_BRIGHTNESS_FLOOR: a screen still readable at 1%); a saved choice under 10 boots as saved there. */
+static int brightness_floor(void) {
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+    muse_settings_set_brightness_min(5);   /* the device's floor, before init */
+    assert(muse_settings_brightness_min()==5);
+    bright=3;   /* saved under it: boots at the floor */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==5);
+    muse_settings_set_brightness(3);
+    assert(muse_settings_brightness()==5 && bright==5);
+    muse_settings_set_brightness_min(1);   /* a screen readable at 1% */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==5);
+    muse_settings_set_brightness(3);
+    assert(muse_settings_brightness()==3 && bright==3);
+    muse_settings_set_brightness(0);
+    assert(muse_settings_brightness()==1 && bright==1);
+    bright=3;   /* a reboot with 3 saved */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==3);
+    muse_settings_set_brightness_min(0);
+    assert(muse_settings_brightness_min()==1);
+    muse_settings_set_brightness_min(200);
+    assert(muse_settings_brightness_min()==100);
+#else
+    assert(muse_settings_brightness_min()==10);
+    assert(muse_settings_init()==ESP_OK);
+    muse_settings_set_brightness(3);
+    assert(muse_settings_brightness()==10 && bright==10);
+    bright=3;   /* a reboot with 3 saved (by another build): 10 */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==10);
+#endif
+    return 0;
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     if(!strcmp(argv[1],"2")) return migration();
     if(!strcmp(argv[1],"3")) return bench_volume();
+    if(!strcmp(argv[1],"4")) return brightness_floor();
     assert(muse_settings_init()==ESP_OK);
     assert(!muse_settings_voice_notes() && !saved && !commits);
     muse_settings_set_listener(changed);
@@ -244,9 +286,7 @@ int main(int argc,char **argv) {
     s.developer=false;
     assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
     muse_settings_set_developer(true);
-    muse_settings_factory_reset();
-    assert(!muse_settings_developer() && !dev_saved && closes==1);
-    s.developer=false;
-    assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
+    muse_settings_forget_owner();   /* an owner change: off at once; main/owner_data.c erases its record */
+    assert(!muse_settings_developer());
     return 0;
 }

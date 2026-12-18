@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 import tsan_run  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -304,7 +305,8 @@ int main(void)
             c = Path(tmp) / "seq.c"
             c.write_text(prog)
             exe = Path(tmp) / "seq"
-            b = subprocess.run(cc + ["-std=gnu11", "-O2", "-Wall", "-Werror", "-fsanitize=thread", str(c), "-o", str(exe),
+            b = subprocess.run(cc + ["-std=gnu11", "-O2", "-Wall", "-Werror", *sanitizer_flags(kinds="thread"),
+                                     str(c), "-o", str(exe),
                                      "-lpthread"], capture_output=True, text=True)
             self.assertEqual(b.returncode, 0, b.stderr)
             r = tsan_run.run(self, [str(exe)], timeout=120)
