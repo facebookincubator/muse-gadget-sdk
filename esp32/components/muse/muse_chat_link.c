@@ -15,7 +15,7 @@
  */
 
 /*
- * Muse chat turns on boards without PSRAM (CONFIG_MUSE_HATCH=n). There's no room
+ * Muse chat turns on boards without PSRAM (CONFIG_MUSE_VOICE_SESSION=n). There's no room
  * for a second TLS and Noise connection or for MP3 decoding, so turns ride
  * Home Link's own session (muse_link_req_*) and replies are text only:
  * A live POST /chat/subscribe receives NDJSON replies while POST /chat/stream
@@ -96,7 +96,7 @@ typedef enum { T_IDLE, T_TALKING, T_ACK, T_REPLY } phase_t;
 
 typedef struct {
     char text[EV_TEXT];
-    muse_hatch_ev_t type;
+    muse_chat_ev_t type;
 } ev_t;
 
 static SemaphoreHandle_t s_rx_lock;
@@ -938,7 +938,7 @@ static bool received(int slot)
     return done;
 }
 
-static void emit(muse_hatch_ev_t type, const char *text)
+static void emit(muse_chat_ev_t type, const char *text)
 {
     ev_t ev = { .type = type };
     strlcpy(ev.text, text ? text : "", sizeof(ev.text));
@@ -961,7 +961,7 @@ static void fail(const char *why)
     ESP_LOGW(TAG, "turn failed: %s", why);
     end_turn();
     strlcpy(s_turn.error, why, sizeof(s_turn.error));
-    emit(MUSE_HATCH_EV_ERROR, why);
+    emit(MUSE_CHAT_EV_ERROR, why);
 }
 
 /* ---- The note ---- */
@@ -969,10 +969,10 @@ static void fail(const char *why)
 /* Sends the staged PCM as one body chunk; whole chunks are a multiple of 3 bytes, so only the last pads. */
 static bool send_stage(bool last)
 {
-    size_t n = muse_hatch_base64(s_turn.stage, s_turn.stage_len, (char *)s_turn.chunk);
+    size_t n = muse_chat_base64(s_turn.stage, s_turn.stage_len, (char *)s_turn.chunk);
     if (last) {
-        memcpy(s_turn.chunk + n, MUSE_HATCH_NOTE_TAIL, sizeof(MUSE_HATCH_NOTE_TAIL) - 1);
-        n += sizeof(MUSE_HATCH_NOTE_TAIL) - 1;
+        memcpy(s_turn.chunk + n, MUSE_CHAT_NOTE_TAIL, sizeof(MUSE_CHAT_NOTE_TAIL) - 1);
+        n += sizeof(MUSE_CHAT_NOTE_TAIL) - 1;
     }
     s_turn.stage_len = 0;
     return muse_link_req_send(s_stream[RX_NOTE], s_turn.chunk, n, last, SEND_WAIT_MS);
@@ -1022,7 +1022,7 @@ static void on_ack(void)
     if (!related(&s_delta)) memset(&s_delta, 0, sizeof(s_delta));
     xSemaphoreGive(s_rx_lock);
     s_turn.phase = T_REPLY;
-    emit(MUSE_HATCH_EV_SENT, NULL);
+    emit(MUSE_CHAT_EV_SENT, NULL);
 }
 
 static size_t read_at(int64_t now);
@@ -1093,7 +1093,7 @@ static void retract(const char *msg)
                  (unsigned)(s_turn.seen_to[k] - s_turn.seen_from[k]));
         forget_seen(k);
         s_turn.shown[0] = '\0';
-        if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
+        if (!s_turn.text[0]) emit(MUSE_CHAT_EV_REPLY, "");
         return;
     }
 }
@@ -1113,8 +1113,8 @@ static void on_row(row_t *r)
         }
         if (heard[0] && strcmp(heard, "[Voice note]") && !s_turn.heard) {
             char line[EV_TEXT];
-            muse_hatch_tail_words(heard, line, sizeof(line));
-            emit(MUSE_HATCH_EV_HEARD, line);
+            muse_chat_tail_words(heard, line, sizeof(line));
+            emit(MUSE_CHAT_EV_HEARD, line);
             s_turn.heard = true;
         }
         return;
@@ -1217,10 +1217,10 @@ static bool scroll(int64_t now)
     if (!len) return true;   /* its only reply emptied */
     size_t at = read_at(now);
     char line[EV_TEXT];
-    if (muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
+    if (muse_chat_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
         && strcmp(line, s_turn.shown)) {
         strlcpy(s_turn.shown, line, sizeof(s_turn.shown));
-        emit(MUSE_HATCH_EV_REPLY, line);
+        emit(MUSE_CHAT_EV_REPLY, line);
     }
     return at >= len;
 }
@@ -1274,7 +1274,7 @@ static void pump(void)
     if (s_turn.replied) {
         if (scroll(now) && now - s_turn.t_reply > SETTLE_US) {
             end_turn();
-            emit(MUSE_HATCH_EV_DONE, NULL);
+            emit(MUSE_CHAT_EV_DONE, NULL);
         }
     } else if (now - s_turn.t_end > REPLY_TIMEOUT_US) {
         fail(skipped_big ? "REPLY TOO LONG" : early_evicted ? "REPLY BUFFER LIMIT - TRY AGAIN" : "NO REPLY FROM MUSE");
@@ -1283,7 +1283,7 @@ static void pump(void)
 
 /* ---- Public ---- */
 
-void muse_hatch_start(void)
+void muse_chat_start(void)
 {
     s_rx_lock = xSemaphoreCreateMutex();
     s_events = xQueueCreate(8, sizeof(ev_t));
@@ -1292,60 +1292,65 @@ void muse_hatch_start(void)
     s_rx[RX_NOTE].cap = sizeof(ack);
 }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+void muse_chat_status(muse_chat_status_t *out)
 {
     out->vm_id[0] = '\0';   /* Home Link picks the VM */
-    if (!muse_link_hatch_linked()) {
-        out->state = MUSE_HATCH_NOT_SET;
+    if (!muse_link_vm_linked()) {
+        out->state = MUSE_CHAT_NOT_SET;
         strlcpy(out->detail, "Pair in the Muse app", sizeof(out->detail));
     } else if (!muse_wifi_connected()) {
-        out->state = MUSE_HATCH_OFFLINE;
+        out->state = MUSE_CHAT_OFFLINE;
         strlcpy(out->detail, "Waiting for Wi-Fi", sizeof(out->detail));
     } else if (muse_link_req_ready()) {
-        out->state = MUSE_HATCH_REACHABLE;
+        out->state = MUSE_CHAT_REACHABLE;
         strlcpy(out->detail, "Through Home Link, text replies", sizeof(out->detail));
     } else {
-        out->state = MUSE_HATCH_TESTING;
+        out->state = MUSE_CHAT_TESTING;
         strlcpy(out->detail, "Connecting...", sizeof(out->detail));
     }
 }
 
-void muse_hatch_test(void)
+void muse_chat_test(void)
 {
 }
 
-void muse_hatch_config_changed(void)
+void muse_chat_keep_json_hooks(void)
+{
+    /* Nothing to keep: this backend installs no cJSON hooks of its own. */
+}
+
+void muse_chat_config_changed(void)
 {
 }
 
-void muse_hatch_set_resting(bool resting)
+void muse_chat_set_resting(bool resting)
 {
     (void)resting;   /* Link's session does the polling */
 }
 
-const char *muse_hatch_state_name(muse_hatch_state_t state)
+const char *muse_chat_state_name(muse_chat_state_t state)
 {
     switch (state) {
-    case MUSE_HATCH_NOT_SET: return "Not set up";
-    case MUSE_HATCH_OFFLINE: return "Offline";
-    case MUSE_HATCH_UNTESTED: return "Saved";
-    case MUSE_HATCH_TESTING: return "Connecting";
-    case MUSE_HATCH_REACHABLE: return "Connected";
-    case MUSE_HATCH_UNREACHABLE: return "Can't connect";
+    case MUSE_CHAT_NOT_SET: return "Not set up";
+    case MUSE_CHAT_OFFLINE: return "Offline";
+    case MUSE_CHAT_UNTESTED: return "Saved";
+    case MUSE_CHAT_TESTING: return "Connecting";
+    case MUSE_CHAT_REACHABLE: return "Connected";
+    case MUSE_CHAT_UNREACHABLE: return "Can't connect";
     }
     return "";
 }
 
-bool muse_hatch_ready(void)
+bool muse_chat_ready(void)
 {
-    return s_events && muse_link_hatch_linked() && muse_wifi_connected() && muse_link_req_ready();
+    return s_events && muse_link_vm_linked() && muse_wifi_connected() && muse_link_req_ready();
 }
 
-/* muse_hatch_turn_guard(): here the note goes up on the voice task as it's recorded, and the guard is asked before
+/* muse_chat_turn_guard(): here the note goes up on the voice task as it's recorded, and the guard is asked before
  * each part, as Muse's session does. */
 static bool (*s_guard)(void);
 
-void muse_hatch_turn_guard(bool (*wanted)(void))
+void muse_chat_turn_guard(bool (*wanted)(void))
 {
     s_guard = wanted;
 }
@@ -1357,7 +1362,7 @@ static bool guard_says_no(void)
     return true;
 }
 
-void muse_hatch_turn_begin(void)
+void muse_chat_turn_begin(void)
 {
     s_guard = NULL;
     end_turn();
@@ -1367,7 +1372,7 @@ void muse_hatch_turn_begin(void)
     s_turn.review = muse_review_turn();
 #endif
     s_turn.stage = malloc(STAGE_BYTES);
-    s_turn.chunk = malloc(CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL));
+    s_turn.chunk = malloc(CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL));
     if (!s_turn.stage || !s_turn.chunk) {
         fail("OUT OF MEMORY");
         return;
@@ -1379,12 +1384,12 @@ void muse_hatch_turn_begin(void)
         fail("CAN'T REACH MUSE");
         return;
     }
-    muse_hatch_wav_header(s_turn.stage, MIC_RATE);
-    s_turn.stage_len = MUSE_HATCH_WAV_HEADER;
+    muse_chat_wav_header(s_turn.stage, MIC_RATE);
+    s_turn.stage_len = MUSE_CHAT_WAV_HEADER;
     s_turn.phase = T_TALKING;
 }
 
-void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 {
     const uint8_t *p = (const uint8_t *)pcm;
     size_t n = frames * 2;
@@ -1400,11 +1405,11 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
     }
 }
 
-void muse_hatch_turn_end(void)
+void muse_chat_turn_end(void)
 {
     if (s_turn.phase != T_TALKING) {
         /* Failed while recording: that error went to the recording caption. */
-        emit(MUSE_HATCH_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
+        emit(MUSE_CHAT_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
         return;
     }
     if (guard_says_no()) {
@@ -1429,29 +1434,29 @@ void muse_hatch_turn_end(void)
     s_turn.phase = T_ACK;
 }
 
-void muse_hatch_turn_cancel(void)
+void muse_chat_turn_cancel(void)
 {
     end_turn();
     xQueueReset(s_events);
 }
 
-bool muse_hatch_incoming(void)
+bool muse_chat_incoming(void)
 {
     return false;   /* replies come on the turn's own session */
 }
 
-muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
     pump();
     ev_t ev;
     if (xQueueReceive(s_events, &ev, 0) != pdTRUE) {
-        return MUSE_HATCH_EV_NONE;
+        return MUSE_CHAT_EV_NONE;
     }
     strlcpy(text, ev.text, cap);
     return ev.type;
 }
 
-bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+bool muse_chat_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;   /* no speech: the reply's page follows the reading pace */
     size_t len = strlen(s_turn.text);
@@ -1463,7 +1468,7 @@ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         return false;
     }
     size_t at = read_at(esp_timer_get_time());
-    return muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, out, cap);
+    return muse_chat_caption_at(s_turn.text, at < len ? at : len - 1, out, cap);
 }
 
 float muse_turn_progress(size_t played, int *message)
@@ -1473,7 +1478,7 @@ float muse_turn_progress(size_t played, int *message)
     return 0;
 }
 
-size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
+size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms)
 {
     (void)pcm;
     (void)frames;
@@ -1483,7 +1488,7 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     return 0;
 }
 
-size_t muse_hatch_mp3_selftest(int16_t **pcm)
+size_t muse_chat_mp3_selftest(int16_t **pcm)
 {
     *pcm = NULL;
     return 0;

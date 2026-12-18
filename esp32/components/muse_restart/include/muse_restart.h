@@ -168,6 +168,15 @@ void muse_restart(muse_restart_why_t why) __attribute__((noreturn));
  * most, run in the order set; setting one again changes nothing. */
 void muse_restart_set_pre(void (*fn)(void));
 
+/* A wait muse_restart() runs before its pre steps, for work a planned restart
+ * mustn't cut (main/app.c: a device token refresh on the network, whose
+ * rotated pair the token service has issued as the request arrived). It
+ * bounds itself and returns once the work has ended or its bound passed; the
+ * restart goes on either way. One at most: setting another replaces it.
+ * Restarts out of a failure (muse_restart_failure_soon(), a plain
+ * esp_restart()) don't wait. */
+void muse_restart_set_drain(void (*fn)(void));
+
 /* The same from a task pinned to that core (-1: either), delay_ms later (a
  * caller that must return first, such as an RPC handler that answers). False
  * if it can't start, or for a delay over 6 days or a reason not listed above. */

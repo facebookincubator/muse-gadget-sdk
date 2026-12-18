@@ -140,8 +140,12 @@ static int waiter_saw_clear = -1;
  * bit must be clear already (the publisher that set it hasn't run its recheck yet). */
 static void waiter(void) { muse_state_wait_awake(0); waiter_saw_clear = !(bits & BIT0); }
 
-/* What the UI shows now; true if it changed since the last look. */
-static int look(void) { return muse_state_caption(shown, sizeof(shown), &version); }
+/* What the UI shows now (a live face: the pull, then the line on show); true if it changed since the last look. */
+static int look(void) {
+    int changed = muse_state_caption(shown, sizeof(shown), &version);
+    muse_state_caption_shown();
+    return changed;
+}
 static void later(int ms) { now_us += (int64_t)ms * 1000; }
 
 int main(int argc, char **argv) {
@@ -169,13 +173,13 @@ int main(int argc, char **argv) {
         assert(preempt == NULL);
         later(MUSE_HINT_MS * 3);
         assert(look() && strcmp(shown, "NO REPLY FROM MUSE") == 0);
-    } else if (test == 3) {   /* a new hint restarts the clock */
+    } else if (test == 3) {   /* a new hint restarts the clock (it runs from the first look) */
         muse_state_set_hint("SPEAKER ON");
         later(MUSE_HINT_MS - 1000);
         muse_state_set_hint("SPEAKER OFF");
         later(2000);
         assert(look() && strcmp(shown, "SPEAKER OFF") == 0);
-        later(MUSE_HINT_MS);
+        later(MUSE_HINT_MS + 1);
         assert(look() && shown[0] == 0);
     } else if (test == 4) {   /* expiry while nothing looks (asleep) shows up at the next look */
         muse_state_set_hint("PHONE SETUP OFF");
@@ -184,10 +188,13 @@ int main(int argc, char **argv) {
         later(MUSE_HINT_MS * 10);
         muse_state_set_asleep(false);
         assert(look() && shown[0] == 0);
-    } else if (test == 5) {   /* whether a hint is still up */
+    } else if (test == 5) {   /* whether a hint is still up (or still owed to a display) */
         assert(!muse_state_hint_pending());
         muse_state_set_hint("HOLD TO MUTE");
         assert(muse_state_hint_pending());
+        later(MUSE_HINT_MS + 1);
+        assert(muse_state_hint_pending());   /* never pulled: still owed, however long ago it was set */
+        assert(look());
         later(MUSE_HINT_MS + 1);
         assert(!muse_state_hint_pending());
         muse_state_set_hint("HOLD TO MUTE");
@@ -290,6 +297,7 @@ int main(int argc, char **argv) {
         assert(strcmp(shown, "Giữ nút lâu hơn để nói") == 0 && !muse_state_hint_pending());
         uint32_t g = muse_state_set_caption_owned("Goodbye!");
         muse_state_set_hint("HOLD LONGER TO TALK");
+        assert(look());   /* the hint shows, and its clock starts here */
         later(MUSE_HINT_MS + 1);
         assert(look() && shown[0] == 0 && !muse_state_replace_caption(g, "x"));
     } else if (test == 11) {   /* any other caption ends an owner's claim, the same text or a hint too; redraws
@@ -303,6 +311,7 @@ int main(int argc, char **argv) {
         assert(!look());   /* owned, the same text: nothing to redraw either */
         muse_state_set_hint("Goodbye!");   /* a hint of the same text */
         assert(!muse_state_replace_caption(b, "Couldn't power off") && muse_state_hint_pending());
+        assert(!look());   /* the same bytes: no redraw, but the pull starts the hint's clock */
         later(MUSE_HINT_MS + 1);
         assert(look() && shown[0] == 0);   /* the hint's own expiry */
         /* An owned caption set over a pending hint keeps none of its expiry, nor does its replacement. */
@@ -378,6 +387,21 @@ int main(int argc, char **argv) {
         muse_state_set_caption("New reply");
         later(8000);
         assert(look() && !strcmp(shown, "New reply"));
+    } else if (test == 16) {   /* a hint set while something covers the caption line shows for its whole stay,
+                                * however many frames pull the caption meanwhile (review, the menu's tick) */
+        muse_state_set_hint("Set by phone: 40%");
+        for (int i = 0; i < 3; i++) {
+            char out[64];
+            uint32_t v = 0;
+            muse_state_caption(out, sizeof(out), &v);   /* pulled, but never on show */
+            later(MUSE_HINT_MS);
+        }
+        assert(muse_state_hint_pending());
+        assert(look() && strcmp(shown, "Set by phone: 40%") == 0);   /* the cover lifts: still whole */
+        later(MUSE_HINT_MS - 1);
+        assert(!look() && muse_state_hint_pending());
+        later(2);
+        assert(look() && shown[0] == 0 && !muse_state_hint_pending());
     } else {
         return 2;
     }
@@ -462,6 +486,9 @@ class CaptionHint(unittest.TestCase):
 
     def test_a_waiter_woken_by_a_stale_awake_bit_puts_it_right(self):
         self.run_case(14)
+
+    def test_a_hint_set_under_a_cover_shows_for_its_whole_stay(self):
+        self.run_case(16)
 
 
 if __name__ == "__main__":

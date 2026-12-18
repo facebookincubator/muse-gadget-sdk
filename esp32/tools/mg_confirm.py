@@ -33,11 +33,15 @@ serial console:
   built for the bench (MUSE_BENCH=1, CONFIG_MUSE_PAIR_CONFIRM_CONSOLE): the
   console line ">pair.confirm".
 - The Zephyr gadget's bench build (zephyr/overlay-bench.conf): the same line.
+- ESP32 boards without the Muse UI (a Link setup) in a dev build with
+  CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE: the same line, as the setup button's
+  short press.
 
-Both print "@pair.pending" when a confirmation starts waiting, and answer
+All print "@pair.pending" when a confirmation starts waiting, and answer
 ">pair.confirm" with "@pair.confirm confirmed", or "@pair.confirm none" if
-nothing was waiting (never push-to-talk). A release build of either answers
-"@pair.confirm disabled": only the button confirms there. The console is the USB cable, so
+nothing was waiting (never push-to-talk). A release build of the first two answers
+"@pair.confirm disabled": only the button confirms there; a board without the Muse UI
+built without the option doesn't answer. The console is the USB cable, so
 this asks for the same physical access as the button.
 
 The port is opened without touching DTR or RTS (an ESP32's USB serial resets

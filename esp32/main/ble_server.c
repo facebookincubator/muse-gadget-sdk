@@ -275,7 +275,7 @@ static void provision_task(void *arg) {
 static void scan_task(void *arg) {
     if (s_cb.on_wifi_scan) s_cb.on_wifi_scan();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 typedef struct {
@@ -293,7 +293,7 @@ static void ble_ota_task(void *arg) {
     secure_free_str(a->url);
     free(a);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static const char *optional_ota_url(cJSON *root) {
@@ -343,7 +343,7 @@ static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1]
 static void unpair_task(void *arg) {
     if (s_cb.on_unpair) s_cb.on_unpair();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void device_info_task(void *arg) {
@@ -498,7 +498,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         } else if (reply) {
             s_plaintext_status_blocked = true;
             ble_server_send_chunked(reply);
-            free(reply);
+            cJSON_free(reply);
         }
     } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {
         char *plain = NULL;
@@ -535,7 +535,9 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                && !link_pairing_session_confirmed()) {
         ble_server_send_status("error_pairing_confirm_required");
     } else if (decrypted && strcmp(act, "wifi_scan") == 0) {
-        if (xTaskCreate(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
+        // The scan runs while internal RAM is nearly exhausted at pairing
+        // time; the helper routes the stack to PSRAM on opted-in boards.
+        if (helper_task_create(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "device.ota") == 0) {
@@ -562,7 +564,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 }
                 a->session_generation = link_pairing_mark_provisioning_active();
                 if (a->session_generation == 0
-                    || xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
+                    || helper_task_create(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
                     uint32_t generation = a->session_generation;
                     secure_free_str(a->url);
                     free(a);
@@ -571,7 +573,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             }
         }
     } else if (decrypted && strcmp(act, "unpair") == 0) {
-        if (xTaskCreate(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
+        if (helper_task_create(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "provision_v2") != 0) {
@@ -1010,7 +1012,7 @@ static bool send_status(const char *status, const char *reason, uint32_t generat
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
-        free(encrypted);
+        cJSON_free(encrypted);
     } else if (generation != 0 || s_plaintext_status_blocked || !plaintext_status_allowed(status)) {
         ESP_LOGW(TAG, "plaintext status suppressed: %s", status);
     } else {
@@ -1055,7 +1057,7 @@ bool ble_server_send_encrypted_json(const char *json, uint32_t generation) {
     uint32_t record_generation = 0;
     char *encrypted = link_pairing_encrypt_json(json, generation, &record_generation);
     bool sent = encrypted && send_chunked_locked(encrypted, record_generation);
-    free(encrypted);
+    cJSON_free(encrypted);
     xSemaphoreGive(s_tx_mutex);
     return sent;
 }

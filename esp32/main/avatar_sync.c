@@ -43,6 +43,7 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include <sys/stat.h>
 #include "noise_control.h"
 #include "cJSON.h"
@@ -427,7 +428,7 @@ static bool matte_image(image_t *image) {
     return true;
 }
 #endif
-static bool busy(void) {
+static bool busy_with_reserve(size_t reserve) {
     muse_mode_t mode = muse_state_mode(NULL);
 #if CONFIG_MUSE_VIDEO
     if (muse_video_is_open()) return true;
@@ -437,9 +438,10 @@ static bool busy(void) {
 #endif
     return muse_voice_in_call() || mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING ||
            mode == MUSE_MODE_THINKING || image_fetch_busy() ||
-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 48 * 1024 ||
+           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < reserve ||
            !noise_tx_has_dma_headroom(NULL) || !noise_tx_has_contiguous_dma_headroom();
 }
+static bool busy(void) { return busy_with_reserve(48 * 1024); }
 static bool cancelled(unsigned generation) {
     return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
 }
@@ -471,6 +473,32 @@ static void motion_yield_end(void) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_yield(false);
 #endif
+}
+/* A due refresh must be able to park a looping clip before checking the full
+ * internal RAM reserve. Otherwise the S3-18 worker can hold sync below it
+ * indefinitely. On success the caller owns one yield until sync finishes. */
+static bool begin_refresh(int64_t *next) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* The voice, UI and DMA checks first; then internal RAM, which a playing
+     * clip's worker can hold under the reserve (its stack, task and the
+     * decoder's small blocks), so park it rather than wait. With no clip
+     * playing there is nothing to give back: retry as usual. */
+    if (busy_with_reserve(0)) return false;
+    if (busy() && !muse_avatar_motion_playing()) return false;
+    motion_yield_begin();
+    if (busy() || muse_state_asleep()) {
+        motion_yield_end();
+        /* A deferred task deletion or another allocation can leave us short.
+         * Avoid interrupting playback on every pass through the worker. */
+        *next = esp_timer_get_time() + 30000000;
+        return false;
+    }
+#else
+    (void)next;
+    if (busy()) return false;
+    motion_yield_begin();
+#endif
+    return true;
 }
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Matting the still (matte_image) takes its mask and queue at once, the
@@ -572,12 +600,12 @@ static bool binding(uint8_t out[32]) {
             if (strcmp(vm, saved)) config_set_str("avatar_vm", vm);
         } else memcpy(vm, saved, sizeof(vm));
         ok = vm[0] && mbedtls_md_update(&md, (const uint8_t *)vm, strlen(vm) + 1) == 0;
-        muse_settings_hatch_host(value);
+        muse_settings_server_host(value);
         ok = ok && mbedtls_md_update(&md, (const uint8_t *)value, strlen(value) + 1) == 0;
-        muse_settings_hatch_vm(value);
+        muse_settings_vm_id(value);
         ok = ok && mbedtls_md_update(&md, (const uint8_t *)value, strlen(value) + 1) == 0 && mbedtls_md_finish(&md, out) == 0;
     }
-    memset(value, 0, 2048); heap_caps_free(value); mbedtls_md_free(&md);
+    mbedtls_platform_zeroize(value, 2048); heap_caps_free(value); mbedtls_md_free(&md);
     return ok;
 }
 static void cache_clear(void) {
@@ -985,12 +1013,11 @@ static void worker_task(void *arg) {
         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
         connected = online;
         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
-        if (s_have_binding && online && !muse_state_asleep() && !busy() &&
-            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
+        if (s_have_binding && online && !muse_state_asleep() &&
+            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
             atomic_store(&s_status, "Updating");
             bool pending = false;
             unsigned retry_after = 0;
-            motion_yield_begin();
             bool ok = sync_once(generation, &pending, &retry_after);
             motion_yield_end();
             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);

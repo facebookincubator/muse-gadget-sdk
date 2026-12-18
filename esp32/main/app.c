@@ -51,6 +51,9 @@
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE
 #include "sdk_token_console.h"
 #endif
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+#include "pair_confirm_console.h"
+#endif
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
@@ -239,6 +242,12 @@ static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
+// A device token refresh under way, on the network or storing its pair (ensure_access_token_ready_with_gate_held()).
+// The token service takes the refresh token as the request arrives and takes it once more, never twice, so a planned
+// restart (muse_restart(): an update, a setup, the console) waits for it, at most TOKEN_ROTATION_RESTART_WAIT_MS
+// (token_rotation_drain()).
+#define TOKEN_ROTATION_RESTART_WAIT_MS 8000
+static atomic_bool s_token_rotation_in_flight = ATOMIC_VAR_INIT(false);
 // Deferred to the app task: a factory reset and an unpair forget Wi-Fi with the
 // pairing, and a revoked device token unpairs but keeps the device key.
 static atomic_bool s_setup_reset_pending = ATOMIC_VAR_INIT(false);
@@ -1698,11 +1707,23 @@ static bool require_provisioning_pairing_session(uint32_t session_generation) {
     return false;
 }
 
+// Setup stops BLE for good once it's done (the Wi-Fi Link setup): boards that keep BLE for a companion service, a
+// BLE gadget's, or the Muse UI's own (which restarts instead, PAIR_THEN_RESTART) don't.
+#define SETUP_STOPS_BLE (!CONFIG_MUSE_ENABLED && !CONFIG_HOMEHUB_BLE_PERSISTENT && !CONFIG_MUSE_GADGET_BLE_AUDIO)
+
 static void shutdown_ble_task(void *arg) {
     (void)arg;
+#if SETUP_STOPS_BLE
+    // auth_ok is out: BLE goes once the phone has left, or after 1 s at most, and then the VM session may start
+    // (noise_ctrl_hold_start()), so the two never hold internal RAM at once.
+    for (int waited_ms = 0; waited_ms < 1000 && ble_server_has_connection(); waited_ms += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+#else
     vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
     ui_set_ble("off");
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_BLE_PERSISTENT || CONFIG_MUSE_GADGET_BLE_AUDIO
+#if !SETUP_STOPS_BLE
     // A companion service shares the server (Muse's phone setup, musegadgets
     // BLE audio, or the basic service that keeps BLE up beside Wi-Fi): stop
     // setup advertising only, and let the companion advertise slowly.
@@ -1714,6 +1735,7 @@ static void shutdown_ble_task(void *arg) {
 #endif
 #else
     ble_server_full_shutdown();
+    noise_ctrl_release_start();
 #endif
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
@@ -1777,7 +1799,7 @@ static bool finish_staged_commit(const char *why) {
 static void setup_committed(void) {
     atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);
 #if CONFIG_HOMEHUB_VOICE
-    voice_hatch_refresh();
+    voice_chat_refresh();
 #endif
 }
 
@@ -1881,13 +1903,18 @@ static void stop_setup_ble(const char *reason) {
     setup_window_lock_take();
     advance_confirm_generation_locked();
     setup_window_lock_give();
-    if (!s_ble_started) return;
+    if (!s_ble_started) {
+#if SETUP_STOPS_BLE
+        noise_ctrl_release_start();   // nothing to wait for
+#endif
+        return;
+    }
     ESP_LOGI(TAG, "setup complete via %s; stopping BLE", reason);
     if (xTaskCreate(shutdown_ble_task, "ble_stop", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGW(TAG, "failed to start BLE stop task");
         vTaskDelay(pdMS_TO_TICKS(1000));
         ui_set_ble("off");
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_BLE_PERSISTENT || CONFIG_MUSE_GADGET_BLE_AUDIO
+#if !SETUP_STOPS_BLE
         ble_server_stop_advertising(false);
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
         ble_server_set_companion_advertising(true);
@@ -1895,6 +1922,7 @@ static void stop_setup_ble(const char *reason) {
 #endif
 #else
         ble_server_full_shutdown();
+        noise_ctrl_release_start();
 #endif
     }
 }
@@ -2033,9 +2061,19 @@ static bool store_refreshed_pair_unlocked(const char *access_token, const char *
     if (ok) note_access_token_fresh();
     return ok;
 #else
+    // The token service has taken the refresh token this pair replaces (it takes it once more, never twice), so a
+    // write that fails never erases what's stored, as a setup's does: the refresh token goes first, and a cut or a
+    // refused write leaves the old pair, or the new refresh token beside the old access token, which the next
+    // refresh replaces.
     (void)access_expires_at;
     (void)used_refresh;
-    return store_token_pair_unlocked(access_token, refresh_token);
+    if (!access_token || !*access_token || !refresh_token || !*refresh_token) return false;
+    config_erase_key("tok_update");  // a journalled pair would be finished over this one
+    config_erase_key("tok_exp");     // the old pair's access_expires_at
+    bool ok = config_set_str("refresh_token", refresh_token) && config_set_str("access_token", access_token);
+    config_erase_key("auth_token");  // legacy key from early Link firmware
+    if (ok) note_access_token_fresh();
+    return ok;
 #endif
 }
 
@@ -2123,6 +2161,30 @@ static void handle_device_token_revoked_unlocked(const char *context) {
 static void note_device_token_refused_unlocked(const char *context) {
     ESP_LOGW(TAG, "%s: device credentials refused; keeping them", context);
     count_vm_auth_refusal_unlocked();
+}
+
+// A refresh with no answer kept (VM_API_ERR_UNANSWERED): the token service may have rotated the pair, so the stored
+// refresh token may now be one behind, which it takes once more. Sent again at once, on the link that just lost an
+// answer, a second lost answer would leave it two behind and unpair the device: the pair stays as it is, and its
+// next refresh waits out the backoff a refusal starts, a rejected access token's included.
+static void note_device_token_refresh_unanswered_unlocked(void) {
+    ESP_LOGW(TAG, "device token refresh had no answer the device could keep; keeping the pair, refreshing later");
+    count_vm_auth_refusal_unlocked();
+}
+
+// A planned restart's wait for a device token refresh under way (muse_restart_set_drain()): at most
+// TOKEN_ROTATION_RESTART_WAIT_MS, then it restarts anyway; what's stored is whole either way (the journal on a gadget;
+// elsewhere the old pair, or the new refresh token, never neither).
+static void token_rotation_drain(void) {
+    if (!atomic_load(&s_token_rotation_in_flight)) return;
+    ESP_LOGI(TAG, "restart waits up to %d ms for the device token refresh under way", TOKEN_ROTATION_RESTART_WAIT_MS);
+    int64_t until = esp_timer_get_time() + (int64_t)TOKEN_ROTATION_RESTART_WAIT_MS * 1000;
+    while (atomic_load(&s_token_rotation_in_flight) && esp_timer_get_time() < until) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (atomic_load(&s_token_rotation_in_flight)) {
+        ESP_LOGW(TAG, "restarting with the device token refresh still under way");
+    }
 }
 
 static void defer_unpair_after_revocation(void) {
@@ -2330,15 +2392,24 @@ static bool ensure_access_token_ready_with_gate_held(
         ESP_LOGE(TAG, "no node id for these credentials; no refresh");
         goto done;   // never under a guess: the next attempt reads the id again
     }
+    atomic_store(&s_token_rotation_in_flight, true);   // a planned restart waits for it (token_rotation_drain())
     int rc = vm_api_refresh_device_token(NULL, refresh, node_id, &tokens, &method);
     if (rc == 0) {
+        // Stored before anything else: the token service has already used the token it replaces.
         ok = store_refreshed_pair_unlocked(tokens.access_token, tokens.refresh_token,
                                            access_expires_from(tokens.expires_in_s, tokens.server_date_s), refresh);
+        atomic_store(&s_token_rotation_in_flight, false);
         vm_device_tokens_free(&tokens);
         ESP_LOGI(TAG, "device token refresh %s (method=%d)", ok ? "stored" : "not stored", (int)method);
         goto done;
     }
+    atomic_store(&s_token_rotation_in_flight, false);
     vm_device_tokens_free(&tokens);
+    if (rc == VM_API_ERR_UNANSWERED) {
+        note_device_token_refresh_unanswered_unlocked();
+        ok = allow_stale_on_refresh_failure;
+        goto done;
+    }
     if (rc == VM_API_ERR_AUTH || rc == VM_API_ERR_REVOKED) {
         if (allow_stale_on_refresh_failure) {
             ESP_LOGW(TAG, "device token refresh rejected; keeping stale token");
@@ -3199,6 +3270,9 @@ static void on_provision(const char *ssid, const char *password,
     // Checked the VM over its network before the commit (below): its trial
     // ends there; else it runs on after the commit (wifi_trial_tick()).
     bool vm_checked = false;
+#if SETUP_STOPS_BLE
+    bool vm_held = false;   // this setup's VM session waits for BLE to stop (noise_ctrl_hold_start()) until handed on
+#endif
     bool on_trial = false;
     // A trial running from an earlier setup, by its network's name: a setup
     // that fails gives it back.
@@ -3481,6 +3555,14 @@ static void on_provision(const char *ssid, const char *password,
         // Until the commit it isn't the id in use; done: puts that back if the
         // setup fails.
         noise_ctrl_set_node_id(identity_setup_node_id());
+#if SETUP_STOPS_BLE
+        // The session this check starts waits for BLE to stop (shutdown_ble_task): the two don't fit in internal RAM
+        // at once. The check itself (the VM list) runs now, while the phone can still hear how it went.
+        if (s_ble_started) {
+            noise_ctrl_hold_start();
+            vm_held = true;
+        }
+#endif
         int64_t asked_at = esp_timer_get_time();
         if (!connect_preferred_vm_with_gate_held(session_generation)) {
             // Muse asked over this network and not heard at all (a captive
@@ -3548,6 +3630,9 @@ static void on_provision(const char *ssid, const char *password,
         setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
+#if SETUP_STOPS_BLE
+    vm_held = false;   // stop_setup_ble() lets the session go once BLE is down
+#endif
     commit_setup_wifi(&wifi_before, vm_checked);
     joined = false;
     setup_stage_set("done");
@@ -3575,6 +3660,9 @@ static void on_provision(const char *ssid, const char *password,
 #endif  // !CONFIG_MUSE_GADGET_BLE_STANDALONE
 
 done:
+#if SETUP_STOPS_BLE
+    if (vm_held) noise_ctrl_release_start();   // a failed setup's session (if any) needn't wait
+#endif
     atomic_store(&s_setup_credentials_on_trial, false);   // committed, or its failure cleaned up
     // A setup that saved its network and then didn't commit (a committed one
     // has no copy left): the saved networks go back to what they were, and so
@@ -3626,7 +3714,7 @@ static bool send_cached_scan_to_client(void) {
     if (!json) return false;
 
     bool sent = ble_server_send_encrypted_json(json, session_generation);
-    free(json);
+    cJSON_free(json);
     return sent;
 }
 
@@ -3998,7 +4086,7 @@ static void on_get_device_info(void) {
     cJSON_Delete(root);
     if (json) {
         ble_server_send_chunked(json);
-        free(json);
+        cJSON_free(json);
     }
 }
 
@@ -5348,6 +5436,9 @@ static void on_pairing_client_finished(uint32_t session_generation) {
     ui_set_status("confirm_required");
     led_status_set_state(LED_STATE_PAIRING_CONFIRM_REQUIRED);
     setup_window_lock_give();
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    pair_confirm_console_pending();   // a test rig answers ">pair.confirm"
+#endif
     if (config_setup_complete()) {
         ble_server_resetup_prompt_shown();   // the next hello on this link waits 10 s for another
     }
@@ -5583,6 +5674,21 @@ static void on_button_short_press(void) {
 
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
 }
+
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+// The button's pairing branch above, for a test rig's console: the press is taken as now, so it confirms only a
+// prompt already armed, as a press that began after it would.
+const char *app_console_pair_confirm(void) {
+    if (!link_pairing_confirmation_required()) return "not_waiting";
+    if (!ble_server_has_connection()) return "no_session";
+    if (config_setup_state() == CONFIG_SETUP_UNKNOWN) return "setup_unreadable";
+    uint32_t session_generation = link_pairing_confirm_active_session(esp_timer_get_time());
+    if (!session_generation) return "not_confirmed";
+    notify_pairing_confirmed(session_generation);
+    ESP_LOGI(TAG, "console pair.confirm confirmed active pairing session");
+    return "confirmed";
+}
+#endif
 
 #if !CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_AUDIO
 // A Muse Gadget's setup prompt takes the button's press at its down edge
@@ -6203,7 +6309,7 @@ typedef struct {
     muse_device_auth_t *auth;
     bool ok;
     TaskHandle_t waiter;
-} hatch_vm_request_t;
+} vm_credentials_request_t;
 
 // Muse's sessions on the paired VM authenticate like the device's control session:
 // a keyed device hands over its device key so Muse runs the device-key
@@ -6243,8 +6349,8 @@ static const vm_info_t *find_vm_by_id(const vm_info_t *vms, int count, const cha
 // (the caller's may be in PSRAM) unless code and rodata run from PSRAM and the
 // board puts setup task stacks there (helper_task.h): with live calls on, the
 // StopWatch has no 8 KB internal block left once Wi-Fi and Link are up.
-static void hatch_vm_task(void *arg) {
-    hatch_vm_request_t *req = arg;
+static void vm_credentials_task(void *arg) {
+    vm_credentials_request_t *req = arg;
     if (config_is_provisioned() && operation_gate_take(pdMS_TO_TICKS(15000), "Muse VM lookup")) {
         vm_info_t vms[VM_API_MAX_VMS];
         char bound_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
@@ -6295,19 +6401,19 @@ static void hatch_vm_task(void *arg) {
     helper_task_delete(NULL);
 }
 
-bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+bool app_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth) {
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
     // No NVS read here: the caller (Muse chat) may run on a PSRAM stack, and a
     // flash read there asserts on boards that disable the cache for it (Voice
-    // PE). hatch_vm_task checks config_is_provisioned() on its own stack.
-    hatch_vm_request_t req = {
+    // PE). vm_credentials_task checks config_is_provisioned() on its own stack.
+    vm_credentials_request_t req = {
         .want_vm = want_vm, .vm_id = vm_id, .id_cap = id_cap,
         .vm_name = vm_name, .name_cap = name_cap, .host = host, .host_cap = host_cap,
         .auth = auth, .waiter = xTaskGetCurrentTaskHandle(),
     };
-    if (helper_task_create(hatch_vm_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
+    if (helper_task_create(vm_credentials_task, "muse_vm", 8192, &req, 4, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Muse VM lookup: no memory for its task");
         return false;
     }
@@ -6949,6 +7055,7 @@ void app_run(void) {
     s_heartbeat_wake = xSemaphoreCreateBinary();
 #endif
     vm_api_on_answer(wifi_mgr_note_answer);   // an answer over a network on trial keeps it (wifi_trial_tick())
+    muse_restart_set_drain(token_rotation_drain);   // planned restarts wait for a token refresh under way
     wifi_mgr_on_link_up(heartbeat_wake);
 #if CONFIG_MUSE_ENABLED
     muse_glue_storage_ready();
@@ -6990,6 +7097,9 @@ void app_run(void) {
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE && !CONFIG_MUSE_ENABLED
     // Muse boards' own console takes the command (muse_glue_start).
     sdk_token_console_start();
+#endif
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    pair_confirm_console_start();
 #endif
 
     if (!led_status_init()) {

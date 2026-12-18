@@ -41,14 +41,14 @@ void muse_session_call_reset(int64_t id);
 bool muse_session_call_connect(void);
 /* Any task: wakes the session task to look at the call's commands. */
 void muse_session_call_wake(void);
-/* Registers the device on the call's connection for the start gen (muse_call_register.h), once per start; true while
- * the call should wait for the answer (bounded), false once it may be placed (registered, refused, unanswered, or
- * nothing to register). */
+/* With CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER: registers the device on the call's connection for the start gen
+ * (muse_call_register.h), once per start; true while the call should wait for the answer (bounded), false once it may
+ * be placed (registered, refused, unanswered, or nothing to register). */
 bool muse_session_call_register(uint32_t gen);
 
 /* ---- muse_voice_call.cpp, for the session ---- */
 
-/* From muse_hatch_start(): queues and buffers. */
+/* From muse_chat_start(): queues and buffers. */
 bool muse_voice_call_init(void);
 /* Each pass of the session loop, connected or not. False: the connection has
  * to go, because a send failed or Muse didn't confirm an end-call (dropping

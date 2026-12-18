@@ -47,29 +47,23 @@ boards share that ID; verify the board and port before flashing.
 ### 1. Configure your SDK Token
 
 Get a Muse Gadgets SDK Token from
-[Muse Gadgets](https://gadgets.muse.ai/settings/sdk-tokens). Either set it in
-the build configuration, as below, or flash without one and send it over the
-serial console afterwards (`>sdk_token=mgst_…`, see the
+[Muse Gadgets](https://gadgets.muse.ai/settings/sdk-tokens). Either put it in
+its own file, as below, or flash without one and send it over the serial
+console afterwards (`>sdk_token=mgst_…`, see the
 [SDK instructions](../README.md)). You do not need to edit any C source file.
 
-To set it in the build configuration, run the following command on one line in
-an activated ESP-IDF terminal (Windows, macOS or Linux):
-
-```sh
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" menuconfig
-```
-
-Open **ESP32 Device SDK > Muse Gadgets SDK token**, enter your Token, save,
-and exit. The setting is stored in the ignored file
-`build-muse-dfrobot-unihiker-k10/sdkconfig`. If editing that generated file
-directly, replace the placeholder below with your own Token:
+The file is `~/.config/muse-gadgets/sdkconfig.sdk_token`
+(`%USERPROFILE%\.config\muse-gadgets\sdkconfig.sdk_token` on Windows), readable
+only by you, holding one line with your own Token in place of the placeholder:
 
 ```ini
 CONFIG_GADGET_SDK_TOKEN="mgst_YOUR_TOKEN"
 ```
 
-A Token set this way is embedded in the application binary. Keep it out of
-board overlays and commits, and keep binaries containing your personal Token
+`tools/muse/board.sh` adds it; a build by hand adds it last to
+`SDKCONFIG_DEFAULTS` (Build, below). Never put it in `menuconfig`, the build's
+`sdkconfig`, a board overlay or a commit. A Token added this way is embedded in
+the application binary: keep binaries containing your personal Token
 private. A build without a Token compiles with a warning and needs one sent
 over serial before it can pair.
 
@@ -84,7 +78,7 @@ tools/muse/board.sh build k10
 On Windows, run this command on one line in an activated IDF PowerShell:
 
 ```powershell
-idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10" build
+idf.py -B build-muse-dfrobot-unihiker-k10 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-muse-dfrobot-unihiker-k10/sdkconfig "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-dfrobot-unihiker-k10;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token" build
 ```
 
 ### 3. Flash

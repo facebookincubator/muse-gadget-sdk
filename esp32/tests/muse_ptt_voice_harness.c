@@ -133,6 +133,9 @@ static muse_mode_t mode;
 static int mode_sets;
 static int64_t first_mode_us = -1;
 static char caption[400];
+static char caption_after_cue[400], caption_after_hint[400];   /* scenarios 29, 230, 231 */
+static bool say_again_event;   /* scenarios 29, 230, 231: Muse dropped the hold's input */
+static bool say_again_scenario(void) { return scenario==29 || scenario==230 || scenario==231; }
 static jmp_buf finish;
 static int injected_pending;   /* 1: an injected press is held back, delivered by deliver_injected() */
 static muse_input_event_t injected;
@@ -213,6 +216,10 @@ void muse_state_set_progress(float v) {
 void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
+uint32_t muse_state_set_caption_owned(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    return 1;
+}
 static uint32_t hint_ms;
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
 void muse_state_set_hint_for(const char *text,uint32_t ms) { hint_ms=ms; muse_state_set_hint(text); }
@@ -258,25 +265,25 @@ static int64_t call_asked_us;   /* 229 */
 static bool dup_sent;
 void muse_wifi_apply(void) { ++wifi_applies; }
 void muse_wifi_power(muse_wifi_power_t p) { (void)p; }
-bool muse_hatch_ready(void) { return ready; }
-void muse_hatch_status(muse_hatch_status_t *s) { s->state=ready?MUSE_HATCH_REACHABLE:MUSE_HATCH_OFFLINE; }
-void muse_hatch_set_resting(bool v) { (void)v; }
+bool muse_chat_ready(void) { return ready; }
+void muse_chat_status(muse_chat_status_t *s) { s->state=ready?MUSE_CHAT_REACHABLE:MUSE_CHAT_OFFLINE; }
+void muse_chat_set_resting(bool v) { (void)v; }
 void muse_audio_power(bool v) { (void)v; }
 void muse_audio_selftest(void) {}
 void muse_audio_chirp(int v) { (void)v; }
-void muse_audio_write_end(void) {}   /* the speech chain's tail (hatch_reply) */
+void muse_audio_write_end(void) {}   /* the speech chain's tail (chat_reply) */
 void muse_audio_loopback_test(int v) { (void)v; }
-size_t muse_hatch_mp3_selftest(int16_t **p) { *p=NULL; return 0; }
+size_t muse_chat_mp3_selftest(int16_t **p) { *p=NULL; return 0; }
 float muse_audio_dbfs(const int16_t *p,size_t n) { (void)n; return (float)p[0]/100-50; }
 float muse_audio_level(const int16_t *p,size_t n) { assert(n); return (float)p[0]/1000; }
 
 /* Scripted turn events (resend scenarios), arriving once the note has all
- * gone (muse_hatch_turn_end): each ERROR carries its failure. */
-static struct { muse_hatch_ev_t ev; muse_chat_fail_t fail; const char *text; } ev_script[32];
+ * gone (muse_chat_turn_end): each ERROR carries its failure. */
+static struct { muse_chat_ev_t ev; muse_chat_fail_t fail; const char *text; } ev_script[32];
 static int ev_script_n, ev_script_at, ev_script_gate;
 static muse_chat_fail_t last_fail;
 static int turn_ends, turn_cancels;
-static void script(muse_hatch_ev_t ev, muse_chat_fail_t fail, const char *text) {
+static void script(muse_chat_ev_t ev, muse_chat_fail_t fail, const char *text) {
     assert(ev_script_n<32);
     ev_script_gate=turn_ends;
     ev_script[ev_script_n].ev=ev; ev_script[ev_script_n].fail=fail; ev_script[ev_script_n++].text=text;
@@ -291,14 +298,14 @@ static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
 static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89 || scenario==92; }
 static bool (*turn_guard)(void);
-void muse_hatch_turn_begin(void) {
+void muse_chat_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE; turn_guard=NULL;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
     if(toggle_records() || (scenario>=160 && scenario<=163) || unit_note()) return;
     if(scenario>=20) longjmp(finish,2);
     assert(!"PTT opened a note");
 }
-void muse_hatch_turn_audio(const int16_t *p,size_t n) {
+void muse_chat_turn_audio(const int16_t *p,size_t n) {
     if(verify_pcm) {
         assert(note_frames+n<=MAX_FRAMES);
         memcpy(uploaded_pcm+note_frames,p,n*sizeof(*p));
@@ -306,33 +313,33 @@ void muse_hatch_turn_audio(const int16_t *p,size_t n) {
     note_frames+=n; note_burst+=n;
     if(note_burst>note_max_burst) note_max_burst=note_burst;
 }
-size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
-    (void)ms; muse_hatch_turn_audio(p,n); return n;
+size_t muse_chat_turn_audio_wait(const int16_t *p,size_t n,int ms) {
+    (void)ms; muse_chat_turn_audio(p,n); return n;
 }
-void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
-/* muse_hatch_turn_guard: what the session asks before each part (turn_guard, above) */
-void muse_hatch_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
-void muse_hatch_turn_cancel(void) { ++turn_cancels; }
+void muse_chat_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
+/* muse_chat_turn_guard: what the session asks before each part (turn_guard, above) */
+void muse_chat_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
+void muse_chat_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==52) && !late_replies++; }
-/* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
-static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
-static const char *hatch_end_text = "";
-muse_hatch_ev_t muse_hatch_turn_event(char *p,size_t n) {
+bool muse_chat_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==52) && !late_replies++; }
+/* One scripted way for chat_reply() to end, arriving after a long turn (142). */
+static muse_chat_ev_t chat_end = MUSE_CHAT_EV_NONE;
+static const char *chat_end_text = "";
+muse_chat_ev_t muse_chat_turn_event(char *p,size_t n) {
     if(ev_script_at<ev_script_n && turn_ends>ev_script_gate) {
         const char *text=ev_script[ev_script_at].text;   /* never NULL; GCC without ASan can't tell */
         snprintf(p,n,"%s",text?text:"");
-        if(ev_script[ev_script_at].ev==MUSE_HATCH_EV_ERROR) last_fail=ev_script[ev_script_at].fail;
+        if(ev_script[ev_script_at].ev==MUSE_CHAT_EV_ERROR) last_fail=ev_script[ev_script_at].fail;
         return ev_script[ev_script_at++].ev;
     }
-    muse_hatch_ev_t ev=hatch_end;
-    if(ev==MUSE_HATCH_EV_NONE) return ev;
-    hatch_end=MUSE_HATCH_EV_NONE;
+    muse_chat_ev_t ev=chat_end;
+    if(ev==MUSE_CHAT_EV_NONE) return ev;
+    chat_end=MUSE_CHAT_EV_NONE;
     clock_us += 200*1000000LL;   /* well past any sleep timeout since the last poke */
-    snprintf(p,n,"%s",hatch_end_text);
+    snprintf(p,n,"%s",chat_end_text);
     return ev;
 }
-bool muse_hatch_turn_caption(size_t x,char *p,size_t n) { (void)x;(void)p;(void)n;return false; }
+bool muse_chat_turn_caption(size_t x,char *p,size_t n) { (void)x;(void)p;(void)n;return false; }
 float muse_turn_progress(size_t played,int *message) {
     (void)played;
     if (!ring_script) { *message=-1; return 0; }
@@ -340,11 +347,11 @@ float muse_turn_progress(size_t played,int *message) {
     static const float fractions[]={0,.2f,.1f,1.f,.1f,.4f,.4f};
     return fractions[reply_step < 7 ? reply_step : 6];
 }
-size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
+size_t muse_chat_turn_read(int16_t *p,size_t n,int ms) {
     (void)ms;
     if (scenario==92) {   /* the turn fails a few polls in, before Muse has the note */
         static int reads;
-        if (++reads==3) { hatch_end=MUSE_HATCH_EV_ERROR; hatch_end_text="LOST CONNECTION TO MUSE"; }
+        if (++reads==3) { chat_end=MUSE_CHAT_EV_ERROR; chat_end_text="LOST CONNECTION TO MUSE"; }
         return 0;
     }
     if (!ring_script) return 0;
@@ -353,7 +360,7 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     else if (scenario==52) {   /* a waking tap (100 ms) on the talk key while a late reply plays */
         static int tapped;
         if (!tapped++) { post(MUSE_PTT_DOWN,true); up_at_us=clock_us+100000; }
-        else if (tapped > 20) hatch_end=MUSE_HATCH_EV_DONE;
+        else if (tapped > 20) chat_end=MUSE_CHAT_EV_DONE;
     } else if (scenario>=87 && scenario<=90) {
         /* a call asked for mid-reply (88: of an older input epoch; 90: a press right after it); the reply would end
          * a while later */
@@ -362,10 +369,10 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
             muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch()-(scenario==88),.at_us=clock_us};
             xQueueSend(&queue,&e,0);
             if (scenario==90) post(MUSE_PTT_DOWN,false);
-        } else if (after_call > 20) hatch_end=MUSE_HATCH_EV_DONE;
+        } else if (after_call > 20) chat_end=MUSE_CHAT_EV_DONE;
     } else {
-        hatch_end=scenario==145 ? MUSE_HATCH_EV_ERROR : MUSE_HATCH_EV_DONE;
-        hatch_end_text=scenario==144 ? "REPLY INCOMPLETE" : scenario==145 ? "LOST CONNECTION TO MUSE" : "";
+        chat_end=scenario==145 ? MUSE_CHAT_EV_ERROR : MUSE_CHAT_EV_DONE;
+        chat_end_text=scenario==144 ? "REPLY INCOMPLETE" : scenario==145 ? "LOST CONNECTION TO MUSE" : "";
     }
     return 0;
 }
@@ -395,7 +402,7 @@ bool muse_voice_call_working(void) { return working; }
 void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
     *s=(muse_voice_call_ptt_status_t){.connecting=!ready_event,.live=ready_event,.talking=held,
         .capture=held&&!need_end&&!hold_status,.hold=hold_status,
-        .sending=delivered>0 && frame<(scenario==1?18:14),.heard=scenario==1,
+        .sending=delivered>0 && frame<(scenario==1?18:14),.heard=scenario==1 || (say_again_scenario() && !say_again_event),
         .reply_done=reply_done,.working=working};
 }
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
@@ -471,8 +478,11 @@ muse_voice_call_ev_t muse_voice_call_event_detail(char *p,size_t n,bool *local) 
     if (scenario>=12 && scenario<=14 && frame==4 && !ended_event) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
+    if(say_again_scenario() && frame==(scenario==231?22:15) && !say_again_event) {
+        say_again_event=true; return MUSE_VOICE_CALL_EV_SAY_AGAIN;
+    }
     if (!ended_event && ((need_end && scenario!=7) ||
-                         (frame>=(scenario==1?22:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221?120:16) &&
+                         (frame>=(scenario==1?22:scenario==29?300:scenario==230||scenario==231?60:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221?120:16) &&
                           scenario!=7) ||
                          (scenario==3 && frame==2))) {
         *local=need_end;
@@ -522,6 +532,25 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
 #endif
     if(scenario==217 && frame==30) push(MUSE_PTT_UP);
+    if(scenario==29) {   /* a hold Muse drops (input_suppressed): the cue, then READY's caption */
+        if(frame==2) push(MUSE_PTT_UP);
+        if(frame==20) snprintf(caption_after_cue,sizeof(caption_after_cue),"%s",caption);
+        if(frame==280) snprintf(caption_after_hint,sizeof(caption_after_hint),"%s",caption);
+    }
+    if(scenario==230) {   /* the cue, then a new press within its few seconds */
+        if(frame==2) push(MUSE_PTT_UP);
+        if(frame==20) snprintf(caption_after_cue,sizeof(caption_after_cue),"%s",caption);
+        if(frame==30) push(MUSE_PTT_DOWN);
+        if(frame==32) snprintf(caption_after_hint,sizeof(caption_after_hint),"%s",caption);
+        if(frame==34) push(MUSE_PTT_UP);
+    }
+    if(scenario==231) {   /* the cue arrives mid-hold */
+        if(frame==2) push(MUSE_PTT_UP);
+        if(frame==20) push(MUSE_PTT_DOWN);
+        if(frame==24) snprintf(caption_after_cue,sizeof(caption_after_cue),"%s",caption);
+        if(frame==26) push(MUSE_PTT_UP);
+        if(frame==28) snprintf(caption_after_hint,sizeof(caption_after_hint),"%s",caption);
+    }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -806,7 +835,7 @@ int main(int argc,char **argv) {
             queue.n=0;
             static const int64_t waits[]={15,30,60,60,60,60,60,60,60,60};
             for(int i=0;i<10;i++) {
-                script(MUSE_HATCH_EV_ERROR,MUSE_CHAT_FAIL_RETRY,"CAN'T REACH MUSE");
+                script(MUSE_CHAT_EV_ERROR,MUSE_CHAT_FAIL_RETRY,"CAN'T REACH MUSE");
                 assert(!send_held(i%2));
                 assert(s_held_count==1 && s_held[0].tries==i+2);
                 assert(s_next_send_us==clock_us+waits[i]*1000000);
@@ -814,8 +843,8 @@ int main(int argc,char **argv) {
             assert(!strcmp(caption,"IDLE") && mode_sets==sets);   /* nothing on screen */
             (void)held_due();
             assert(muse_voice_notes_waiting());   /* from the last half hour: worth keeping Wi-Fi up for */
-            script(MUSE_HATCH_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
-            script(MUSE_HATCH_EV_DONE,MUSE_CHAT_FAIL_NONE,"");
+            script(MUSE_CHAT_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
+            script(MUSE_CHAT_EV_DONE,MUSE_CHAT_FAIL_NONE,"");
             assert(!send_held(false));
             assert(!s_held_count && !s_next_send_us && !strcmp(caption,"Saved note sent"));
             assert(!muse_voice_notes_waiting());   /* the last one landed: nothing to wait for */
@@ -829,7 +858,7 @@ int main(int argc,char **argv) {
             };
             for(int i=0;i<2;i++) {
                 REC(5,true); hold_rec(true);
-                script(MUSE_HATCH_EV_ERROR,ways[i].fail,"MUSE DIDN'T TAKE IT");
+                script(MUSE_CHAT_EV_ERROR,ways[i].fail,"MUSE DIDN'T TAKE IT");
                 assert(!send_held(ways[i].asleep));
                 assert(!s_held_count && !strcmp(caption,ways[i].caption));
             }
@@ -851,7 +880,7 @@ int main(int argc,char **argv) {
             };
             for(int i=0;i<4;i++) {
                 REC(5,ways[i].live);
-                if(ways[i].live) script(MUSE_HATCH_EV_ERROR,ways[i].fail,"LOST CONNECTION TO MUSE");
+                if(ways[i].live) script(MUSE_CHAT_EV_ERROR,ways[i].fail,"LOST CONNECTION TO MUSE");
                 assert(!finish_note());
                 assert(!s_rec && s_held_count==ways[i].held && !strcmp(caption,ways[i].caption));
             }
@@ -1358,17 +1387,17 @@ int main(int argc,char **argv) {
          * long turn ends (the reply done, a capped REPLY INCOMPLETE, an
          * error), the idle clock is fresh when the mode becomes IDLE, so the
          * caption gets a full sleep timeout instead of blanking at once. */
-        static const struct { muse_hatch_ev_t ev; const char *text; } ways[] = {
-            {MUSE_HATCH_EV_DONE, ""},
-            {MUSE_HATCH_EV_DONE, "REPLY INCOMPLETE"},
-            {MUSE_HATCH_EV_ERROR, "NO REPLY FROM MUSE"},
+        static const struct { muse_chat_ev_t ev; const char *text; } ways[] = {
+            {MUSE_CHAT_EV_DONE, ""},
+            {MUSE_CHAT_EV_DONE, "REPLY INCOMPLETE"},
+            {MUSE_CHAT_EV_ERROR, "NO REPLY FROM MUSE"},
         };
         for (size_t i=0; i<sizeof(ways)/sizeof(ways[0]); i++) {
-            hatch_end=ways[i].ev; hatch_end_text=ways[i].text;
+            chat_end=ways[i].ev; chat_end_text=ways[i].text;
             idle_clock_at_idle=-1;
             bool done_delivered;
-            assert(!hatch_reply(&done_delivered, "Sending voice note", true));
-            assert(done_delivered==(ways[i].ev==MUSE_HATCH_EV_DONE));
+            assert(!chat_reply(&done_delivered, "Sending voice note", true));
+            assert(done_delivered==(ways[i].ev==MUSE_CHAT_EV_DONE));
             if (!ways[i].text[0]) {
                 /* A finished reply stays THINKING; voice_task then goes idle. */
                 assert(mode==MUSE_MODE_THINKING && idle_clock_at_idle==-1);
@@ -1386,7 +1415,7 @@ int main(int argc,char **argv) {
          * 300 ms, and a press still interrupts it (147). */
         ring_script=true;
         bool received;
-        assert(hatch_reply(&received, "Sending voice note", true)==(scenario==146 || scenario==147));
+        assert(chat_reply(&received, "Sending voice note", true)==(scenario==146 || scenario==147));
         assert(ring_values[0]==0); /* Clear the previous recording's value. */
         assert(ring_values[1]==.2f && ring_values[2]==.2f); /* Revised estimate can't rewind. */
         assert(ring_values[3]==.99f && ring_values[4]==.99f); /* Next message keeps the ring near completion. */
@@ -1608,7 +1637,7 @@ int main(int argc,char **argv) {
         assert(!finish_note());
         assert(!s_rec && s_held_count==1 && s_call_kept);
         s_rec=calloc(MAX_FRAMES,sizeof(*s_rec)); s_rec_n=2*MUSE_AUDIO_RATE; s_sent=s_rec_n; s_live=s_tried=true;
-        script(MUSE_HATCH_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
+        script(MUSE_CHAT_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
         assert(finish_note());
         assert(!s_rec && s_held_count==1);
         return 0;
@@ -1982,7 +2011,7 @@ int main(int argc,char **argv) {
     if(scenario==0) {
         push(MUSE_PTT_DOWN); push(MUSE_PTT_UP);
         bool delivered_note;
-        assert(hatch_reply(&delivered_note, "Sending voice note", true));
+        assert(chat_reply(&delivered_note, "Sending voice note", true));
         assert(queue.n==1 && queue.items[0].type==MUSE_PTT_UP);
         run_call(true,0);
         assert(starts==1 && delivered>0 && delivered<=6 && !held && !notes);
@@ -2086,6 +2115,33 @@ int main(int argc,char **argv) {
         return 0;
     }
 #endif
+    if(scenario==29) {
+        /* Muse dropped the hold's input: no more waiting for a reply (READY),
+         * the caller is asked to say it again, and after a few seconds READY's
+         * own caption comes back. */
+        run_call(true,0);
+        assert(say_again_event && views[14]==MUSE_VOICE_VIEW_THINKING);
+        assert(views[16]==MUSE_VOICE_VIEW_READY && views[100]==MUSE_VOICE_VIEW_READY);
+        assert(!strcmp(caption_after_cue,"Missed that. Say it again."));
+        assert(!strcmp(caption_after_hint,"Hold yellow to talk"));
+        assert(!ends && !held && !muse_voice_in_call());
+        return 0;
+    }
+    if(scenario==230 || scenario==231) {
+        /* 230: a new press clears the cue at once. 231: a cue mid-hold shows
+         * during that hold and stays after its release. */
+        run_call(true,0);
+        assert(say_again_event && !ends && !held && !muse_voice_in_call());
+        assert(!strcmp(caption_after_cue,"Missed that. Say it again."));
+        if(scenario==230) {
+            assert(views[32]==MUSE_VOICE_VIEW_LISTENING);
+            assert(!strcmp(caption_after_hint,"Hold yellow to talk"));
+        } else {
+            assert(views[24]==MUSE_VOICE_VIEW_LISTENING && views[40]==MUSE_VOICE_VIEW_READY);
+            assert(!strcmp(caption_after_hint,"Missed that. Say it again."));
+        }
+        return 0;
+    }
     if(scenario==141) {
         /* The goodbye a remote end plays: 3 s of it before the delayed
          * ENDED event, not a 2 s tail. */

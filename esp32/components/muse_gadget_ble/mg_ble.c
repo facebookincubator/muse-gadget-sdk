@@ -48,6 +48,7 @@
 #include "muse_local_press.h"
 #endif
 #include "host/ble_gap.h"
+#include "mbedtls/platform_util.h"
 #include "mg_link_answer.h"
 #include "mg_link_close.h"
 #include "host/ble_gatt.h"
@@ -2895,6 +2896,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     }
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, len, &n) != 0) {
+        mbedtls_platform_zeroize(buf, len);
         free(buf);
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -2906,6 +2908,7 @@ static int mg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         mg_unlock();
     }
     if (xQueueSend(s_events, &ev, 0) != pdTRUE) {
+        mbedtls_platform_zeroize(buf, len);
         free(buf);   /* the worker is swamped; like a lost write-without-response */
     }
     return 0;
@@ -5216,7 +5219,7 @@ static void worker(void *arg)
                 if (ev.conn_gen != s_conn_gen || s_conn == BLE_HS_CONN_HANDLE_NONE) {
                     /* Written on a connection that has since ended: never run against the next one. */
                     mg_unlock();
-                    memset(ev.data, 0, ev.len);
+                    mbedtls_platform_zeroize(ev.data, ev.len);
                     free(ev.data);
                     break;
                 }
@@ -5228,7 +5231,7 @@ static void worker(void *arg)
                 log_output_note();
                 link_check();   /* push-to-talk on or off */
                 mg_unlock();
-                memset(ev.data, 0, ev.len);
+                mbedtls_platform_zeroize(ev.data, ev.len);   /* a write's bytes (tokens, proofs) */
                 free(ev.data);
                 break;
             case EV_CLIP:

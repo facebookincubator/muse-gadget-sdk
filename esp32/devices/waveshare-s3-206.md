@@ -49,8 +49,8 @@ tools/muse/board.sh build s3-206        # -> build-muse-waveshare-s3-206/muse-ga
 tools/muse/board.sh flash s3-206        # finds the port by its USB serial number (the chip's MAC)
 ```
 
-Set `CONFIG_GADGET_SDK_TOKEN` in `build-muse-waveshare-s3-206/sdkconfig`
-before building (see `../AGENTS.md`). The build uses `devices/sdkconfig.muse` and
+Put your SDK token in its own file before building (see `../AGENTS.md`,
+Build). The build uses `devices/sdkconfig.muse` and
 `devices/sdkconfig.muse-waveshare-s3-206` with `partitions_muse.csv`. The
 console and flashing both go through the chip's own USB port.
 

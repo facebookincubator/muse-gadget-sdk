@@ -518,6 +518,10 @@ int cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const i
     return ok;
 }
 
+void *cJSON_malloc(size_t size) {
+    return malloc(size);
+}
+
 void cJSON_free(void *object) {
     free(object);
 }

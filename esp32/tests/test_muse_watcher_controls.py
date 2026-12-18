@@ -318,7 +318,8 @@ typedef enum { MUSE_MODE_IDLE = 1, MUSE_MODE_ERROR = 5 } muse_mode_t;
 static muse_mode_t mode = MUSE_MODE_IDLE;
 static char caption[64];
 static muse_mode_t muse_state_mode(float *since) { (void)since; return mode; }
-static void muse_state_set_caption(const char *text) { strlcpy(caption, text, sizeof(caption)); }
+__attribute__((unused)) static void muse_state_set_caption(const char *text) { strlcpy(caption, text, sizeof(caption)); }
+__attribute__((unused)) static uint32_t muse_state_set_caption_owned(const char *text) { strlcpy(caption, text, sizeof(caption)); return 1; }
 static void set_asleep(bool value, const char *why) { (void)why; asleep = value; }
 typedef enum { MUSE_PTT_DOWN, MUSE_PTT_UP } muse_ptt_t;
 static void post(muse_ptt_t type, bool wake) {

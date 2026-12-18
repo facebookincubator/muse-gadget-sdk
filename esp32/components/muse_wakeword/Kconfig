@@ -28,8 +28,8 @@ menu "Muse wake word"
         depends on SPIRAM && !MUSE_UI_FREEINK
         depends on MUSE_ENABLED || !MUSE_GADGET_BLE_AUDIO
         # Screenless Link voice boards: only those whose status light shows
-        # that it's listening (the LED ring or the reSpeaker Lite's LED).
-        depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800
+        # that it's listening (an LED ring or the reSpeaker Lite's LED).
+        depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1
         default n
         help
             Saying "Hey Muse" starts the same voice note as holding the
@@ -38,8 +38,8 @@ menu "Muse wake word"
             quick menu, or "wake.on" over serial, which the web flasher's
             Device settings sends), so flashing this firmware never starts
             listening on its own. On the full UI no board overlay enables
-            it; the screenless reSpeaker XVF3800 profile compiles it in,
-            still off until that opt-in. On Link voice boards it isn't
+            it; the screenless reSpeaker XVF3800 and Satellite1 profiles
+            compile it in, still off until that opt-in. On Link voice boards it isn't
             offered with the musegadgets BLE audio server (hands-free turns
             go to Muse over Wi-Fi), and only on boards with a status light.
 

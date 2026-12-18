@@ -171,7 +171,7 @@ void led_status_show_volume(int percent) { (void)percent; }
 bool config_get_str(const char *key, char *out, size_t cap) { (void)key; (void)out; (void)cap; return false; }
 bool config_set_str(const char *key, const char *value) { (void)key; (void)value; return true; }
 void button_set_press_cb(button_press_cb cb) { (void)cb; }
-void voice_hatch_refresh(void) {}
+void voice_chat_refresh(void) {}
 bool link_pairing_confirmation_required(void) { return false; }
 
 /* ---- Muse's session and the call ---- */
@@ -179,13 +179,13 @@ bool link_pairing_confirmation_required(void) { return false; }
 static int s_audio_calls, s_audio_while_muted, s_end_calls, s_polls;
 static bool s_ended;
 
-void muse_hatch_start(void) {}
-bool muse_hatch_ready(void) { return true; }
-static bool (*s_turn_guard)(void);   /* muse_hatch_turn_guard: what the session asks before each part */
-void muse_hatch_turn_begin(void) { s_turn_guard = NULL; }
-void muse_hatch_turn_guard(bool (*wanted)(void)) { s_turn_guard = wanted; }
+void muse_chat_start(void) {}
+bool muse_chat_ready(void) { return true; }
+static bool (*s_turn_guard)(void);   /* muse_chat_turn_guard: what the session asks before each part */
+void muse_chat_turn_begin(void) { s_turn_guard = NULL; }
+void muse_chat_turn_guard(bool (*wanted)(void)) { s_turn_guard = wanted; }
 static int s_turn_audio, s_turn_audio_muted, s_turn_ends, s_turn_cancels;
-void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 {
     (void)pcm; (void)frames;
     s_turn_audio++;
@@ -196,7 +196,7 @@ static bool s_disable_on_end;   /* listening is turned off right after the note'
 static int s_guard_at_end = -1;  /* the note's guard then: -1 none, else its answer before the off */
 static bool wake_word_console_off(void);
 #endif
-void muse_hatch_turn_end(void)
+void muse_chat_turn_end(void)
 {
     s_turn_ends++;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
@@ -204,17 +204,17 @@ void muse_hatch_turn_end(void)
     if (s_disable_on_end) (void)wake_word_console_off();
 #endif
 }
-void muse_hatch_turn_cancel(void) { s_turn_cancels++; }
+void muse_chat_turn_cancel(void) { s_turn_cancels++; }
 /* A sent turn's reply is done at once (no audio). */
-muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
-    if (!s_turn_ends || !cap) return MUSE_HATCH_EV_NONE;
+    if (!s_turn_ends || !cap) return MUSE_CHAT_EV_NONE;
     static int done;
-    if (done++) return MUSE_HATCH_EV_NONE;
+    if (done++) return MUSE_CHAT_EV_NONE;
     text[0] = '\0';
-    return MUSE_HATCH_EV_DONE;
+    return MUSE_CHAT_EV_DONE;
 }
-size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms) { (void)pcm; (void)frames; (void)wait_ms; return 0; }
+size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms) { (void)pcm; (void)frames; (void)wait_ms; return 0; }
 
 static bool s_calls_off;   /* a board where a tap starts no call (case 30) */
 bool muse_voice_call_ready(void) { return !s_calls_off; }
@@ -368,7 +368,7 @@ static bool s_led_listening;
 void led_status_set_wake_listening(bool on) { s_led_listening = on; }
 void led_status_show_wake_word(bool on) { (void)on; }
 static size_t s_note_frames;   /* every frame handed to the turn, pre-roll included */
-size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
+size_t muse_chat_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
 {
     (void)pcm; (void)wait_ms;
     s_note_frames += frames;

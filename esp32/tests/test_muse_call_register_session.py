@@ -53,7 +53,7 @@ def slices(source):
         between(source, '/* ---- Connect / disconnect ---- */', 'static void forget_vm(void)'),
         between(source, 'static void on_chat_ack(stream_t *s)', '/* ---- Turn: speech ---- */'),
         between(source, '/* Splits NDJSON; calls fn for each complete line. */', 'static bool on_http_error('),
-        between(source, "#if CONFIG_MUSE_REALTIME_VOICE\n/* ---- A call's hold", '/* ---- Task ---- */'),
+        between(source, "#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER\n/* ---- A call's hold", '/* ---- Task ---- */'),
         between(source, 'extern "C" bool muse_session_call_connect(void)', '\n}\n', keep_end=True),
         between(source, 'extern "C" bool muse_session_call_register(uint32_t gen)', '\n}\n', keep_end=True),
     ]

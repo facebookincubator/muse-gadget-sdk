@@ -85,7 +85,7 @@ class StopWatchPTT(unittest.TestCase):
                 # The firmware's per-call hooks: the StopWatch's call build only (muse_ptt_handsfree_hook.c).
                 f'#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_VOICE_NOTE_TOGGLE {int(board == 3)}\n'
-                f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
+                f'#define CONFIG_MUSE_VOICE_SESSION {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
@@ -491,6 +491,15 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_consumer_plays_three_seconds_before_delayed_stop_ended_event(self):
         self.run_case('voice', 141)
+
+    def test_ptt_call_asks_again_when_muse_drops_the_input(self):
+        self.run_case('voice', 29)
+
+    def test_ptt_call_new_press_clears_the_ask_again_caption(self):
+        self.run_case('voice', 230)
+
+    def test_ptt_call_asks_again_mid_hold(self):
+        self.run_case('voice', 231)
 
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)
