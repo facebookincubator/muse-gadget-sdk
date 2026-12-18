@@ -571,6 +571,33 @@ void mgch_cancel(void)
 
 /* ---- the reply ---- */
 
+/* Muse's canonical transcript rows name an assistant message "assistant-msg-<id>", and an event's own id can carry
+ * that form too: both name message <id>. The id a message is known by, whichever form names it (finding, binding,
+ * finishing, rejecting and retiring it all use it); NULL for none (the prefix alone names no message). The ESP32's
+ * muse_chat_message_key(). */
+#define ROW_PREFIX "assistant-msg-"
+static const char *message_key(const char *id)
+{
+	if (!id || !id[0]) {
+		return NULL;
+	}
+	if (strncmp(id, ROW_PREFIX, sizeof(ROW_PREFIX) - 1)) {
+		return id;
+	}
+	return id[sizeof(ROW_PREFIX) - 1] ? id + sizeof(ROW_PREFIX) - 1 : NULL;
+}
+
+/* The message a piece replies to, by its key ("" and the prefix alone as given: no parent, and no message). */
+static const char *parent_of(const cJSON *payload)
+{
+	const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
+	if (!parent) {
+		parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+	}
+	const char *key = message_key(parent);
+	return key ? key : parent;
+}
+
 static int find_msg(const char *id)
 {
 	for (int i = 0; i < C.nmsgs; i++) {
@@ -694,11 +721,16 @@ static int bind_msg(const char *id, const cJSON *payload)
 	if (rejected(id) || retired(id)) {
 		return -1;
 	}
-	const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
-	if (!parent) {
-		parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
-	}
+	const char *parent = parent_of(payload);
 	int i = find_msg(id);
+	if (parent && !strcmp(parent, id)) {
+		/* a piece naming its own message as its parent continues one already taken; otherwise it's skipped (not
+		 * rejected), and the message's later events decide whose it is */
+		if (i < 0) {
+			return -1;
+		}
+		parent = NULL;
+	}
 	if (i >= 0 && !C.msgs[i].parent[0] && parent && parent[0]) {
 		msg_t *m = &C.msgs[i];
 		if (strlen(parent) >= sizeof(m->parent) || (C.acked && !parent_ours(parent, i))) {
@@ -762,11 +794,12 @@ static bool replace_text(msg_t *m, const char *text)
 	return true;
 }
 
-/* Assistant text blocks for message id from a structured transcript, bounded to cap bytes (NUL included).
- * Strips the server's "assistant-msg-" row-id prefix before matching and skips commentary blocks. */
+/* The reply text of message id's own assistant row in a structured transcript (the last, should it have two; its row
+ * id in either form, message_key()): its text blocks but commentary, joined by newlines and bounded to cap bytes (NUL
+ * included), "" for a row with none. NULL when the transcript has no row of the message it can read (rows without an
+ * id never are). */
 static const char *transcript_text(const cJSON *transcript, const char *id, char *out, size_t cap)
 {
-	static const char prefix[] = "assistant-msg-";
 	if (!cap || !id || !id[0] || !cJSON_IsObject(transcript)) {
 		return NULL;
 	}
@@ -783,14 +816,8 @@ static const char *transcript_text(const cJSON *transcript, const char *id, char
 		if (!role || strcmp(role, "assistant") != 0) {
 			continue;
 		}
-		const char *own = cJSON_GetStringValue(cJSON_GetObjectItem(row, "id"));
-		if (!own || !own[0]) {
-			continue;
-		}
-		if (!strncmp(own, prefix, sizeof(prefix) - 1)) {
-			own += sizeof(prefix) - 1;
-		}
-		if (!strcmp(own, id)) {
+		const char *own = message_key(cJSON_GetStringValue(cJSON_GetObjectItem(row, "id")));
+		if (own && !strcmp(own, id)) {
 			match = row;
 		}
 	}
@@ -828,11 +855,13 @@ static const char *transcript_text(const cJSON *transcript, const char *id, char
 		}
 	}
 	out[used] = 0;
-	return used ? out : NULL;
+	return out;
 }
 
-/* Final reply text: display_text, else transcript (string or this message's assistant text blocks), else content.
- * A present string (including "") is authoritative and blanks kept text; an absent field falls through. */
+/* A finished message's text, or NULL when the event doesn't say: display_text, else its transcript (a transcript
+ * string, or the message's own row's reply text), else content, only when the transcript has no row for the message
+ * (an empty content says nothing). An empty display_text or transcript (an own row with no reply text) is Muse
+ * emptying the reply on purpose: it blanks kept text, never other text in its place. */
 static const char *final_text(const cJSON *payload, const char *id, char *buf, size_t cap)
 {
 	const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
@@ -845,12 +874,14 @@ static const char *final_text(const cJSON *payload, const char *id, char *buf, s
 		return text;
 	}
 	text = transcript_text(transcript, id, buf, cap);
-	if (text && text[0]) {
+	if (text) {
 		return text;
 	}
-	return cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+	text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+	return text && text[0] ? text : NULL;
 }
 
+/* The message the event is about, by its key (message_key()); NULL none. */
 static const char *msg_id(const cJSON *payload, const cJSON *line)
 {
 	const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "message_id"));
@@ -860,7 +891,7 @@ static const char *msg_id(const cJSON *payload, const cJSON *line)
 	if (!id || !id[0]) {
 		id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "id"));
 	}
-	return id && id[0] ? id : NULL;
+	return message_key(id);
 }
 
 static void on_event(const cJSON *line)
@@ -938,15 +969,18 @@ static void on_event(const cJSON *line)
 			}
 		}
 	} else if (done || full) {
-		const cJSON *ready = cJSON_GetObjectItem(payload, "display_text_ready");
-		if (done || !cJSON_IsFalse(ready)) {
+		/* Once a message is done, only its row (message.assistant, upserted by id) changes it: a live done after
+		 * that is a stale copy, so it neither brings back text a row emptied nor empties text a row gave. A row not
+		 * ready yet (display_text_ready false) says nothing final. */
+		bool final = full ? !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready")) : !m->done;
+		if (final) {
 			static MG_PSRAM_BSS char tbuf[MGCH_TEXT_MAX];
 			const char *text = final_text(payload, m->id, tbuf, sizeof(tbuf));
 			bool was_done = m->done;
 			m->done = true;
 			bool changed = text && replace_text(m, text);
 			if (changed && show) {
-				emit(MGCH_EV_REPLY, m->text);
+				emit(MGCH_EV_REPLY, m->len ? m->text : last_text());   /* emptied: the reply left to show */
 			}
 			if (!was_done || changed) {
 				say('I', "chat: message %d done (%u chars)", i, (unsigned)m->len);

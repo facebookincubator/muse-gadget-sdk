@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Host check for components/mg_chat/core: voice notes and typed turns against fake daemon requests. Needs a C
-# compiler and cJSON (tools/host_deps.sh).
+# Host check for components/mg_chat/core: voice notes and typed turns against fake daemon requests, and their replies
+# against the shared protocols/test-vectors/reply-text-v1.json (test_chat_vectors.c). Needs a C compiler and cJSON
+# (tools/host_deps.sh).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../../../tools/host_deps.sh
@@ -28,6 +29,10 @@ trap 'rm -rf "$out"' EXIT
 cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-unused-parameter -DCONFIG_CJSON_USE=1 -I"$shim" -I"$here/../core" \
 	-I"$here/../../mg_cmd/core" -I"$CJSON_DIR" "$here/test_chat.c" "$here/../core/mgch_core.c" "$CJSON_DIR/cJSON.c" -lm -o "$out/t"
 "$out/t"
+# shellcheck disable=SC2086
+cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-unused-parameter -DCONFIG_CJSON_USE=1 -I"$shim" -I"$here/../core" \
+	-I"$here/../../mg_cmd/core" -I"$CJSON_DIR" "$here/test_chat_vectors.c" "$CJSON_DIR/cJSON.c" -lm -o "$out/v"
+"$out/v" "$here/../../../../protocols/test-vectors/reply-text-v1.json"
 cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-unused-parameter -DCONFIG_CJSON_USE=1 -I"$here/stub" -I"$shim" \
 	-I"$here/../core" -I"$here/../include" -I"$here/../../mg_cmd/core" -I"$here/../../mg_cmd/include" \
 	-I"$here/../../muse_gadget/include" -I"$here/../../aitoy_ui/include" -I"$here/../../../../protocols" -I"$CJSON_DIR" \

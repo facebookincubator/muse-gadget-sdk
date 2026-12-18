@@ -21,8 +21,11 @@
  * an empty message, a WAV file item, base64), streamed while it's recorded; a typed turn posts text. The reply
  * comes as events on the long-lived POST /chat/subscribe stream (NDJSON: delta.message_start / text_append /
  * message_done, message.assistant, agent.status), bound to this turn's message by the ack's ids; it is text, shown
- * at reading pace (Muse doesn't speak gadget replies). A turn settles once every message is done and nothing came
- * for MGCH_SETTLE_MS.
+ * at reading pace (Muse doesn't speak gadget replies). Which text a reply shows follows the shared
+ * protocols/test-vectors/reply-text-v1.json, as the ESP32 and Linux clients do: display_text, else the transcript (a
+ * string, or the message's own row but commentary), else a non-empty content; once done, only its row changes it; a
+ * message id and its "assistant-msg-<id>" form name one message. A turn settles once every message is done and
+ * nothing came for MGCH_SETTLE_MS.
  *
  * Portable C over cJSON: the board gives it the daemon requests (mgc_req_open's) and the clock, forwards each
  * request's frames to mgch_on_frame, and serializes every call.
