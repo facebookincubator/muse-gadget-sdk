@@ -440,7 +440,7 @@ static void track(void)
 static void draw_test(int p, bool swap)
 {
 	static const char *const names[AIT_PANELS] = { "LEFT", "RIGHT" };
-	char buf[24];
+	char buf[32];   /* "panel %d  spi%d" with any int fits */
 
 	ait_gfx_target(U.fb[p]);
 	ait_clear(0);
