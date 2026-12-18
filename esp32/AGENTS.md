@@ -3788,7 +3788,13 @@ For app authoring and the guide to send Muse, see
     `MUSE_LCD_TOUCH_LOST_READS` rule on interrupt-mode adapter panels too
     (returning the last points with `ESP_OK` in between), while
     `muse_lcd_indev_read()` (`esp_lvgl_port`) keeps its immediate release on
-    the first failed interrupt read. On a
+    the first failed interrupt read. `cmake/esp_lvgl_adapter_fix.cmake` is
+    included from `components/muse/CMakeLists.txt` (beside
+    `lvgl_transform_fix.cmake` and `lvgl_draw_buf_fix.cmake`) so product
+    projects that include `cmake/project.cmake` get the patched adapter too,
+    and `muse_call.c`'s paused-LVGL direct poll (`poll_video_touch()`) takes
+    `muse_input_touch_take_lost()` so a press ended by failed reads cancels
+    instead of tapping End call. On a
     reported read error during a forced read (`esp_lcd_touch_read_data()` or
     `custom_touch_read` returning non-`ESP_OK`), the handler keeps the previous
     state for that tick and skips `esp_lcd_touch_get_data()`; on

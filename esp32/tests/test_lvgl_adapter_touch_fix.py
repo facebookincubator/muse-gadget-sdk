@@ -31,6 +31,7 @@ file-local context struct fields it adds, and verifies:
      state, skip get_data, and pause forced reads until the next
      interrupt-signalled read clears the flag.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -428,6 +429,104 @@ class TouchReadFix(unittest.TestCase):
                             str(self.script)], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("re-check its interrupt-mode read", " ".join(r.stderr.split()))
+
+    def test_product_style_build_compiles_the_patched_adapter_files(self) -> None:
+        # An enclosing product project (docs/product-integration.md) includes
+        # esp32/cmake/project.cmake and calls project() without esp32/CMakeLists.txt.
+        # Verify it still runs cmake/esp_lvgl_adapter_fix.cmake through the muse
+        # component and emits the patched build-dir sources in compile_commands.json.
+        self.assertNotIn("esp_lvgl_adapter_fix.cmake", (ROOT / "CMakeLists.txt").read_text())
+        pause_vec = (ROOT / "tests/vectors/esp_lvgl_adapter/pause_0.6.4.c").read_text()
+        touch_vec = VECTOR.read_text()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            idf = tmp / "fake_idf"
+            (idf / "tools/cmake").mkdir(parents=True)
+            adapter_dir = tmp / "espressif__esp_lvgl_adapter"
+            (adapter_dir / "src/adapter").mkdir(parents=True)
+            (adapter_dir / "src/input").mkdir(parents=True)
+            (adapter_dir / "idf_component.yml").write_text('version: "0.6.4"\n')
+            (adapter_dir / "src/adapter/esp_lv_adapter.c").write_text(pause_vec)
+            # Real 0.6.4 has two copies of esp_lv_adapter_touch_ctx_t and lvgl_touch_read (LVGL v9 and v8).
+            ctx_struct = (
+                "typedef struct {\n"
+                "    lv_indev_state_t last_state;        /*!< Last touch state */\n"
+                "} esp_lv_adapter_touch_ctx_t;\n"
+            )
+            (adapter_dir / "src/input/esp_lv_adapter_input_touch.c").write_text(
+                "#if 1\n" + ctx_struct + touch_vec + "\n#else\n" + ctx_struct + touch_vec + "\n#endif\n"
+            )
+            lvgl_dir = tmp / "lvgl__lvgl"
+            lvgl_dir.mkdir()
+            (lvgl_dir / "stub.c").write_text("void lvgl_stub(void) {}\n")
+            (idf / "tools/cmake/project.cmake").write_text(f"""
+cmake_policy(SET CMP0057 NEW)
+set(_IDF_BUILD_COMPONENTS espressif__esp_lvgl_adapter)
+function(idf_build_set_property property value)
+    set(_IDF_PROP_${{property}} "${{value}}" CACHE INTERNAL "")
+endfunction()
+function(idf_build_get_property out property)
+    if(property STREQUAL "BUILD_COMPONENTS")
+        set(${{out}} "${{_IDF_BUILD_COMPONENTS}}" PARENT_SCOPE)
+    elseif(property STREQUAL "IDF_TARGET")
+        set(${{out}} "esp32s3" PARENT_SCOPE)
+    else()
+        set(${{out}} "${{_IDF_PROP_${{property}}}}" PARENT_SCOPE)
+    endif()
+endfunction()
+function(idf_component_get_property out component property)
+    if(component STREQUAL "espressif__esp_lvgl_adapter" AND property STREQUAL "COMPONENT_LIB")
+        set(${{out}} __idf_espressif__esp_lvgl_adapter PARENT_SCOPE)
+    elseif(component STREQUAL "espressif__esp_lvgl_adapter" AND property STREQUAL "COMPONENT_DIR")
+        set(${{out}} "{adapter_dir}" PARENT_SCOPE)
+    elseif(component STREQUAL "lvgl__lvgl" AND property STREQUAL "COMPONENT_LIB")
+        set(${{out}} __idf_lvgl__lvgl PARENT_SCOPE)
+    elseif(component STREQUAL "lvgl__lvgl" AND property STREQUAL "COMPONENT_DIR")
+        set(${{out}} "{lvgl_dir}" PARENT_SCOPE)
+    else()
+        set(${{out}} "" PARENT_SCOPE)
+    endif()
+endfunction()
+macro(idf_component_register)
+endmacro()
+macro(project name)
+    _project(${{name}} C)
+    if(NOT "{ROOT}/components" IN_LIST EXTRA_COMPONENT_DIRS)
+        message(FATAL_ERROR "project.cmake did not add esp32/components to EXTRA_COMPONENT_DIRS")
+    endif()
+    add_library(__idf_lvgl__lvgl STATIC "{lvgl_dir}/stub.c")
+    add_library(__idf_espressif__esp_lvgl_adapter STATIC
+        "{adapter_dir}/src/adapter/esp_lv_adapter.c"
+        "{adapter_dir}/src/input/esp_lv_adapter_input_touch.c")
+    set(CONFIG_MUSE_ENABLED ON)
+    set(COMPONENT_DIR "{ROOT}/components/muse")
+    set(COMPONENT_LIB __idf_muse)
+    add_library(__idf_muse INTERFACE)
+    include("${{COMPONENT_DIR}}/CMakeLists.txt")
+endmacro()
+""")
+            prod = tmp / "product"
+            prod.mkdir()
+            (prod / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.16)
+include("{ROOT}/cmake/project.cmake")
+project(product_app)
+""")
+            build = tmp / "build"
+            env = dict(os.environ, IDF_PATH=str(idf))
+            r = subprocess.run([self.cmake, "-S", str(prod), "-B", str(build), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("esp_lvgl_adapter 0.6.4: pause handshake and touch read fixed", r.stdout)
+            cmds = json.loads((build / "compile_commands.json").read_text())
+            files = {Path(entry["file"]).resolve() for entry in cmds}
+            patched_touch = (build / "esp_lvgl_adapter_fix/esp_lv_adapter_input_touch.c").resolve()
+            patched_pause = (build / "esp_lvgl_adapter_fix/esp_lv_adapter.c").resolve()
+            self.assertIn(patched_touch, files)
+            self.assertIn(patched_pause, files)
+            self.assertNotIn((adapter_dir / "src/input/esp_lv_adapter_input_touch.c").resolve(), files)
+            self.assertNotIn((adapter_dir / "src/adapter/esp_lv_adapter.c").resolve(), files)
+            self.assertIn("forced_read_gone", patched_touch.read_text())
 
 
 if __name__ == "__main__":

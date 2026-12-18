@@ -70,6 +70,7 @@ static inline void muse_lcd_touch_read_panel(esp_lcd_touch_handle_t tp, esp_lcd_
         t->unsure = false;
     } else if (ok) {
         t->gone = false;
+        t->lost = false;
         t->failed = 0;
         t->unsure = false;
         t->last_count = *count < MUSE_LCD_TOUCH_POINTS ? *count : MUSE_LCD_TOUCH_POINTS;
@@ -91,6 +92,8 @@ static inline void muse_lcd_touch_read_panel(esp_lcd_touch_handle_t tp, esp_lcd_
     if (t->lost && indev) {
         lv_indev_wait_release(indev);   /* ended by failed reads: no click */
         t->lost = false;
+    } else if (t->lost) {
+        muse_input_touch_mark_lost();   /* direct poll outside LVGL (e.g. paused-LVGL call video): cancel, no tap */
     }
 }
 
@@ -140,5 +143,6 @@ static inline void muse_lcd_touch_lose(void)
         lv_indev_wait_release(indev);
     } else {
         s_muse_lcd_touch.lost = true;   /* a read outside LVGL's: its next read ends it */
+        muse_input_touch_mark_lost();
     }
 }

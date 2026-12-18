@@ -490,6 +490,11 @@ elseif(CONFIG_MUSE_ENABLED)
     include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
     # And sizes a draw buffer in 32 bits (cmake/lvgl_draw_buf_fix.cmake).
     include("${COMPONENT_DIR}/../../cmake/lvgl_draw_buf_fix.cmake")
+    # esp_lvgl_adapter 0.6.4's pause handshake and interrupt-mode touch read
+    # (cmake/esp_lvgl_adapter_fix.cmake). Here rather than in the application's
+    # CMakeLists.txt, so a product that builds these components through
+    # cmake/project.cmake (docs/product-integration.md) gets both fixes too.
+    include("${COMPONENT_DIR}/../../cmake/esp_lvgl_adapter_fix.cmake")
     # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
     # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
     # a warning in the adapter, not an error. Here rather than in the

@@ -240,9 +240,11 @@ function(muse_lvgl_adapter_touch_fix_text code expected out_var)
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
-# In a project build (after project()): compile the fixed copies in the
-# adapter's library, when the build has the adapter at all.
-if(NOT CMAKE_SCRIPT_MODE_FILE)
+# In an ESP-IDF project build (after project()): compile the fixed copies in
+# the adapter's library, when the build has the adapter at all. Plain-CMake
+# host tests that include components/muse/CMakeLists.txt or this file with
+# `cmake -P` skip it.
+if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
     idf_build_get_property(_muse_fix_components BUILD_COMPONENTS)
     set(_muse_fix_name "")
     foreach(_n espressif__esp_lvgl_adapter esp_lvgl_adapter)

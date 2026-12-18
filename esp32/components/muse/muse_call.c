@@ -27,6 +27,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "muse_press_order.h"
 #include "muse_touch.h"
 #include "muse_touch_log.h"
 
@@ -1543,6 +1544,7 @@ static struct {
 void muse_call_touch_lost(void)
 {
     s_press.down = false;
+    s_touch_t.down = 0;
 }
 
 void muse_call_card(bool up)
@@ -1760,15 +1762,21 @@ static void poll_video_touch(void)
     if (!read) {
         return;
     }
+    muse_input_touch_take_lost();   /* clear any stale mark from before this poll */
     lv_indev_data_t d = { 0 };
     read(s_touch, &d);
+    bool lost = muse_input_touch_take_lost();
     bool down = d.state == LV_INDEV_STATE_PRESSED;
     if (down && !was_down) {
         press_down(d.point.x, d.point.y, false, false);   /* the call's video: never a talk surface */
     } else if (down) {
         press_move(d.point.x, d.point.y);
     } else if (was_down) {
-        press_up(last.x, last.y);
+        if (lost) {
+            muse_call_touch_lost();   /* ended by failed reads: cancel, never tap End call */
+        } else {
+            press_up(last.x, last.y);
+        }
     }
     if (down) {
         last = d.point;

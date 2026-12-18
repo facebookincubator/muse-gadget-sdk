@@ -20,6 +20,7 @@
  * other headers: it reads the prompt's showing before each read of its key, and for a press it reports, says where
  * the key was last seen up. */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -57,6 +58,11 @@ void muse_input_touch_unread(void);
  * sample counts for nothing, as muse_input_touch_unread's one does, so the reader repeating the failed read's sample
  * is no lift either. */
 void muse_input_touch_read_failed(bool failed);
+/* From a board's touch read when failed reads end a held press outside LVGL's own read (lv_indev_active() == NULL,
+ * e.g. the paused-LVGL call video poll in muse_call.c): notes the lost press so the direct poll cancels it
+ * instead of treating the release as a tap (such as End call). Any task. */
+void muse_input_touch_mark_lost(void);
+bool muse_input_touch_take_lost(void);
 /* From a board's LVGL touch read that returns a sample its own task took (muse_touch_cache.h): up_seq, the showing
  * read before that task's last read with no finger, and read_seq, the one read before its last read that worked. The
  * sample counts from up_seq (muse_input_touch_sample), never from the LVGL read's own showing, and is an arming's

@@ -171,6 +171,7 @@ bool muse_input_talk_choice(void) { return true; }
 void muse_touch_attach(lv_indev_t *indev) { (void)indev; }
 bool muse_touch_real(void) { return true; }   /* the simulator's pointer is a finger */
 bool muse_touch_press_wireless(void) { return false; }
+bool muse_input_touch_take_lost(void) { return false; }
 void muse_touch_set_shareable(bool (*shareable)(void)) { (void)shareable; }   /* no BLE sink here */
 int muse_touch_downs_within(int ms) { (void)ms; return 0; }
 /* The bench's named taps (the console's tap=): no console in the simulator. */
