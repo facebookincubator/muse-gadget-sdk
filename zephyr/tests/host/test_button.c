@@ -814,18 +814,16 @@ static void test_power_off_dark(void)
 	host_advance(0);
 }
 
-/* Only the button's own markers move a key's evidence: another device's
- * vendor event, or one with no device (the input shell's report), naming
- * the next showing gives a press made before it nothing. */
-static void test_foreign_marker(void)
+/* One foreign source's vendor event, naming the takeover's showing with
+ * every key read up (each key's up bit set: only its source keeps it from
+ * being a marker). */
+static void foreign_marker_from(const struct device *dev)
 {
-	static const struct device other = {.name = "other"};
-
-	printf("  button: a vendor event from another source is no marker\n");
 	put_up(SETUP);
 	light();
-	(void)input_report(&other, INPUT_EV_VENDOR_START, 0, last_marker + 1, true, K_NO_WAIT);
-	(void)input_report(NULL, INPUT_EV_VENDOR_START, 0, last_marker + 1, true, K_NO_WAIT);
+	int32_t next = last_marker + 1; /* the takeover's showing */
+
+	(void)input_report(dev, INPUT_EV_VENDOR_START, 0xffff, next, true, K_NO_WAIT);
 	edge(1);
 	put_up(SETUP); /* a takeover: the next showing, the key down */
 	light();
@@ -835,6 +833,18 @@ static void test_foreign_marker(void)
 	CHECK(core_pressed && counts(SETUP));
 	edge(0);
 	take_down(SETUP);
+}
+
+/* Only the button's own markers move a key's evidence: another device's
+ * vendor event, or one with no device (the input shell's report), naming
+ * the next showing gives a press made before it nothing. */
+static void test_foreign_marker(void)
+{
+	static const struct device other = {.name = "other"};
+
+	printf("  button: a vendor event from another source is no marker\n");
+	foreign_marker_from(&other);
+	foreign_marker_from(NULL);
 }
 
 /* Only sw0's gpio-keys device is the button: another device's ENTER, or
