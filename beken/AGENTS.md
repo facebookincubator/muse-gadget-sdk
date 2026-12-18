@@ -80,8 +80,10 @@ its handle after waking the close that frees it),
 `tools/sdk_bt_host_read_multiple.patch` (the prebuilt Bluetooth host archive
 overran its ATT Read Multiple handle table before checking its size; the
 patch makes it refuse the opcode, which the protocol never uses, widens
-its authorization walk's counter, and answers a request shorter than its
-opcode's fixed header Invalid PDU before reading any of it) and
+its authorization walk's counter, answers a request shorter than its
+opcode's fixed header Invalid PDU before reading any of it, and drops an
+Error Response, and refuses an Exchange MTU Response, shorter than its
+parameters, unread) and
 `tools/sdk_wifi_sae_only.patch` (the CP's station holds a config of
 `WIFI_SECURITY_WPA3_SAE` to SAE alone with protected management frames
 required, and a WPA2 or WPA2/WPA3 one to WPA2-Personal or better, never open)

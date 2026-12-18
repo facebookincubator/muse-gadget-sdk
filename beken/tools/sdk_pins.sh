@@ -35,15 +35,17 @@ TC_SHA256=559dcf1c2dfddac513110fe23da0ef254032c09967eaa901f075515d51818719
 # makes its value and type compares take the stored lengths rather than the request's (exact value match; type
 # UUIDs only 2 or 16 bytes),
 # stubs the ATT authorization walk, which indexed the attribute table by attacker-supplied handles before dispatch
-# where this firmware registers no ATT-level authorization at all, and answers a request shorter than its opcode's
+# where this firmware registers no ATT-level authorization at all, answers a request shorter than its opcode's
 # fixed header Invalid PDU before any of it is read, where the handlers read their handles, offsets and types from
-# past the PDU's end (the patch file says exactly which bytes).
+# past the PDU's end, and reads an Error Response's or an Exchange MTU Response's parameters only from a PDU that
+# holds them (a shorter Error Response is dropped, a shorter Exchange MTU Response refused), where the ATT layer read
+# them from past it (the patch file says exactly which bytes).
 AVDK_PATCHES=(sdk_usb_ep0.patch sdk_camera_close.patch sdk_wifi_sae_only.patch sdk_lwip_icmp_quote.patch sdk_bt_host_read_multiple.patch)
 AVDK_PATCHED=(
 	"sdk_usb_ep0.patch ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c 732ae65e89fd69b02647d561db532785b019cdf8fcdd752a90ecb564ee82408c"
 	"sdk_camera_close.patch ap/components/bk_dvp/src/bk_dvp.c 6ab8942a7b1b63c45d1307f5416d720a62e701b82c55cf20da6ac981498178b5"
-	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a 795112c90dda7c38ed32454006bea253460cb69d48af5a49403de6b4482a280b"
-	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt 13c1bdcb6263ebed393deb86ba562921f1058e50a584ae3ec22a0c37a26ef750"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a 22f025394c55b63048e47b7ea2c12733f16f103ce329bef2fd748a2cc9ef5972"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt bf642020d3072ae3cd53cb62cf0df1cb1801415126988f63a289da8c84f62bd6"
 	"sdk_wifi_sae_only.patch cp/components/bk_wifi/src/wifi_v2.c 834f8e13419680870c760c0fc7386bc12134784083d31c0f45b0ebe76ee69fea"
 	"sdk_wifi_sae_only.patch cp/components/wpa_supplicant-2.10/wpa_supplicant/config_none.c b0a1b305cca929d5705ead2fcd51183b8ed667b92c8343e3950754c1ac1de233"
 	"sdk_lwip_icmp_quote.patch ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c 59fb595245b88267eb10abaeaadd2c9b15263c6c70ee34161fe19e62134c70b3"

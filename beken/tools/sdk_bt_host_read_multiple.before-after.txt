@@ -1,5 +1,5 @@
 Before/after disassembly of the sites sdk_bt_host_read_multiple.patch changes in
-libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 795112c9... after; sdk_pins.sh pins the
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 22f02539... after; sdk_pins.sh pins the
 post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
 build verifies over the libs directory).
 
@@ -137,7 +137,114 @@ build verifies over the libs directory).
              28: 4621       mov   r1, r4
              2a: bf00       nop
 
+7. att_fsm_handlers.c.obj, .text.se_error_rsp_handler: the ATT layer's handler for an Error Response,
+   in every connected state, asked for or not, took the response's request opcode and error code
+   from a PDU of any length (att_fsm_handlers.c:110, :130: the first and fourth byte after the
+   opcode), then told the GATT layer, whose callback reads the same two bytes again (gatt.c:2221,
+   :2233). Rewritten in place, the same size, its relocation sites (+0x24, +0x32, +0x3e, +0x44)
+   where they were; one that came in with fewer than its 4 bytes is dropped with none of it read (no
+   state change, no notification: a request waiting on it ends by its timer). The att_connections
+   literal now carries an addend of 24, the field read (the request waited on, + 1):
+
+   Before:    0: b538       push  {r3, r4, r5, lr}
+              2: 7a83       ldrb  r3, [r0, #10]       (1: a PDU that came in)
+              4: 4604       mov   r4, r0
+              6: 2b01       cmp   r3, #1
+              8: d117       bne.n 3a                  (our own going out: att_transport_write)
+              a: 251c       movs  r5, #28
+              c: 6803       ldr   r3, [r0, #0]
+              e: 7941       ldrb  r1, [r0, #5]
+             10: 781a       ldrb  r2, [r3, #0]        (the request opcode, whatever the PDU holds)
+             12: 4b0c       ldr   r3, [pc, #48]       (att_connections)
+             14: fb05 3301  mla   r3, r5, r1, r3
+             18: 7e1b       ldrb  r3, [r3, #24]
+             1a: 3b01       subs  r3, #1
+             1c: 429a       cmp   r2, r3
+             1e: d103       bne.n 28
+             20: f06f 0104  mvn.w r1, #4
+             24: f7ff fffe  bl    att_fsm_change_state
+             28: 6823       ldr   r3, [r4, #0]
+             2a: 4620       mov   r0, r4
+             2c: 78d9       ldrb  r1, [r3, #3]        (the error code, the same way)
+             2e: f441 7140  orr.w r1, r1, #0x300
+             32: f7ff fffe  bl    att_notify_application
+             44: 00000000   .word att_connections
+   After:     0: b531       push  {r0, r4, r5, lr}    (the first slot keeps the event)
+              2: 7a83       ldrb  r3, [r0, #10]
+              4: 2b01       cmp   r3, #1
+              6: d118       bne.n 3a
+              8: 88c2       ldrh  r2, [r0, #6]        (the PDU's length after its opcode)
+              a: 2a03       cmp   r2, #3
+              c: d913       bls.n 36                  (not its 4 bytes: return 0, nothing read)
+              e: 7941       ldrb  r1, [r0, #5]
+             10: 231c       movs  r3, #28
+             12: 4359       muls  r1, r3
+             14: 4b0b       ldr   r3, [pc, #44]       (att_connections + 24)
+             16: 5c5b       ldrb  r3, [r3, r1]
+             18: 6802       ldr   r2, [r0, #0]
+             1a: 7812       ldrb  r2, [r2, #0]
+             1c: 3b01       subs  r3, #1
+             1e: 1a9b       subs  r3, r3, r2
+             20: b913       cbnz  r3, 28
+             22: 1f59       subs  r1, r3, #5          (r3 is 0: -5, as mvn.w r1, #4)
+             24: f7ff fffe  bl    att_fsm_change_state
+             28: 9800       ldr   r0, [sp, #0]
+             2a: 6803       ldr   r3, [r0, #0]
+             2c: 78d9       ldrb  r1, [r3, #3]
+             2e: f441 7140  orr.w r1, r1, #0x300
+             32: f7ff fffe  bl    att_notify_application
+             44: 00000018   .word att_connections + 24
+             (+0x36..+0x43, the two returns, are unchanged)
+
+8. att_fsm_handlers.c.obj, .text.se_exchange_mtu_rsp_handler: the same for an Exchange MTU Response's
+   MTU (att_fsm_handlers.c:280). +0x02..+0x19 and +0x56..+0x67 rewritten in place, the same size, no
+   relocation site in either: the connection's entry is found once for both directions, which
+   leaves the PDU that came in room for the check; one without its 2-byte MTU gets the function's
+   own invalid-MTU result (0x2f16, +0x74, as an MTU of 22 or less always did), and nothing above
+   reads the PDU for it (the MTU is asked of the ATT layer, BT_att_access_mtu):
+
+   Before:    2: 7a82       ldrb  r2, [r0, #10]
+              4: 4604       mov   r4, r0
+              6: 7947       ldrb  r7, [r0, #5]
+              8: 6803       ldr   r3, [r0, #0]
+              a: bb22       cbnz  r2, 56              (a PDU that came in)
+              c: 211c       movs  r1, #28
+              e: f8b3 2005  ldrh.w r2, [r3, #5]       (our own response going out: its MTU)
+             12: 4b1e       ldr   r3, [pc, #120]      (att_connections)
+             14: fb01 3307  mla   r3, r1, r7, r3
+             18: 895e       ldrh  r6, [r3, #10]
+             1a: 4296       cmp   r6, r2              (the smaller one to L2CAP: unchanged from here)
+             56: 881a       ldrh  r2, [r3, #0]        (the MTU, whatever the PDU holds)
+             58: 2a16       cmp   r2, #22
+             5a: d90b       bls.n 74                  (movw r5, #0x2f16)
+             5c: 211c       movs  r1, #28
+             5e: 4b0b       ldr   r3, [pc, #44]
+             60: fb01 3307  mla   r3, r1, r7, r3
+             64: 891e       ldrh  r6, [r3, #8]
+             66: e7d8       b.n   1a
+   After:     2: 4604       mov   r4, r0
+              4: 7947       ldrb  r7, [r0, #5]
+              6: 231c       movs  r3, #28
+              8: 437b       muls  r3, r7
+              a: 4a20       ldr   r2, [pc, #128]      (att_connections)
+              c: 4413       add   r3, r2              (the connection's entry, for both directions)
+              e: 6801       ldr   r1, [r0, #0]
+             10: 7a82       ldrb  r2, [r0, #10]
+             12: bb02       cbnz  r2, 56
+             14: f8b1 2005  ldrh.w r2, [r1, #5]
+             18: 895e       ldrh  r6, [r3, #10]
+             1a: 4296       cmp   r6, r2
+             56: 88c2       ldrh  r2, [r0, #6]        (the PDU's length after its opcode)
+             58: 2a01       cmp   r2, #1
+             5a: d90b       bls.n 74                  (no whole MTU field: invalid, nothing read)
+             5c: 880a       ldrh  r2, [r1, #0]
+             5e: 2a16       cmp   r2, #22
+             60: d908       bls.n 74
+             62: 891e       ldrh  r6, [r3, #8]
+             64: e7d9       b.n   1a
+             66: bf00       nop
+
 Every other byte of the five members is unchanged (cmp -l against the fetched archive's: 56
-positions in appl_gatt_server.c.obj, 4 in appl_service.c.obj, 14 in gatt_db_api.c.obj, 39 in
+positions in appl_gatt_server.c.obj, 4 in appl_service.c.obj, 14 in gatt_db_api.c.obj, 111 in
 att_fsm_handlers.c.obj, and in gatt_db_internal.c.obj the two retargets plus the appended islands
 and the shifted ELF bookkeeping).
