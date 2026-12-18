@@ -1977,21 +1977,20 @@ static uint32_t s_arm_seq;
 static unsigned s_arm_wait;
 
 /* src was read under showing seq (read before the read): the arming waiting on it has it if seq is its showing or
- * later. */
+ * later, and so does Link's arming of any showing up to seq (muse_link_prompt_read). */
 static void arm_source_read(unsigned src, uint32_t seq)
 {
     portENTER_CRITICAL(&s_arm_lock);
-    uint32_t arm = s_arm_seq;
     bool read = false;
-    if ((s_arm_wait & src) && !seq_before(seq, arm)) {
+    if ((s_arm_wait & src) && !seq_before(seq, s_arm_seq)) {
         s_arm_wait &= ~src;
         read = true;
     }
     portEXIT_CRITICAL(&s_arm_lock);
     if (read && src == ARM_KEYS) {
-        muse_link_prompt_read(arm);
+        muse_link_prompt_read(seq);
     } else if (read) {
-        muse_link_prompt_touch_read(arm);
+        muse_link_prompt_touch_read(seq);
     }
 }
 
@@ -2069,10 +2068,14 @@ void muse_input_prompt_armed(void)
      * at the input task's next polls). Before the input task starts nothing
      * polls yet: its first poll reads them all after this showing. The touch is read too, first if a poll under way
      * holds the keys, so neither source's arming waits for the other's. */
-    uint32_t seq = muse_link_prompt_seq();
     portENTER_CRITICAL(&s_arm_lock);
-    s_arm_seq = seq;
-    s_arm_wait = ARM_KEYS | ARM_TOUCH;
+    /* Read under the lock, and only ever forward: two showings arming at once (an update prompt's on its own task, the
+     * setup prompt's frame) leave the newer one waiting for its reads, never the older. */
+    uint32_t seq = muse_link_prompt_seq();
+    if (seq_before(s_arm_seq, seq)) {
+        s_arm_seq = seq;
+        s_arm_wait = ARM_KEYS | ARM_TOUCH;
+    }
     portEXIT_CRITICAL(&s_arm_lock);
     bool keys = !s_input || !s_poll_lock;
     bool touch_read = false;

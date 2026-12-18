@@ -150,7 +150,18 @@ static const char *TAG = "muse_link";
 #define ESP_LOGD(tag, ...) ((void)(tag))
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m))
+/* before_lock: another task's step, run once just before this one next takes race_lock (until it holds the lock, the
+ * other task can run at any point). */
+static portMUX_TYPE *race_lock;
+static void (*before_lock)(void);
+static void enter_critical(portMUX_TYPE *m) {
+    void (*race)(void) = m == race_lock ? before_lock : NULL;
+    if (race) {
+        before_lock = NULL;
+        race();
+    }
+}
+#define portENTER_CRITICAL(m) enter_critical(m)
 #define portEXIT_CRITICAL(m) ((void)(m))
 /* muse_input.c's input task and the lock its polls run under: a case can hold it (a poll under way on the input
  * task), so a showing's arming can't read the keys itself and asks the input task to poll at once (armed_poll). */
@@ -230,7 +241,7 @@ static void touch_read(bool down) {
     talk_button(ev);
 }
 static void reset(void) {
-    s_poll_lock = 1; poll_busy = false; s_armed_events = 0; latched = 0;
+    s_poll_lock = 1; poll_busy = false; s_armed_events = 0; latched = 0; before_lock = NULL;
     memset(&btn, 0, sizeof(btn)); level = 1; board.touch = false; board.poll_buttons = key_poll;
     s_talk_down = false;
     muse_link_set_prompt_ui();
@@ -513,6 +524,25 @@ static void busy_when_armed(void) {
         poll_busy = false;
         muse_input_set_arm_touch_read(NULL);
     }
+}
+/* Two showings arm at once: the update prompt's on its own task (muse_link_showing_add, the e-paper UI's) while the
+ * setup prompt's first frame arms it, with a poll under way holding the keys. However they interleave, the newer
+ * showing's arming waits for the keys' read under it, never the older: the input task's next poll arms the setup
+ * prompt, and one fresh press confirms it. */
+static void shows_setup_prompt(void) { muse_link_prompt_shown(); }
+static void armings_at_once(void) {
+    reset();
+    run(50, 1000);
+    prompt_up();                          /* the setup prompt, not on show yet */
+    poll_busy = true;
+    race_lock = &s_arm_lock;
+    before_lock = shows_setup_prompt;     /* its frame arms it as the update prompt's showing arms */
+    (void)muse_link_showing_add();
+    poll_busy = false;
+    armed_poll();                         /* the keys' read, under the newest showing */
+    run(1000, 1100);
+    level = 0; run(1100, 1200);
+    assert(confirms == 1 && !pending);
 }
 
 /* A panel polled on a task of its own, whose LVGL read returns the last poll (muse_touch_cache.h: S3 1.46, Watcher).
@@ -3008,6 +3038,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "after")) press_after_the_prompt();
     else if (!strcmp(argv[1], "no_lockout")) no_lockout();
     else if (!strcmp(argv[1], "busy")) busy_when_armed();
+    else if (!strcmp(argv[1], "armings_at_once")) armings_at_once();
     else if (!strcmp(argv[1], "cached_touch")) cached_touch();
     else if (!strcmp(argv[1], "scripted_touch")) scripted_touch();
     else if (!strcmp(argv[1], "replaced")) replaced_prompt();
@@ -4583,6 +4614,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_armed_while_the_input_task_is_busy_one_press_confirms(self):
         self.run_case("busy")
+
+    def test_two_showings_arming_at_once_still_take_one_fresh_press(self):
+        self.run_case("armings_at_once")
 
     def test_a_cached_lift_counts_only_from_the_poll_that_read_it(self):
         self.run_case("cached_touch")
