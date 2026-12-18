@@ -33,6 +33,7 @@
 #include "esp_system.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 #if CONFIG_ESP_HOSTED_ENABLED
 #include "esp_wifi.h"
@@ -1149,7 +1150,7 @@ static void on_text_ready(lv_event_t *e)
         done(text);
     }
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }

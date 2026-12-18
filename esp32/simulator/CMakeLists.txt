@@ -621,6 +621,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SETTINGS_TEXT_HARNESS)
     set(muse_settings_includes
         "${MUSE_COMPONENT_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"   # mbedtls/platform_util.h: the simulator's stand-in
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/include"
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/haptics"
         "${MUSE_COMPONENT_DIR}/../../../protocols"

@@ -204,7 +204,7 @@ static bool load_creds(void) {
     }
     portEXIT_CRITICAL(&s_lock);
     if (saved) { network_proxy_wipe(saved, sizeof(s_saved)); free(saved); }
-    memset(pass, 0, sizeof(pass));
+    network_proxy_wipe(pass, sizeof(pass));
     s_linked = config_is_provisioned();
     return changed;
 }
@@ -635,7 +635,7 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
         // Link's boot scan may have seen it where Muse's list hadn't.
         app_wifi_set_credentials(ssid, pass, hidden && !wifi_mgr_cached_scan_has(ssid));
     }
-    memset(pass, 0, sizeof(pass));
+    network_proxy_wipe(pass, sizeof(pass));
     if (n_gone) {
         wifi_ap_record_t ap;
         bool on = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;

@@ -43,6 +43,7 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include <sys/stat.h>
 #include "noise_control.h"
 #include "cJSON.h"
@@ -604,7 +605,7 @@ static bool binding(uint8_t out[32]) {
         muse_settings_vm_id(value);
         ok = ok && mbedtls_md_update(&md, (const uint8_t *)value, strlen(value) + 1) == 0 && mbedtls_md_finish(&md, out) == 0;
     }
-    memset(value, 0, 2048); heap_caps_free(value); mbedtls_md_free(&md);
+    mbedtls_platform_zeroize(value, 2048); heap_caps_free(value); mbedtls_md_free(&md);
     return ok;
 }
 static void cache_clear(void) {

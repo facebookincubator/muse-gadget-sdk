@@ -103,6 +103,7 @@ int mbedtls_md_update(mbedtls_md_context_t *md,const uint8_t *data,size_t size);
 int mbedtls_md_finish(mbedtls_md_context_t *md,uint8_t out[32]);
 int mbedtls_base64_encode(unsigned char *out,size_t cap,size_t *n,const uint8_t *input,size_t size);
 int mbedtls_base64_decode(uint8_t *out,size_t cap,size_t *n,const uint8_t *input,size_t size);
+static inline void mbedtls_platform_zeroize(void *p,size_t n) {volatile unsigned char *q=(volatile unsigned char *)p;while(n--)*q++=0;}
 size_t test_fread(void *p,size_t size,size_t n,FILE *f);
 int test_ferror(FILE *f);
 int test_fsync(int fd);
@@ -826,7 +827,7 @@ class PixelBackend(unittest.TestCase):
         cls.stage = Path(cls.tmp.name)
         (cls.stage / 'fakes.h').write_text(FAKES)
         for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'config_store.h', 'muse_avatar_motion.h',
-                     'esp_heap_caps.h', 'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h',
+                     'esp_heap_caps.h', 'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'mbedtls/platform_util.h',
                      'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/semphr.h',
                      'freertos/idf_additions.h'):
             path = cls.stage / name
