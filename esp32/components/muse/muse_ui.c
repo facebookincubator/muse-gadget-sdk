@@ -3860,6 +3860,9 @@ static void update_chrome(float now)
             .talks = mic,
             .on_show = (!s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face)) &&
                        !muse_passcode_ui_covering() && !muse_options_ui_open() &&
+#if CONFIG_MUSE_APP_VIEW
+                       !muse_app_view_is_open() &&
+#endif
                        !(s_image_dsc.data && !image_held_off()),
             .name = b.name,
         };

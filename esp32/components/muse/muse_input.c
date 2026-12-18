@@ -508,10 +508,11 @@ static void toggle_phone_setup(void)
     muse_ble_status_t b;
     muse_ble_status(&b);
     if (on && b.name[0]) {
-        /* The setup name stays up: it is the instruction for pairing. */
-        muse_state_set_caption("Phone setup: %s", b.name);
+        /* The setup name stays up: it is the instruction for pairing, an
+         * owner's caption research activity never covers. */
+        (void)muse_state_set_caption_owned("Phone setup: %s", b.name);
     } else if (on) {
-        muse_state_set_caption("Phone setup on");
+        (void)muse_state_set_caption_owned("Phone setup on");
     } else {
         /* Off is a confirmation, not a state worth keeping on screen. */
         muse_state_set_hint("Phone setup off");
