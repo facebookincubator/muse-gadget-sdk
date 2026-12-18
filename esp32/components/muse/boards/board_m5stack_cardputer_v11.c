@@ -73,10 +73,12 @@
 #include "freertos/task.h"
 #include "soc/gpio_sig_map.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_lvgl_hold.h"
+#include "muse_press_order.h"
 
 static const char *TAG = "board";
 
@@ -113,7 +115,7 @@ static const uint8_t KEY_X2[7] = { 1, 3, 5, 7, 9, 11, 13 };
 
 static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_talk;
-static bool s_space, s_talk_down;
+static bool s_space, s_talk_down, s_talk_by_space;   /* Space held; a talk turn held, and Space's (else GO's) */
 
 /* Who has GPIO43, under s_audio_lock: mic reads and speaker writes come
  * from the voice task, esp_codec_dev's open and close (spk_enable) maybe
@@ -211,7 +213,7 @@ static int spk_write(const audio_codec_data_if_t *h, uint8_t *data, int size)
 }
 
 /* Keys Muse's menu needs, from M5Cardputer's 4x14 _key_value_map. */
-enum { K_NONE = 0, K_SPACE, K_ENTER, K_ESC, K_UP, K_DOWN, K_LEFT, K_RIGHT };
+enum { K_NONE = 0, K_SPACE, K_ENTER, K_ESC, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_COUNT };
 static const uint8_t KEYMAP[4][14] = {
     /* y=0: ` 1 2 3 4 5 6 7 8 9 0 - = DEL */
     { K_ESC, K_NONE, K_NONE, K_NONE, K_NONE, K_NONE, K_NONE, K_NONE,
@@ -358,7 +360,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp || esp_lv_adapter_start() != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
     return disp;
@@ -461,40 +465,97 @@ static esp_err_t mic_read(int16_t *mono, size_t frames)
 
 static unsigned poll_buttons(void)
 {
-    muse_gpio_button_poll(&s_talk);
-    unsigned ev = 0;
-
     /* Debounced 74HC138 scan, key by key: a key's state changes once it reads
      * the same on two polls in a row, whatever the other keys do, so a press
      * is reported within two polls of settling (another key bouncing or held
-     * changing can't postpone it past the 250 ms poll_buttons promises). */
+     * changing can't postpone it). Each key that confirms, dismisses, or talks
+     * (Enter, Escape, Space) counts from its own last sample that read it up
+     * with its debounced state up, the showing read before the scan
+     * (muse_press_order.h): a key still debouncing across a new showing, or
+     * bouncing up mid-press without settling up, gets no up evidence from it. */
     static uint64_t raw_prev, stable;
+    static uint32_t key_up_seq[K_COUNT];
+    static bool go_due;   /* GO's press, held back from a poll that reported Space's */
+    uint32_t seq = muse_link_prompt_seq();
     uint64_t raw = keyboard_scan();
     uint64_t settled = ~(raw ^ raw_prev);
     uint64_t next = (stable & ~settled) | (raw & settled);
     raw_prev = raw;
-    if (next != stable) {
-        uint64_t pressed = next & ~stable; /* press edges only for menu keys */
-        stable = next;
+    uint64_t pressed = next & ~stable;   /* press edges */
+    stable = next;
+
+    bool space_was = s_space;
+    s_space = (stable & (1ULL << (3 * 14 + 13))) != 0;
+    bool space_press = s_space && !space_was;
+    unsigned ev = 0;
+
+    if (pressed) {
         for (int bit = 0; bit < 56; ++bit) {
             if (!(pressed & (1ULL << bit))) continue;
-            switch (KEYMAP[bit / 14][bit % 14]) {
-            case K_ENTER: ev |= MUSE_BTN_ENTER; break;
-            case K_ESC: ev |= MUSE_BTN_ESCAPE; break;
-            case K_UP: ev |= MUSE_BTN_UP; break;
-            case K_DOWN: ev |= MUSE_BTN_DOWN; break;
-            case K_LEFT: ev |= MUSE_BTN_LEFT; break;
-            case K_RIGHT: ev |= MUSE_BTN_RIGHT; break;
+            uint8_t k = KEYMAP[bit / 14][bit % 14];
+            unsigned btn = 0;
+            switch (k) {
+            case K_ENTER: btn = MUSE_BTN_ENTER; break;
+            case K_ESC: btn = MUSE_BTN_ESCAPE; break;
+            case K_UP: btn = MUSE_BTN_UP; break;
+            case K_DOWN: btn = MUSE_BTN_DOWN; break;
+            case K_LEFT: btn = MUSE_BTN_LEFT; break;
+            case K_RIGHT: btn = MUSE_BTN_RIGHT; break;
             default: break;
+            }
+            if (!btn) continue;
+            if (k == K_ENTER || k == K_ESC) {
+                muse_input_press_seen_up(key_up_seq[k]);
+                ev |= muse_input_press_seen_for(btn);
+            } else {
+                ev |= btn;
             }
         }
     }
-    s_space = (stable & (1ULL << (3 * 14 + 13))) != 0;
+    if (space_press) {
+        muse_input_press_seen_up(key_up_seq[K_SPACE]);
+        muse_input_press_seen_for(MUSE_BTN_TALK_PRESS);
+    }
 
-    bool talk = s_talk.pressed || s_space;
-    if (talk != s_talk_down) {
-        ev |= talk ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
-        s_talk_down = talk;
+    for (int bit = 0; bit < 56; ++bit) {
+        uint8_t k = KEYMAP[bit / 14][bit % 14];
+        if (k == K_NONE) continue;
+        if (!(stable & (1ULL << bit)) && !(raw & (1ULL << bit))) {
+            key_up_seq[k] = seq;
+        }
+    }
+
+    /* GO and Space both talk. A poll reports one talk press, counted from its
+     * own key's evidence: in a poll that reports Space's press, GO's waits for
+     * the next poll and comes then, from GO's own last read up (s_talk.up_seq,
+     * untouched while it is held). */
+    unsigned go_edges = muse_gpio_button_poll(&s_talk);
+    if (go_edges & MUSE_BTN_TALK_RELEASE) {
+        go_due = false;
+    } else if (go_edges & MUSE_BTN_TALK_PRESS) {
+        go_due = true;
+    }
+    bool go_press = go_due && !space_press;
+    if (go_press && !(go_edges & MUSE_BTN_TALK_PRESS)) {
+        muse_input_press_seen_up(s_talk.up_seq);   /* a press Space's held back: up at its own last read up */
+    }
+    muse_input_press_seen_for(go_press ? MUSE_BTN_TALK_PRESS : 0);   /* the talk key's own evidence, or no one's */
+    if (go_press) {
+        go_due = false;
+    }
+
+    /* A press of one while the other holds talk hands talk to it: the held
+     * press is let go first, in this poll, so the new press counts from its own
+     * key's evidence and a hold never hides it. The turn is then the new
+     * press's: its release ends it, and the other key's, still held, ends
+     * nothing. */
+    if (go_press || space_press) {
+        ev |= s_talk_down ? MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_PRESS;
+        s_talk_down = true;
+        s_talk_by_space = space_press;
+    } else if (s_talk_down && !(s_talk_by_space ? s_space : s_talk.pressed)) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        s_talk_down = false;
     }
     return ev;
 }
