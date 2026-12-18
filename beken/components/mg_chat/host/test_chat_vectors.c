@@ -18,8 +18,9 @@
  * test_chat_vectors: the chat core against the shared protocols/test-vectors/reply-text-v1.json (its path the first
  * argument), as the Linux and ESP32 clients replay it. Each case runs as a typed turn and as a voice note, acked as the
  * user message "note", its events on the subscription: every message's text (in the order first seen) and done
- * state, what the eyes are left showing (the last non-empty reply, "" none), and the turn settling on that text (no
- * reply: it doesn't). The file under test is included whole (its state is static). V=1 shows the log.
+ * state, the caption the eyes are given (each non-empty reply in that order, then left on the last of them, "" none),
+ * and the turn settling on that text (no reply: it doesn't). The file under test is included whole (its state is
+ * static). V=1 shows the log.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,8 @@ static int fails;
 static uint32_t T = 1000;
 static int64_t next_id, sub_id, chat_id;
 static int reply_n, done_n;
-static char reply_text[MGCH_TEXT_MAX], done_text[MGCH_TEXT_MAX];
+#define CAPTIONS_MAX 32
+static char replied[CAPTIONS_MAX][MGCH_TEXT_MAX], done_text[MGCH_TEXT_MAX];   /* each caption the core gave, in order */
 
 static uint32_t f_now(void *c) { (void)c; return T; }
 static int64_t f_open(void *c, const char *verb, const char *path, const char *const *h, const char *body, bool end)
@@ -52,8 +54,10 @@ static void f_event(void *c, mgch_ev_t ev, const char *text)
 {
 	(void)c;
 	if (ev == MGCH_EV_REPLY) {
+		if (reply_n < CAPTIONS_MAX) {
+			snprintf(replied[reply_n], sizeof(replied[0]), "%s", text);
+		}
 		reply_n++;
-		snprintf(reply_text, sizeof(reply_text), "%s", text);
 	} else if (ev == MGCH_EV_DONE) {
 		done_n++;
 		snprintf(done_text, sizeof(done_text), "%s", text);
@@ -112,7 +116,7 @@ static bool run_case(const cJSON *c, bool voice, char *why, size_t cap)
 	mgch_ops_t ops = {NULL, f_now, f_open, f_send, f_cancel, f_node, f_event, f_log, malloc, free, NULL};
 	mgch_init(&ops);
 	reply_n = done_n = 0;
-	reply_text[0] = done_text[0] = 0;
+	done_text[0] = 0;
 	if (!start_turn(voice)) {
 		snprintf(why, cap, "the turn didn't start");
 		return false;
@@ -145,8 +149,36 @@ static bool run_case(const cJSON *c, bool voice, char *why, size_t cap)
 		snprintf(why, cap, "replies %s, want %s", got, exp);
 		return false;
 	}
-	if (strcmp(reply_n ? reply_text : "", shown)) {
-		snprintf(why, cap, "the eyes are left on \"%.300s\", want \"%.300s\"", reply_n ? reply_text : "", shown);
+	/* the captions: each non-empty reply in order (a draft or a reply emptied later may show between them), the last
+	 * of them the one the eyes are left on */
+	if (reply_n > CAPTIONS_MAX) {
+		snprintf(why, cap, "%d captions, more than the %d this test keeps", reply_n, CAPTIONS_MAX);
+		return false;
+	}
+	int seen = reply_n, at = 0;
+	const char *missed = NULL;
+	cJSON_ArrayForEach(r, want) {
+		const char *t = cJSON_GetStringValue(r);
+		if (!missed && t && t[0]) {
+			while (at < seen && strcmp(replied[at], t)) {
+				at++;
+			}
+			missed = at < seen ? NULL : t;
+			at++;
+		}
+	}
+	char captions[512] = "[";
+	for (int i = 0; i < seen; i++) {
+		quoted(captions, sizeof(captions), replied[i]);
+	}
+	strncat(captions, "]", sizeof(captions) - strlen(captions) - 1);
+	if (missed) {
+		snprintf(why, cap, "the captions %.400s don't show \"%.200s\" in its place among %.400s", captions, missed, exp);
+		return false;
+	}
+	if (strcmp(seen ? replied[seen - 1] : "", shown)) {
+		snprintf(why, cap, "the captions %.400s leave the eyes on \"%.300s\", want \"%.300s\"", captions,
+			 seen ? replied[seen - 1] : "", shown);
 		return false;
 	}
 	T += MGCH_SETTLE_MS;
