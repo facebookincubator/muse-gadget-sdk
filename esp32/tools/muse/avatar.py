@@ -118,6 +118,7 @@ BOARDS = {
     "M5Stack StickS3": "sticks3",
     "Elecrow CrowPanel Advance 4.3 V1.3": "crowpanel-43",
     "M5Stack Cardputer ADV": "cardputer-adv",
+    "M5Stack Cardputer v1.1": "cardputer-v11",
     "M5Stack AtomS3 + Atomic Voice Base": "atoms3",
     "M5Stack StickC Plus2": "plus2",
     "M5Stack StopWatch": "stopwatch",
@@ -289,7 +290,7 @@ def check_board(st):
         raise Stop(f"The {name} can't chat over USB: it has no PSRAM, so it talks to Muse through Home "
                    "Link, and only in short replies. Ask Muse for the file yourself "
                    "(tools/muse/AVATAR_RECIPE.md), then run this with --reply FILE.", 2)
-    # Either reaches the Muse's VM, as muse_hatch_configured() says.
+    # Either reaches the Muse's VM, as muse_chat_configured() says.
     if not hatch.get("token") and not dev.get("link", {}).get("paired"):
         raise Stop(f"Your {name} isn't connected to your Muse: it isn't paired in the Muse app and has "
                    "no device token. Pair it in the Muse app (or set a device token with the setup page on test "

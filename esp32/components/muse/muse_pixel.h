@@ -65,7 +65,9 @@ void muse_pixel_render(const muse_pose_t *pose);
 uint16_t muse_pixel_cell_rgb565(int x, int y);
 #endif
 
-/* Size (square, in screen pixels) muse_pixel_scale() blows the grid up to. */
+/* Size (square, in screen pixels) muse_pixel_scale() blows the grid up to, at most MUSE_PIXEL_MAX_PX: the UI keeps
+ * Muse's canvas within it. */
+#define MUSE_PIXEL_MAX_PX 512
 void muse_pixel_set_size(int px);
 
 /*

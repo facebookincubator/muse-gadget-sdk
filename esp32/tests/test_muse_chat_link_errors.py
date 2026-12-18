@@ -93,7 +93,7 @@ static int xQueueReceive(QueueHandle_t q, void *p, int wait) {
 static int64_t now=10000000;
 static int64_t esp_timer_get_time(void) { return now; }
 static uint32_t esp_random(void) { return 42; }
-static bool muse_link_hatch_linked(void) { return true; }
+static bool muse_link_vm_linked(void) { return true; }
 static bool muse_wifi_connected(void) { return true; }
 static bool muse_link_req_ready(void) { return true; }
 #define MUSE_LINK_REQ_TOO_LARGE (-2)   /* muse_link.h */
@@ -141,15 +141,15 @@ static bool muse_link_req_send(int64_t id,const void *data,size_t len,bool end,i
     return true;
 }
 static void muse_link_req_cancel(int64_t id) { (void)id; }
-void muse_hatch_wav_header(uint8_t p[MUSE_HATCH_WAV_HEADER],uint32_t rate) {
-    assert(rate==16000); memset(p,0,MUSE_HATCH_WAV_HEADER);
+void muse_chat_wav_header(uint8_t p[MUSE_CHAT_WAV_HEADER],uint32_t rate) {
+    assert(rate==16000); memset(p,0,MUSE_CHAT_WAV_HEADER);
 }
-size_t muse_hatch_base64(const uint8_t *p,size_t n,char *out) {
+size_t muse_chat_base64(const uint8_t *p,size_t n,char *out) {
     (void)p; size_t len=(n+2)/3*4; memset(out,'A',len); return len;
 }
-void muse_hatch_tail_words(const char *text,char *out,size_t cap) { strlcpy(out,text,cap); }
+void muse_chat_tail_words(const char *text,char *out,size_t cap) { strlcpy(out,text,cap); }
 const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
-bool muse_hatch_caption_at(const char *text,size_t at,char *out,size_t cap) {
+bool muse_chat_caption_at(const char *text,size_t at,char *out,size_t cap) {
     (void)at; strlcpy(out,text,cap); return text[0]!=0;
 }
 #define malloc test_malloc
@@ -167,10 +167,10 @@ static void bytewise(const char *p) {
 static void ack(const char *body) { feed(RX_NOTE,200,body,strlen(body),true); pump(); }
 static void note_ack(void) { ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\"}}"); }
 static void begin(void) {
-    muse_hatch_turn_begin(); assert(s_turn.phase==T_TALKING);
+    muse_chat_turn_begin(); assert(s_turn.phase==T_TALKING);
     pump(); assert(s_turn.phase==T_TALKING);
 }
-static void release(void) { muse_hatch_turn_end(); assert(s_turn.phase==T_ACK); }
+static void release(void) { muse_chat_turn_end(); assert(s_turn.phase==T_ACK); }
 static void final(const char *id,const char *parent,const char *text) {
     char line[2048];
     snprintf(line,sizeof(line),"{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"%s\",\"reply_to_message_id\":\"%s\",\"display_text\":\"%s\"}}\n",id,parent,text);
@@ -194,8 +194,8 @@ static void streaming(void) {
     final("reply","note","Hello world"); assert(s_pending_count==1);
     note_ack(); assert_replied("Hello world");
     final("reply","note","Hello world"); assert_replied("Hello world");
-    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
+    char text[72]; assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_REPLY);
     now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
 }
 static void correlation(void) {
@@ -207,14 +207,14 @@ static void correlation(void) {
     assert(!s_pending_count); assert_replied("Early reply");
     final("second","parent","Second"); assert_replied("Early reply Second");
     final("unparented","","Live"); assert_replied("Early reply Second Live");
-    muse_hatch_turn_cancel(); begin(); release();
+    muse_chat_turn_cancel(); begin(); release();
     final("evicted","note","Too early"); final("other1","elsewhere","Other"); final("other2","elsewhere","Other");
     note_ack(); assert(!s_turn.replied && s_turn.phase==T_REPLY);
     now+=REPLY_TIMEOUT_US+1; pump();
     assert(s_turn.phase==T_IDLE && strstr(s_turn.error,"BUFFER LIMIT"));
     begin(); assert(!s_early_evicted); release(); note_ack();
     final("fresh","note","Recovered"); assert_replied("Recovered");
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     final("first","note","First"); final("second","note","Second"); final("third","note","Third");
     assert(s_pending_count==2 && !s_early_evicted);
     assert(!strcmp(s_pending[0].msg,"second") && !strcmp(s_pending[1].msg,"third"));
@@ -247,7 +247,7 @@ static void rejected_before_ack(void) {
     delta("message_done","other","","");
     pump(); assert(!s_pending_count && !s_turn.replied);
     final("reply","note","Our reply"); assert_replied("Our reply");
-    muse_hatch_turn_cancel(); begin(); release();
+    muse_chat_turn_cancel(); begin(); release();
     final("other","elsewhere","Early wrong final"); note_ack();
     final("other","","Wrong final repeated");
     pump(); assert(!s_pending_count && !s_turn.replied);
@@ -267,7 +267,7 @@ static void bounded_rejections(void) {
     delta("message_done","reply","","");
     assert_replied("Our reply");
     final("second","note","Second"); assert_replied("Our reply Second");
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     final("other0","","New turn"); assert_replied("New turn"); /* reset remembered IDs and overflow */
 }
 static void oversized(void) {
@@ -277,22 +277,22 @@ static void oversized(void) {
     for(int i=0;i<5000;i++) sub("x");
     bytewise("\\\"escaped\\\\text\"}]},\"payload\":{\"message_id\":\"reply\"},\"type\":\"event\",\"seq\":2,\"event\":\"delta.message_done\"}\n");
     assert(largest_reallocation<=ROW_MAX); assert_replied("Retained text");
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"long\",\"display_text\":\"");
     for(int i=0;i<5000;i++) sub("x");
     sub("\",\"reply_to_message_id\":\"note\"}}\n");
     pump(); assert(s_turn.replied && strlen(s_turn.text)==TEXT_MAX-1);
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     for(int i=0;i<ROW_MAX+1;i++) sub("x");
     assert(s_skipped_big && s_rx[RX_SUB].overflow && largest_reallocation<=ROW_MAX);
     sub("\n{\"type\":\"subscribed\"}\r\n");
     assert(!s_rx[RX_SUB].body && !s_rx[RX_SUB].overflow);
     final("after","note","After oversized line"); assert_replied("After oversized line");
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     fail_allocation=1; sub("{\"type\":"); sub("\"event\"}\n");
     assert(s_skipped_big && !s_rx[RX_SUB].body);
     final("oom","note","After allocation failure"); assert_replied("After allocation failure");
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     bytewise("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"last\",\"display_text\":\"Terminal line\"}}");
     feed(RX_SUB,200,NULL,0,true); assert_replied("Terminal line");
 }
@@ -301,28 +301,28 @@ static void unicode_and_fields(void) {
     bytewise("{\"type\":\"event\",\"event\":\"message.assistant\",\"message_id\":\"envelope\",\"payload\":{\"type\":\"ignored\",\"message_id\":\"reply\",\"id\":\"fallback\",\"reply_to_message_id\":\"note\",\"parent_message_id\":\"elsewhere\",\"display_text\":\"Hi \\uD83D\\uDE00 café \\\"yes\\\"\\nnext\",\"content\":\"wrong\",\"text\":\"wrong\",\"metadata\":{\"display_text\":\"also wrong\"}},\"message_id\":\"late-envelope\"}\n");
     assert_replied("Hi 😀 café \"yes\"\nnext");
     assert(!strcmp(s_turn.seen[0],"reply"));
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     sub("{\"type\":\"event\",\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"long\",\"text\":\"");
     for(int i=0;i<TEXT_MAX-3;i++) sub("a");
     sub("\"}}\n");
     bytewise("{\"type\":\"event\",\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"long\",\"text\":\"😀tail\"}}\n");
     sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"long\"}}\n");
     pump(); assert(s_turn.replied && strlen(s_turn.text)==TEXT_MAX-3);
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     bytewise("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"bad\",\"text\":\"\\uD800oops\"}}\n");
     assert(!s_pending_count); final("good","note","Recovered"); assert_replied("Recovered");
 }
 static void retry_and_stale(void) {
-    fail_allocation=1; muse_hatch_turn_begin(); assert(s_turn.phase==T_IDLE && strstr(s_turn.error,"MEMORY"));
+    fail_allocation=1; muse_chat_turn_begin(); assert(s_turn.phase==T_IDLE && strstr(s_turn.error,"MEMORY"));
     begin(); release();
     char big[ACK_MAX+1]; memset(big,'x',sizeof(big)); feed(RX_NOTE,200,big,sizeof(big),true);
     pump(); assert(s_turn.phase==T_IDLE && s_turn.error[0]);
     begin(); release();
     sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"text\":\"unfinished");
     frame_fn old=requests[RX_SUB].cb; void *old_ctx=requests[RX_SUB].ctx;
-    muse_hatch_turn_cancel(); begin();
+    muse_chat_turn_cancel(); begin();
     old(old_ctx,403,NULL,0,true); pump(); assert(s_turn.phase==T_TALKING);
-    fail_send=1; int16_t pcm[1024]={0}; muse_hatch_turn_audio(pcm,1024);
+    fail_send=1; int16_t pcm[1024]={0}; muse_chat_turn_audio(pcm,1024);
     assert(s_turn.phase==T_IDLE && strstr(s_turn.error,"KEEP UP"));
     begin(); release(); note_ack(); final("reply","note","Retry works"); assert_replied("Retry works");
 }
@@ -348,9 +348,9 @@ static void transcript_and_lines(void) {
         "{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"reply\",\"reply_to_message_id\":\"note\",\"display_text\":\"Hi\"}}\n");
     assert(allocation_attempts==before); /* complete lines parse in Link's buffer */
     note_ack(); assert_replied("Hi");
-    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"Hello"));
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_REPLY);
+    char text[72]; assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_HEARD && !strcmp(text,"Hello"));
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_REPLY);
 }
 static void numbered(int seq,const char *event,const char *id,const char *parent,const char *text) {
     char line[512];
@@ -367,8 +367,8 @@ static void rows_and_live_events_numbered_apart(void) {
     numbered(6,"delta.text_append","reply","","Noon");   /* a repeated live event is still dropped */
     numbered(7,"delta.message_done","reply","","");
     assert_replied("Noon");
-    char text[72]; assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_SENT);
-    assert(muse_hatch_turn_event(text,sizeof(text))==MUSE_HATCH_EV_HEARD && !strcmp(text,"What time is it?"));
+    char text[72]; assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_HEARD && !strcmp(text,"What time is it?"));
     numbered(981,"message.user","phone","","Sent from the app");
     numbered(980,"message.assistant","late","note","And later");
     assert_replied("Noon And later");
@@ -547,7 +547,7 @@ static void a_declined_reply_stays_declined_after_our_row(void) {
  * before its final row: emptied on purpose, that row still takes back what streamed, queued or shown. */
 static void a_late_emptied_row_after_a_newer_user_row(void) {
     for (int shown=0; shown<2; shown++) {
-        if (shown) muse_hatch_turn_cancel();
+        if (shown) muse_chat_turn_cancel();
         begin(); release(); note_ack();
         numbered(977,"message.user","note","","What time is it?");
         numbered(5,"delta.message_start","reply","note","");
@@ -563,10 +563,10 @@ static void a_late_emptied_row_after_a_newer_user_row(void) {
     }
 }
 static void text_modality(void) {
-    char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
+    char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_CHAT_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
     assert(n);
-    memcpy(body+n,MUSE_HATCH_NOTE_TAIL,sizeof(MUSE_HATCH_NOTE_TAIL));
+    memcpy(body+n,MUSE_CHAT_NOTE_TAIL,sizeof(MUSE_CHAT_NOTE_TAIL));
     cJSON *text=cJSON_Parse(body);
     assert(text);
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"output_modality")),"text"));
@@ -578,7 +578,7 @@ static void text_modality(void) {
     cJSON_Delete(text);
     /* the recording goes in as one WAV item */
     n=muse_note_head(body,sizeof(body),muse_chat_node_id());
-    memcpy(body+n,"UklGRg==" MUSE_HATCH_NOTE_TAIL,sizeof("UklGRg==" MUSE_HATCH_NOTE_TAIL));
+    memcpy(body+n,"UklGRg==" MUSE_CHAT_NOTE_TAIL,sizeof("UklGRg==" MUSE_CHAT_NOTE_TAIL));
     text=cJSON_Parse(body);
     assert(text);
     cJSON *item=cJSON_GetArrayItem(cJSON_GetObjectItem(text,"items"),0);
@@ -588,7 +588,7 @@ static void text_modality(void) {
     /* a node id keeps only its own characters, so JSON's specials can't break the body */
     n=muse_note_head(body,sizeof(body),"bad\"node\\\n");
     assert(n);
-    memcpy(body+n,MUSE_HATCH_NOTE_TAIL,sizeof(MUSE_HATCH_NOTE_TAIL));
+    memcpy(body+n,MUSE_CHAT_NOTE_TAIL,sizeof(MUSE_CHAT_NOTE_TAIL));
     text=cJSON_Parse(body);
     assert(text && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(text,"node_id")),"badnode"));
     cJSON_Delete(text);
@@ -607,7 +607,7 @@ static void emptied_row_shows_nothing_streamed(void) {
     delta("message_done","reply","","");
     final("reply","note","");
     pump(); assert(!s_pending_count && !s_turn.replied);
-    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    muse_chat_turn_cancel(); begin(); release(); note_ack();
     delta("message_start","reply","note","");
     delta("text_append","reply","","Draft answer");
     final("reply","note","");
@@ -618,9 +618,9 @@ static void emptied_row_shows_nothing_streamed(void) {
     final("draft","note","Draft answer"); assert_replied("Real answer Draft answer");
     final("draft","note",""); pump(); assert(!strcmp(s_turn.text,"Real answer") && !strcmp(s_turn.shown,"Real answer"));
     final("next","note",""); pump(); assert(!s_turn.text[0] && s_turn.replied);
-    char text[72]; int ev, last=MUSE_HATCH_EV_NONE;
-    while((ev=muse_hatch_turn_event(text,sizeof(text)))!=MUSE_HATCH_EV_NONE) last=ev;
-    assert(last==MUSE_HATCH_EV_REPLY && !text[0]);
+    char text[72]; int ev, last=MUSE_CHAT_EV_NONE;
+    while((ev=muse_chat_turn_event(text,sizeof(text)))!=MUSE_CHAT_EV_NONE) last=ev;
+    assert(last==MUSE_CHAT_EV_REPLY && !text[0]);
     now+=SETTLE_US+1; pump(); assert(s_turn.phase==T_IDLE);
 }
 /* A shown reply emptied by its row: taken back whatever order its rows come in (a persisted row numbers its own
@@ -717,7 +717,7 @@ static void caption_lookup_after_a_take_back(void) {
     final("a","note","Draft answer"); assert_replied("Draft answer");
     final("a","note",""); pump();
     char page[64] = "stale";
-    assert(muse_hatch_turn_caption(0,page,sizeof(page)) && !page[0]);
+    assert(muse_chat_turn_caption(0,page,sizeof(page)) && !page[0]);
 }
 /* A shown persisted row, then the message's live done (what streamed before): the row's text stays. */
 static void live_done_after_the_shown_row(void) {
@@ -778,7 +778,7 @@ static void reply_holds_only_text_it_can_take_back(void) {
     }
     assert(!strcmp(s_turn.text,"T2 T3 T4 T5 T6 T7 T8 T9"));
     final("m2","note",""); pump(); assert(!strcmp(s_turn.text,"T3 T4 T5 T6 T7 T8 T9"));
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
     /* A message none of which fit a full reply isn't held: what's held after it still comes back right. */
     begin(); release(); note_ack();
     static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
@@ -954,7 +954,7 @@ static void emptied_row_at_a_full_reply(void) {
     final("b","note",""); pump(); assert(!strcmp(s_turn.text,full));
 }
 int main(int argc,char **argv) {
-    assert(argc==2); muse_hatch_start();
+    assert(argc==2); muse_chat_start();
     switch(atoi(argv[1])) {
     case 0: streaming(); break;
     case 1: correlation(); break;
@@ -1022,7 +1022,7 @@ int main(int argc,char **argv) {
     case 63: three_foreign_rows_then_the_first_ones_done_before_the_ack(); break;
     default: return 2;
     }
-    muse_hatch_turn_cancel();
+    muse_chat_turn_cancel();
     return 0;
 }
 '''

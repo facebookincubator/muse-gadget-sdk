@@ -426,10 +426,12 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
              'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
-             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle',
+             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle', 'register_off',
              'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
-             'device_barge_in_hold_unnamed']
+             'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
+             'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -511,6 +513,30 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_reply_waiting_for_its_turn(self):
         self.run_case('ptt_waiting')
+
+    def test_ptt_dropped_input_asks_once_and_the_call_goes_on(self):
+        self.run_case('ptt_input_suppressed')
+
+    def test_suppression_before_its_turn_never_shows_working(self):
+        self.run_case('suppressed_before_turn')
+
+    def test_ptt_new_press_outruns_a_queued_say_again_cue(self):
+        self.run_case('ptt_stale_say_again')
+
+    def test_unrelated_drops_never_cost_alias_protection(self):
+        self.run_case('suppressed_flood_keeps_alias')
+
+    def test_ptt_only_the_latest_holds_item_asks_again(self):
+        self.run_case('ptt_input_suppressed_other')
+
+    def test_hands_free_side_speech_suppression_is_silent(self):
+        self.run_case('hands_free_input_suppressed')
+
+    def test_ptt_gate_reports_a_dropped_hold_once(self):
+        self.run_case('ptt_gate_dropped')
+
+    def test_suppression_retires_only_that_items_caller_turn(self):
+        self.run_case('suppressed_turns')
 
     def test_ptt_server_hold_and_hands_free_status(self):
         self.run_case('ptt_server_hold')
@@ -803,6 +829,19 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_a_hang_up_while_registering_places_no_call(self):
         self.run_case('register_hang_up')
+
+    def test_without_the_registration_option_a_call_goes_as_with_no_platform(self):
+        # CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off (as on every board here, and when a build doesn't define it):
+        # a call is the same, op for op, as one with the option on and no platform to register; and a platform's
+        # registration isn't asked for at all.
+        for name, flag in (('call_register_off', '-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0'),
+                           ('call_register_undefined', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED')):
+            off = self.build_call(name, '-DCONFIG_MUSE_ENABLED=1', flag)
+            for case in ('happy', 'rejected', 'connection_lost', 'stop', 'ptt_startup', 'quit_open_call'):
+                with self.subTest(build=name, case=case):
+                    self.assertEqual(self.run_case(case, off), self.run_case(case))
+            with self.subTest(build=name, case='register_off'):
+                self.run_case('register_off', off)
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
@@ -1112,6 +1151,18 @@ class VoiceCallWiring(unittest.TestCase):
 
     def test_session_compiles_with_calls_on(self):
         self.compile_session(True, '-fsyntax-only')
+
+    def test_calls_on_without_registration_leave_no_registration_in_the_session(self):
+        # Live calls on, CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER off or undefined (every board here): the session
+        # compiles, and none of the registration glue is in it.
+        for flag in ('-DCONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER=0', '-DMUSE_TEST_CALL_REGISTER_UNDEFINED'):
+            with self.subTest(flag=flag):
+                self.compile_session(True, '-fsyntax-only', flag)
+                source = self.compile_session(True, '-E', '-P', flag)
+                body = source[source.index('static const char *TAG = "muse_chat_session"'):]
+                for name in ('s_cr', 'cr_poll', 'cr_handback_poll', 'muse_session_call_register', 'muse_cr_'):
+                    self.assertNotIn(name, body)
+                self.assertIn('muse_voice_call_poll', body)
 
     def test_calls_off_leaves_the_session_as_it_was(self):
         self.compile_session(False, '-fsyntax-only')

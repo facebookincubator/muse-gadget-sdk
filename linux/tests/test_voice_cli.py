@@ -17,6 +17,8 @@ import json
 import logging
 import wave
 
+import pytest
+
 from musegadget import cli, config, identity, muse_api
 from musegadget.link_client import LinkSession
 from test_link_client import FakeVm, Pipe
@@ -24,7 +26,8 @@ from test_streaming import chunk, response
 from test_voice_call import TONE, cavd, line
 
 
-def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monkeypatch, capsys, caplog):
+@pytest.mark.parametrize("mic_stats", [False, True])
+def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monkeypatch, capsys, caplog, mic_stats):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     # A development pairing's own hosts (test_server_hosts.py has the default).
     monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
@@ -73,12 +76,21 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     with wave.open(str(in_wav), "wb") as wav:
         wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
         wav.writeframes(TONE)
-    assert cli.main(["-v", "voice-call", "--vm-id", "target", "--app-id", "1234",
-                     "--in-wav", str(in_wav), "--out-wav", str(out_wav)]) == 0
+    args = ["-v", "voice-call", "--vm-id", "target", "--app-id", "1234",
+            "--in-wav", str(in_wav), "--out-wav", str(out_wav)]
+    if mic_stats:
+        args += ["--mic-stats", "--mic-threshold", "2000"]
+    assert cli.main(args) == 0
     assert calls[0] == ("wss://noise.example/v1/noise?vm_id=target&app_id=1234", "synthetic-vm-token")
     assert calls[1].done() and calls[1].exception() is None
     assert (config.state_dir() / config.PAIRING_FILE).read_bytes() == original_pairing
-    text = capsys.readouterr().out + caplog.text
+    out = capsys.readouterr().out
+    if mic_stats:
+        assert "0.040 s sent" in out and "0.040 s muted" in out and "100.0%" in out
+        assert "1 frame(s) below threshold" in out
+    else:
+        assert "Mic:" not in out
+    text = out + caplog.text
     assert "synthetic-device-token" not in text and "synthetic-vm-token" not in text
     assert logging.getLogger("websockets").level >= logging.WARNING
 
@@ -308,9 +320,13 @@ def test_a_video_call_sends_no_more_audio_once_its_pairing_is_gone(tmp_path, mon
     assert not any(getattr(f.value, "path", "") == "/voice/end-call" for f in seen["frames"])
 
 
-def test_cli_reports_a_missing_video_player_before_calling(tmp_path, monkeypatch, capsys):
-    import pytest
+def test_cli_rejects_mic_stats_for_video(capsys):
+    assert cli.main(["voice-call", "--vm-id", "target", "--live", "--mic-stats", "--video-out", "-"]) == 2
+    output = capsys.readouterr()
+    assert "--mic-stats" in output.err and not output.out
 
+
+def test_cli_reports_a_missing_video_player_before_calling(tmp_path, monkeypatch, capsys):
     from musegadget.rtc import opus
 
     monkeypatch.setattr(opus, "_opus", lambda: None)
@@ -324,8 +340,6 @@ def test_cli_reports_a_missing_video_player_before_calling(tmp_path, monkeypatch
 
 
 def test_cli_reports_missing_libopus_before_calling(tmp_path, monkeypatch, capsys):
-    import pytest
-
     from musegadget.rtc import opus
 
     def missing():
@@ -341,8 +355,6 @@ def test_cli_reports_missing_libopus_before_calling(tmp_path, monkeypatch, capsy
 
 def test_cli_refuses_video_outputs_that_would_destroy_audio_or_cannot_run(tmp_path, monkeypatch, capsys):
     import os
-
-    import pytest
 
     from musegadget.rtc import opus
 

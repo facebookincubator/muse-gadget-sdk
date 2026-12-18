@@ -66,7 +66,7 @@ HARNESS = r"""
 #include "muse_state.h"
 #include "muse_text.h"
 
-bool muse_hatch_caption_at(const char *text, size_t at, char *out, size_t cap);
+bool muse_chat_caption_at(const char *text, size_t at, char *out, size_t cap);
 
 #define CAPTION_LINE_SPACE 2
 #define TAG "muse_ui"
@@ -234,7 +234,7 @@ static void every_line_shown(const char *what, const char *text)
     static char *lines[4096];
     static bool seen[4096];
     s_whole = true;
-    muse_hatch_caption_at(text, 0, all, sizeof(all));
+    muse_chat_caption_at(text, 0, all, sizeof(all));
     s_whole = false;
     int n = 0;
     for (char *p = strtok(all, "\n"); p && n < 4096; p = strtok(NULL, "\n")) {
@@ -245,7 +245,7 @@ static void every_line_shown(const char *what, const char *text)
     const char *from = text;
     for (int k = 0; k < n; k++) {
         const char *start = strstr(from, lines[k]);
-        if (!start || !muse_hatch_caption_at(text, (size_t)(start - text), page, sizeof(page))) {
+        if (!start || !muse_chat_caption_at(text, (size_t)(start - text), page, sizeof(page))) {
             continue;
         }
         from = start + strlen(lines[k]);
@@ -318,7 +318,7 @@ static void pages_fit(const char *what, const char *text)
     size_t len = strlen(text);
     int pages = 0;
     for (size_t at = 0; at < len; at += 7) {
-        if (!muse_hatch_caption_at(text, at, page, sizeof(page))) {
+        if (!muse_chat_caption_at(text, at, page, sizeof(page))) {
             continue;
         }
         show(page, true);
@@ -532,7 +532,10 @@ def extract(source: str) -> str:
     place = re.search(r"^#if CONFIG_MUSE_BOARD_SPOTPEAR_ESP32_AI_128\n#define SMALL_BAND_W.*?^#endif\n", source, re.M | re.S)
     if not place:
         raise AssertionError("muse_ui.c no longer has the small band's place")
-    parts = [statics.group(0), "#if CONFIG_MUSE_CJK_FONT\n", cjk.group(0), function(source, "caption_band_h"), place.group(0)]
+    parts = [statics.group(0), "#if CONFIG_MUSE_CJK_FONT\n", cjk.group(0), function(source, "caption_band_h"),
+             "static struct { bool round; } s_band_board __attribute__((unused));\n"
+             "#define muse_board (&s_band_board)\n",
+             place.group(0)]
     parts += ["#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT\n", function(source, "set_caption_font"), "#endif\n"]
     for name in ("set_full_font", "full_glyph_px", "full_rows", "apply_text_size", "set_full_reply"):
         body = function(source, name)

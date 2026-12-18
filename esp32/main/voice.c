@@ -188,7 +188,7 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
         // if listening was turned off since (wifi_turn drops the note).
         const int16_t *pre;
         size_t n = wake_word_take_preroll(&pre);
-        size_t sent = wake_word_turn_wanted() ? muse_hatch_turn_audio_wait(pre, n, 500) : 0;
+        size_t sent = wake_word_turn_wanted() ? muse_chat_turn_audio_wait(pre, n, 500) : 0;
         samples += sent;
         *held += sent;
         // The hands-free limit is for the speech after that, within the note's.
@@ -218,7 +218,7 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
         // Turned off since the wake (even if on again): nothing more goes, and wifi_turn drops the note.
         if (wake_triggered && !wake_word_turn_wanted()) break;
 #endif
-        muse_hatch_turn_audio(chunk, got);
+        muse_chat_turn_audio(chunk, got);
         samples += got;
         if (!stop_at) *held += got;
         led_status_set_level(peak / 12000.0f);
@@ -258,25 +258,25 @@ static bool reply(void) {
     voice_player_begin();
     for (;;) {
         if (pressed_again(0)) {
-            muse_hatch_turn_cancel();
+            muse_chat_turn_cancel();
             voice_player_stop();
             return true;
         }
-        muse_hatch_ev_t ev;
-        while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
+        muse_chat_ev_t ev;
+        while ((ev = muse_chat_turn_event(text, sizeof(text))) != MUSE_CHAT_EV_NONE) {
             switch (ev) {
-            case MUSE_HATCH_EV_HEARD:
+            case MUSE_CHAT_EV_HEARD:
                 ESP_LOGI(TAG, "heard: %s", text);
                 led_status_set_voice(LED_VOICE_THINKING);
                 break;
-            case MUSE_HATCH_EV_REPLY:
+            case MUSE_CHAT_EV_REPLY:
                 if (!voice_player_started()) led_status_set_voice(LED_VOICE_BUFFERING);
                 break;
-            case MUSE_HATCH_EV_DONE:
+            case MUSE_CHAT_EV_DONE:
                 done = true;
                 strlcpy(incomplete, text, sizeof(incomplete));
                 break;
-            case MUSE_HATCH_EV_ERROR:
+            case MUSE_CHAT_EV_ERROR:
                 voice_player_stop();
                 return fail(text);
             default:
@@ -284,7 +284,7 @@ static bool reply(void) {
             }
         }
         // After DONE the reply's audio is all decoded; drain what's left.
-        size_t n = muse_hatch_turn_read(pcm, REPLY_CHUNK, done ? 0 : 20);
+        size_t n = muse_chat_turn_read(pcm, REPLY_CHUNK, done ? 0 : 20);
         if (n) {
             voice_player_write(pcm, n);
             played += n;
@@ -364,6 +364,10 @@ static void run_call(void) {
             case MUSE_VOICE_CALL_EV_READY:
                 live = true;
                 led_status_set_voice(LED_VOICE_LISTENING);
+                break;
+            case MUSE_VOICE_CALL_EV_SAY_AGAIN:
+                // Push-to-talk calls only; this board has no caption to ask on.
+                ESP_LOGI(TAG, "call: Muse dropped the input");
                 break;
             case MUSE_VOICE_CALL_EV_ENDED:
                 ESP_LOGI(TAG, "call: %s", text);
@@ -614,18 +618,18 @@ static bool wifi_turn(void) {
         return false;
     }
 #endif
-    muse_hatch_turn_begin();
+    muse_chat_turn_begin();
 #if VOICE_WAKE_WORD
     // A hands-free note goes up only while listening is on: turned off, the
     // session sends no more of it, even once its end is queued.
-    if (s_wake_triggered) muse_hatch_turn_guard(wake_word_turn_wanted);
+    if (s_wake_triggered) muse_chat_turn_guard(wake_word_turn_wanted);
 #endif
     size_t held;
     bool released;
     size_t samples = record(s_wake_triggered, &held, &released);
 #if VOICE_WAKE_WORD
     if (s_wake_triggered && !wake_word_turn_wanted()) {
-        muse_hatch_turn_cancel();
+        muse_chat_turn_cancel();
         ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
         led_status_set_voice(LED_VOICE_IDLE);
         return false;
@@ -633,13 +637,13 @@ static bool wifi_turn(void) {
 #endif
     if (voice_board_muted()) {
         // Muted during the press: the turn ends unsent, no call.
-        muse_hatch_turn_cancel();
+        muse_chat_turn_cancel();
         ESP_LOGI(TAG, "turn cancelled: muted");
         led_status_set_voice(LED_VOICE_IDLE);
         return false;
     }
     if (held < VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000) {
-        muse_hatch_turn_cancel();
+        muse_chat_turn_cancel();
         // A capture cut short while the button is still down is no tap.
         if (!samples || !released) return fail("microphone unavailable");
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -656,7 +660,7 @@ static bool wifi_turn(void) {
     }
     ESP_LOGI(TAG, "recorded %.1fs", (double)samples / VOICE_MIC_RATE);
     led_status_set_voice(LED_VOICE_TRANSCRIBING);
-    muse_hatch_turn_end();
+    muse_chat_turn_end();
     return reply();
 }
 
@@ -687,14 +691,14 @@ static bool on_press(bool pressed) {
         // A pairing waiting for its confirmation takes the button (a press,
         // or a re-setup's hold): never push to talk meanwhile.
         if (link_pairing_confirmation_required()) return false;
-        voice_hatch_refresh();
+        voice_chat_refresh();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         // The voice transport: this press goes to a BLE client, the offline
         // queue, or Muse over Wi-Fi; if nowhere, the button keeps its setup role.
-        s_route = mg_voice_route(muse_hatch_ready());
-        if (s_route == MG_ROUTE_NONE || (s_route == MG_ROUTE_WIFI && !muse_hatch_ready())) return false;
+        s_route = mg_voice_route(muse_chat_ready());
+        if (s_route == MG_ROUTE_NONE || (s_route == MG_ROUTE_WIFI && !muse_chat_ready())) return false;
 #else
-        if (!muse_hatch_ready()) return false;
+        if (!muse_chat_ready()) return false;
 #endif
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -728,7 +732,7 @@ static wake_wait_t wake_word_wait(void) {
     }
     // Loaded only once it can listen, so never during pairing.
     static const char *s_held;   // why listening is on but not running, logged once per change
-    const char *held = !muse_hatch_ready()                     ? "not linked to Muse"
+    const char *held = !muse_chat_ready()                     ? "not linked to Muse"
                        : link_pairing_confirmation_required() ? "a pairing waits for its press"
                        : voice_board_muted()                  ? "muted"
                                                               : NULL;
@@ -771,7 +775,7 @@ static wake_wait_t wake_word_wait(void) {
             next_poll += WAKE_POLL_US;
             // Muted, unlinked or a pairing to confirm mid-listen: stop
             // listening and let the caller fall back to waiting for the button.
-            if (!muse_hatch_ready() || voice_board_muted() || link_pairing_confirmation_required()) break;
+            if (!muse_chat_ready() || voice_board_muted() || link_pairing_confirmation_required()) break;
         }
     }
     wake_word_listening(false);
@@ -840,8 +844,8 @@ void voice_init(void) {
         return;
     }
     atomic_store(&s_volume, load_volume());
-    voice_hatch_refresh();
-    muse_hatch_start();
+    voice_chat_refresh();
+    muse_chat_start();
 #if VOICE_WAKE_WORD
     // The saved opt-in and the pre-roll before the voice task starts (the
     // model loads once listening starts). On failure the device is

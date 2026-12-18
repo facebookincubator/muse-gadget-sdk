@@ -286,6 +286,9 @@ static bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
 static volatile bool s_muse_resume_vm;
 static char s_ui_wifi[48] = "down";
 static bool noise_ctrl_reconnect(const char *ssid) { (void)ssid; return false; }
+/* A setup's hold on its VM session's start (noise_control.h): nothing here waits on it. */
+static __attribute__((unused)) void noise_ctrl_hold_start(void) {}
+static __attribute__((unused)) void noise_ctrl_release_start(void) {}
 static bool noise_ctrl_is_connected(void) { return false; }
 #define LED_STATE_WIFI_CONNECTED 2
 #define LED_STATE_AUTH_OK 3
@@ -452,6 +455,7 @@ static int64_t s_last_periodic_token_refresh_us = 0;
 static int64_t s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
 static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
+static atomic_bool s_token_rotation_in_flight;
 static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
 static atomic_bool s_token_revoked_reset_pending;
@@ -1578,6 +1582,74 @@ static void refused_refresh_keeps_everything_and_backs_off(void) {
     CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == 1, "fetch");
     CHECK(s_vm_auth_refusals == 0 && !s_last_vm_auth_refusal_us, "backoff not reset");
     expect_wifi_kept("recovered");
+}
+
+// A refresh the token service may have used with no answer kept (VM_API_ERR_UNANSWERED): it takes that refresh
+// token once more, never twice, so the pair stays as it is, nothing unpairs, and the token goes again only after the
+// refusal backoff, even for a rejected access token (sent again at once, on the link that just lost an answer, a
+// second lost answer would end the pairing).
+static void an_unanswered_refresh_keeps_the_pair_and_goes_again_later(void) {
+    paired_device();
+    s_vm_auth_refusals = 0;
+    s_last_vm_auth_refusal_us = 0;
+    s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    vm_info_t vms[1];
+    int before = s_refreshes;
+    s_fetch_rc = VM_API_ERR_AUTH;
+    s_refresh_rc = VM_API_ERR_UNANSWERED;
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
+    CHECK(s_refreshes == before + 1, "refresh not attempted");
+    CHECK(!atomic_load(&s_token_rotation_in_flight), "the refresh still counts as under way");
+    expect_pairing_kept("unanswered refresh");
+    expect_wifi_kept("unanswered refresh");
+    CHECK(!atomic_load(&s_unpair_pending) && !atomic_load(&s_token_revoked_reset_pending)
+          && !atomic_load(&s_setup_reset_pending), "an unanswered refresh asked for a reset");
+
+    // The heartbeat comes back within seconds: the same refresh token doesn't go again yet.
+    s_now += 5 * 1000000LL;
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) == VM_API_ERR_AUTH, "fetch rc");
+    CHECK(s_refreshes == before + 1, "an unanswered refresh was sent again at once");
+    expect_pairing_kept("held");
+
+    // Past the backoff it goes once more, which the token service takes: the new pair is stored.
+    s_now += VM_AUTH_REFRESH_RETRY_INTERVAL_US;
+    s_refresh_rc = 0;
+    s_issued_access = "access-u";
+    s_issued_refresh = "refresh-u";
+    CHECK(ensure_access_token_ready_with_gate_held(true, false), "the later refresh");
+    CHECK(s_refreshes == before + 2, "not sent after the backoff");
+    CHECK(!strcmp(value_of("refresh_token"), "refresh-u") && !strcmp(value_of("access_token"), "access-u"),
+          "the rotated pair wasn't stored");
+    CHECK(!atomic_load(&s_token_rotation_in_flight), "the stored refresh still counts as under way");
+    s_issued_access = "access-2";
+    s_issued_refresh = "refresh-2";
+    s_fetch_rc = s_refresh_rc = 0;
+}
+
+// The token service has taken the refresh token a refreshed pair replaces: a write of the new pair that fails never
+// erases what's stored. The refresh token goes first, so what's left is the old pair (its token taken once more), or
+// the new refresh token beside the old access token, which the next refresh replaces; never neither.
+static void a_refreshed_pair_that_cant_be_stored_keeps_what_still_works(void) {
+    for (int fail_refresh = 0; fail_refresh < 2; fail_refresh++) {
+        paired_device();
+        s_vm_auth_refusals = 0;
+        s_last_vm_auth_refusal_us = 0;
+        s_refresh_rc = 0;
+        s_issued_access = "access-n";
+        s_issued_refresh = "refresh-n";
+        s_nvs_fail_key = fail_refresh ? "refresh_token" : "access_token";
+        CHECK(!ensure_access_token_ready_with_gate_held(true, false), "a pair not stored reported stored");
+        s_nvs_fail_key = NULL;
+        CHECK(has("refresh_token") && has("access_token"), "%s refused: the stored pair was erased",
+              fail_refresh ? "refresh_token" : "access_token");
+        CHECK(!strcmp(value_of("refresh_token"), fail_refresh ? "refresh-1" : "refresh-n"),
+              "refresh token kept: %s", value_of("refresh_token"));
+        CHECK(!strcmp(value_of("access_token"), "access-1"), "access token kept: %s", value_of("access_token"));
+        CHECK(has("setup_complete") && !atomic_load(&s_unpair_pending), "a failed write unpaired");
+        expect_wifi_kept("refreshed pair not stored");
+    }
+    s_issued_access = "access-2";
+    s_issued_refresh = "refresh-2";
 }
 
 static void transient_failures_change_nothing(void) {
@@ -3445,6 +3517,8 @@ int main(void) {
     revoked_mint_unpairs_and_forgets_wifi();
     refused_refresh_keeps_everything_and_backs_off();
     transient_failures_change_nothing();
+    an_unanswered_refresh_keeps_the_pair_and_goes_again_later();
+    a_refreshed_pair_that_cant_be_stored_keeps_what_still_works();
     refused_mint_keeps_its_token_and_backs_off();
     scheduled_refresh_is_not_blocked_by_its_own_stamp();
     scheduled_refresh_retries_a_refusal_after_its_backoff();

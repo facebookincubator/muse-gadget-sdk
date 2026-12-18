@@ -103,7 +103,7 @@ class LinkSoundPlayTest(unittest.TestCase):
         kconfig = (ROOT / "main" / "Kconfig.projbuild").read_text()
         option = kconfig[kconfig.index("config MUSE_SOUND_PLAY\n"):]
         option = option[:option.index("help")]
-        for needed in ("MUSE_HATCH", "SPIRAM", "HOMEHUB_DAEMON_REQUESTS"):
+        for needed in ("MUSE_VOICE_SESSION", "SPIRAM", "HOMEHUB_DAEMON_REQUESTS"):
             self.assertIn(needed, option)
         # Every board with no speaker (no audio_init) is left out.
         boards = ROOT / "components" / "muse" / "boards"
@@ -117,7 +117,7 @@ class LinkSoundPlayTest(unittest.TestCase):
         # measured. Every board with 2 MB of PSRAM (its overlay's header says so) is left out, by that, its compact
         # buffers or by name.
         self.assertIn("depends on !IDF_TARGET_ESP32\n", option)
-        self.assertIn("!MUSE_HATCH_COMPACT_BUFFERS", option)
+        self.assertIn("!MUSE_VOICE_SESSION_COMPACT_BUFFERS", option)
         classic = {o.name for o in (ROOT / "devices").glob("sdkconfig.muse-*")
                    if 'CONFIG_IDF_TARGET="esp32"\n' in o.read_text()}
         self.assertTrue({"sdkconfig.muse-m5stack-core2", "sdkconfig.muse-m5stack-stickc-plus2"} <= classic, classic)

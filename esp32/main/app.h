@@ -153,9 +153,15 @@ bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access
 // how to authenticate: a keyed device returns its device key (the caller wipes
 // it) and only its bound VM; an unusable stored key returns false with
 // MUSE_DEVICE_AUTH_UNUSABLE.
-bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
+bool app_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
                               char *vm_name, size_t name_cap, char **vm_token,
                               char *host, size_t host_cap, muse_device_auth_t *auth);
+#endif
+
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+// Test rigs (pair_confirm_console.c): the setup button's short-press pairing confirm, pressed now. "confirmed", or
+// why nothing was.
+const char *app_console_pair_confirm(void);
 #endif
 
 #ifdef __cplusplus

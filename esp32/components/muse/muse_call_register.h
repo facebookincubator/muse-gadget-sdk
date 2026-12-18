@@ -40,8 +40,9 @@
  *    stream; if Link's registration is answered after it, the call registers again.
  * Registration failing, refused or unanswered never stops the call: it goes on with the commands on Link's session.
  *
- * The platform owns the commands (muse_call_register_set_platform). Without one, as on every ESP32 board here, calls
- * don't register. This file is the protocol half, with no ESP-IDF in it (tests/test_muse_call_register.py); the
+ * The platform owns the commands (muse_call_register_set_platform), in a build with
+ * CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER. Without the option (as on every board here, and in any build that doesn't
+ * define it), none of this is built and calls don't register, as without a platform. This file is the protocol half, with no ESP-IDF in it (tests/test_muse_call_register.py); the
  * session's half is in muse_chat_session.cpp.
  */
 
@@ -63,9 +64,10 @@ extern "C" {
 /* The platform's half. Each returned string is malloc'd JSON (one whole control message), freed by the caller. Called
  * on the voice session's task. */
 typedef struct {
-    /* Link's link.register, with its "id" copied to id, for the voice session's VM (vm_id); NULL when Link isn't
-     * registered there (another VM or account, not paired, Link down): the call doesn't register. */
-    char *(*message)(const char *vm_id, char id[MUSE_CR_ID_MAX]);
+    /* Link's link.register, with its "id" copied to id, for the voice session's server (host) and VM (vm_id); NULL
+     * when Link isn't registered there (another server, VM or account, not paired, Link down): the call doesn't
+     * register. Compare both: on a full-UI board the server, VM and token can be set by hand. */
+    char *(*message)(const char *host, const char *vm_id, char id[MUSE_CR_ID_MAX]);
     /* One link.invoke (json, len) that came on the call's connection: its link.result, or NULL when it answers later
      * (later()) or nothing is to be sent. */
     char *(*invoke)(const char *json, size_t len);

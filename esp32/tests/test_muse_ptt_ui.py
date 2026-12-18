@@ -85,7 +85,7 @@ class StopWatchPTT(unittest.TestCase):
                 # The firmware's per-call hooks: the StopWatch's call build only (muse_ptt_handsfree_hook.c).
                 f'#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_VOICE_NOTE_TOGGLE {int(board == 3)}\n'
-                f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
+                f'#define CONFIG_MUSE_VOICE_SESSION {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
                 f'#define CONFIG_MUSE_SOUND_PLAY {int(board in (1, 3))}\n'
@@ -216,18 +216,18 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario, board=1, realtime=0)
 
     def test_a_sound_play_clip_plays_from_the_voice_loop_once_a_client_is_idle(self):
-        # Through voice_task: played at its idle pass (231), after a late reply from Muse waiting then (237), and
+        # Through voice_task: played at its idle pass (251), after a late reply from Muse waiting then (237), and
         # on from where it stopped after one arriving during it (238); on a musegadgets BLE build it waits for a
-        # client's reply to end before claiming the speaker (230), and a reply starting at the claim (232) or
+        # client's reply to end before claiming the speaker (250), and a reply starting at the claim (232) or
         # during the clip (239) keeps the speaker or is held while the clip stops for it, never cut short,
         # refused or played over, the clip going on after it (239). Every chunk is written under the claim.
-        for scenario in (231, 237, 238):
+        for scenario in (251, 237, 238):
             for realtime in (0, 1):
                 with self.subTest(scenario=scenario, realtime=realtime):
                     self.run_case('voice', scenario, board=1, realtime=realtime)
         # A chirp's (235) or the bench loopback's (236) claim in the same pass pauses a Live call's reply for that
         # sound only, never for the clip; the loopback plays under its claim.
-        for scenario in (230, 232, 235, 236, 239):
+        for scenario in (250, 232, 235, 236, 239):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, board=1, realtime=0, ble=1)
 
@@ -764,6 +764,15 @@ int main(void)
 
     def test_consumer_plays_three_seconds_before_delayed_stop_ended_event(self):
         self.run_case('voice', 141)
+
+    def test_ptt_call_asks_again_when_muse_drops_the_input(self):
+        self.run_case('voice', 29)
+
+    def test_ptt_call_new_press_clears_the_ask_again_caption(self):
+        self.run_case('voice', 230)
+
+    def test_ptt_call_asks_again_mid_hold(self):
+        self.run_case('voice', 231)
 
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)

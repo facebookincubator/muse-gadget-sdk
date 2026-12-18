@@ -63,6 +63,7 @@ cJSON *cJSON_AddBoolToObject(cJSON *object, const char *name, int boolean);
 cJSON *cJSON_AddNumberToObject(cJSON *object, const char *name, double number);
 char *cJSON_PrintUnformatted(const cJSON *item);
 int cJSON_PrintPreallocated(cJSON *item, char *buffer, const int length, const int format);
+void *cJSON_malloc(size_t size);
 void cJSON_free(void *object);
 
 int cJSON_IsArray(const cJSON *item);

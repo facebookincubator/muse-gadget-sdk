@@ -452,9 +452,9 @@ static void read_face(float now)
     f.ble = b.state != MUSE_BLE_OFF;
     f.ble_connected = b.state == MUSE_BLE_CONNECTED;
 
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    bool paired = h.state != MUSE_HATCH_NOT_SET;
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    bool paired = h.state != MUSE_CHAT_NOT_SET;
     if (!paired) {
         const char *shown = b.name;
         if ((int)strlen(shown) * text_width(FONT_UNSCII16, "M") > g_w) {
@@ -579,6 +579,9 @@ static void face_screen(Screen &screen, const Face &f)
     /* Bottom up, as the LVGL layout: two caption lines, the meter, then Muse. */
     const int cap_h = 2 * line_height(FONT_UNSCII16) + CAPTION_LINE_SPACE;
     const int cap_top = 179 - cap_h;
+    if (f.caption[0]) {
+        muse_state_caption_shown();   /* this page draws it: a pending hint's stay runs */
+    }
     if (f.answering) {
         draw_wrapped(cx - s_read.w / 2, cy + s_read.top, s_read.w, FONT_UNSCII16, f.caption, s_read.lines,
                      CAPTION_LINE_SPACE, false);

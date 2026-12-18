@@ -109,9 +109,9 @@ const char *muse_link_state_name(muse_link_state_t state)
     return "";
 }
 
-bool muse_link_hatch_linked(void)
+bool muse_link_vm_linked(void)
 {
-    return s_ops && s_ops->hatch_linked && s_ops->hatch_linked();
+    return s_ops && s_ops->vm_linked && s_ops->vm_linked();
 }
 
 bool muse_link_token_stored(void)
@@ -122,7 +122,7 @@ bool muse_link_token_stored(void)
     int64_t now = esp_timer_get_time();
     if (s_read_us < 0 || now - s_read_us >= 2000 * 1000) {
         s_read_us = now;
-        s_stored = s_ops && s_ops->token_stored ? s_ops->token_stored() : muse_link_hatch_linked();
+        s_stored = s_ops && s_ops->token_stored ? s_ops->token_stored() : muse_link_vm_linked();
     }
     return s_stored;
 }
@@ -170,15 +170,15 @@ bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX])
     return true;
 }
 
-bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
+bool muse_link_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                         char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth)
 {
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };
     if (host_cap) {
         host[0] = '\0';
     }
-    return s_ops && s_ops->hatch_vm
-        && s_ops->hatch_vm(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token, host, host_cap, auth);
+    return s_ops && s_ops->vm_credentials
+        && s_ops->vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token, host, host_cap, auth);
 }
 
 /* Longer than a press takes to be reported (debouncing, a touch read, the input

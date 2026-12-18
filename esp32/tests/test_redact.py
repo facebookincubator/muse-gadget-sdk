@@ -153,6 +153,7 @@ class RedactTest(unittest.TestCase):
             "credentials_wait": "a flag", "test_credentials": "the test vectors' made-up credentials",
             "test_credentials_bound": "a flag", "access_token_saved_at": "a time",
             "sdk_token_hint": "the token's first 12 characters, which gadgets.muse.ai shows",
+            "refresh_token_hash": "a refresh token's SHA-256 prefix (the Linux rotation journal)",
             "scalar": "a kind of LVGL field in the apps API generator",
         }
         found = credential_fields()

@@ -75,6 +75,7 @@ typedef struct {
     bool paired;           /* set up with an app */
     bool token;            /* a device token is stored: else "Open Muse app" and the name */
     bool talks;            /* a press reaches Muse: Speaker and the hold region */
+    bool on_show;          /* the home is the visible tile (not under Settings): captions run their window */
     const char *name;      /* this gadget's BLE name, shown until paired */
 } muse_home_state_t;
 
@@ -138,8 +139,11 @@ bool muse_home_volume_by(const char *by);
  * drawn at it elsewhere (the Sound page's muted icon). */
 int muse_home_top_h(void);
 
-/* The board's Muse build uses Wi-Fi: the top row shows a Wi-Fi icon. */
+/* The board's Muse build uses Wi-Fi: the top row shows a Wi-Fi icon. By the
+ * build (not with MUSE_GADGET_BLE_STANDALONE); a program with more than one
+ * board in it (the simulator) sets it, before the home is built. */
 bool muse_home_wifi_build(void);
+void muse_home_set_wifi_build(bool wifi);
 
 /* The Status page on its tile. */
 void muse_status_build(lv_obj_t *tile);

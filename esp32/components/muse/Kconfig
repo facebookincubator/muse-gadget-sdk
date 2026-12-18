@@ -71,6 +71,20 @@ menu "Muse"
             local feedback. This does not provide a personal face or mouth rig.
             No camera view, Wi-Fi listener, or video transport is enabled.
 
+    config MUSE_AVATAR_CALL_PLAYBACK
+        bool "Keep avatar clips moving during voice calls (experimental)"
+        depends on MUSE_AVATAR_ANIMATIONS && MUSE_REALTIME_VOICE
+        default n
+        help
+            Opt-in: during a voice call, the idle clip keeps playing
+            through the listening and speaking phases instead of pausing.
+            Decode starts are paced at the lower of 8 fps and the clip
+            rate, with at least 20 ms of rest after a slow decode, so a
+            16 fps clip plays at half speed and call audio keeps its CPU.
+            Voice notes still pause playback, and the avatar sync yield
+            still stops the clip worker first, as a video view opening does.
+            Off by default: listening and speaking pause decoding, as before.
+
     config MUSE_AVATAR_ANIMATIONS_PACK
         string "Clip pack built into the app (development)"
         depends on MUSE_AVATAR_ANIMATIONS
@@ -94,12 +108,24 @@ menu "Muse"
 
     config MUSE_LATEST_REPLY
         bool "Latest reply screen"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_HATCH
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_VOICE_SESSION
         default y
         help
             Swipe right from Main to reread the latest received answer.
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots
             use 256 KiB. No conversation text is written to flash.
+
+    config MUSE_SETTINGS_RESTART_HOOKS
+        bool "The firmware reports the last reset and restarts for Settings"
+        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        default n
+        help
+            The firmware defines muse_settings_ui_last_reset() (About's
+            "Last reset") and muse_settings_ui_restart() (Developer's
+            Restart), in any of its files, for a record or a restart of its
+            own; there are no defaults, so an image without them fails to
+            link. Off, as on every board here: the chip's reset reason and
+            a planned restart.
 
     choice MUSE_BOARD
         prompt "Board with the full UI"
@@ -216,6 +242,10 @@ menu "Muse"
 
         config MUSE_BOARD_M5STACK_CARDPUTER_ADV
             bool "M5Stack Cardputer ADV (ESP32-S3, keyboard, no PSRAM)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_M5STACK_CARDPUTER_V11
+            bool "M5Stack Cardputer v1.1 (ESP32-S3, 74HC138 keyboard, NS4168/PDM audio, no PSRAM)"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_M5STACK_ATOMS3
@@ -409,6 +439,7 @@ menu "Muse"
         default "crowpanel_advance_43" if MUSE_BOARD_CROWPANEL_ADVANCE_43
         default "m5stack_stickc_plus2" if MUSE_BOARD_M5STACK_STICKC_PLUS2
         default "m5stack_cardputer_adv" if MUSE_BOARD_M5STACK_CARDPUTER_ADV
+        default "m5stack_cardputer_v11" if MUSE_BOARD_M5STACK_CARDPUTER_V11
         default "m5stack_atoms3" if MUSE_BOARD_M5STACK_ATOMS3
         default "m5stack_stopwatch" if MUSE_BOARD_M5STACK_STOPWATCH
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
@@ -513,7 +544,7 @@ menu "Muse"
 
     config MUSE_PHOTO_NOTES
         bool "Photo with voice notes"
-        depends on MUSE_WATCHER_CAMERA && MUSE_HATCH
+        depends on MUSE_WATCHER_CAMERA && MUSE_VOICE_SESSION
         default y
         help
             Adds "Photo with voice notes" to Settings, off until the person
@@ -800,7 +831,7 @@ menu "Muse"
             (MUSE_CJK_FONT) or accented letters (MUSE_LATIN_FONT) shows in
             that font, as on the band, whatever the Text size.
 
-    config MUSE_HATCH
+    config MUSE_VOICE_SESSION
         bool "Muse's own voice session"
         depends on MUSE_ENABLED
         default y if SPIRAM
@@ -815,7 +846,7 @@ menu "Muse"
 
     config MUSE_DICTATION_FIELD
         bool "Dictation into a text field"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             muse_dictate_begin() starts a turn that only transcribes: speech
@@ -825,7 +856,7 @@ menu "Muse"
 
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"
-        depends on MUSE_HATCH && !MUSE_UI_FREEINK
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK
         default n
         help
             When Muse's reply to a voice note arrives, the screen wakes and
@@ -836,7 +867,7 @@ menu "Muse"
 
     config MUSE_RESEND_NOTES
         bool "Keep sending a voice note until Muse has it"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             Changes how voice notes that didn't reach Muse are kept in PSRAM
@@ -873,7 +904,7 @@ menu "Muse"
 
     config MUSE_REALTIME_VOICE
         bool "Live voice calls with Muse (experimental)"
-        depends on (MUSE_HATCH || HOMEHUB_VOICE) && SPIRAM
+        depends on (MUSE_VOICE_SESSION || HOMEHUB_VOICE) && SPIRAM
         select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help
@@ -952,6 +983,20 @@ if MUSE_REALTIME_VOICE
             default. Off, every call takes the settings and nothing asks
             for them.
 
+    config MUSE_REALTIME_VOICE_CALL_REGISTER
+        bool "A call registers the device on its own connection"
+        default n
+        help
+            Before a call starts, the voice session registers the device
+            on the call's connection with Link's own link.register, so Muse
+            takes it as the calling device, answers its commands there
+            during the call and hands them back to Link after
+            (muse_call_register.h). A product turns it on when it sets a
+            platform with muse_call_register_set_platform(). Off, as on
+            every board here (and in any build that doesn't define it),
+            none of it is built and calls don't register, as without a
+            platform.
+
     config MUSE_REALTIME_VOICE_SAVED_CALL
         bool "The platform keeps a call to end across a restart"
         default n
@@ -1008,9 +1053,9 @@ endif
         default "y" if MUSE_VOICE_SOFTWARE_AEC
         default "n"
 
-    config MUSE_HATCH_COMPACT_BUFFERS
+    config MUSE_VOICE_SESSION_COMPACT_BUFFERS
         bool "Smaller voice session buffers, for 2 MB of PSRAM"
-        depends on MUSE_HATCH
+        depends on MUSE_VOICE_SESSION
         default n
         help
             The voice session keeps about 830 KB of audio buffers in PSRAM:

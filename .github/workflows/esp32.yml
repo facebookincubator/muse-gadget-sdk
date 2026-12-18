@@ -491,6 +491,9 @@ jobs:
           - board: muse-lilygo-t-embed-cc1101
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
+          - board: muse-m5stack-cardputer-v11
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11"
           # The opt-in CJK caption font (sdkconfig.muse-cjk and -cjk-noto): Unifont
           # on an LVGL board, Noto on an LVGL board, and the e-paper UI, which
           # keeps Unifont under the Noto overlay.
@@ -506,6 +509,9 @@ jobs:
           - board: reterminal-e1002-daily
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
+          - board: satellite1
+            target: esp32s3
+            overlays: ";devices/sdkconfig.satellite1"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
