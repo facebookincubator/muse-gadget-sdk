@@ -85,6 +85,11 @@ static int64_t command_until;
 static int64_t buzz_until;
 static const struct mg_led_pattern *pat;
 static int64_t pat_start;
+/* A prompt's cue put up on a lit LED shows its first dark part first, for
+ * all of it: until lead_until, for that pattern (lead), whatever else asks
+ * for a frame meanwhile. */
+static const struct mg_led_pattern *lead;
+static int64_t lead_until;
 /* The LED may be lit now: the last frame written was, or a write failed
  * after one that was. */
 static bool led_lit;
@@ -324,12 +329,19 @@ static void tick_fn(struct k_work *w)
 	 * playing (a takeover, the cue back after a cover). With the LED lit
 	 * already (a solid light, a lit frame of another pattern or of this
 	 * cue) that frame would show nothing begin: the cue starts at its first
-	 * dark part instead, and its showing begins at the lit frame after it. */
-	if (p != pat || wait == MG_BUTTON_PROMPT_BEGINS) {
+	 * dark part instead, and its showing begins at the lit frame after it,
+	 * once that dark part's whole time is over, however soon the tick runs
+	 * again (a kick: a face, a link change, an event). */
+	if (wait == MG_BUTTON_PROMPT_BEGINS && !led_lit && p == lead && now < lead_until) {
+		pat = p; /* still in its dark part, from where it began */
+	} else if (p != pat || wait == MG_BUTTON_PROMPT_BEGINS) {
 		pat = p;
 		pat_start = now;
+		lead = NULL;
 		if (wait == MG_BUTTON_PROMPT_BEGINS && led_lit) {
 			pat_start = now - p->ms[0];
+			lead = p;
+			lead_until = now + p->ms[1];
 		}
 		if (p != logged) {
 			logged = p;

@@ -713,6 +713,63 @@ static void test_cue_covered(void)
 	host_advance(0);
 }
 
+/* A prompt put up on a lit LED shows its cue's dark part for all of its
+ * time, however soon something else asks the tick for a frame (a link
+ * change, a face): the cue lights only once it's over, so its start shows,
+ * and only a press after that counts. */
+static void test_cue_lead_in(void)
+{
+	printf("  button: a prompt put up on a lit LED stays dark for its cue's whole dark part\n");
+	mg_led_set(MG_LED_STREAMING, true); /* the mic's solid light */
+	host_advance(0);
+	CHECK(cue_lit());
+	put_up(SETUP);
+	host_advance(0);
+	CHECK(!cue_lit());
+	host_advance(10);
+	mg_led_set_link(MG_LED_LINK_CONNECTING); /* a frame asked for 10 ms in */
+	host_advance(0);
+	CHECK(!cue_lit());
+	mg_led_set_face(MG_LED_FACE_THINKING, NULL);
+	host_advance(0);
+	CHECK(!cue_lit());
+	edge(1);
+	CHECK(core_pressed && !counts(SETUP));
+	edge(0);
+	host_advance(40); /* the setup cue's 50 ms dark part over */
+	CHECK(cue_lit());
+	edge(1);
+	CHECK(core_pressed && counts(SETUP));
+	edge(0);
+	take_down(SETUP);
+	mg_led_set(MG_LED_STREAMING, false);
+	mg_led_set_face(MG_LED_FACE_IDLE, NULL);
+	host_advance(0);
+
+	/* The update cue's 120 ms dark part, on a device.led light. */
+	mg_led_command(MG_LED_COMMAND_ON, 10000);
+	host_advance(0);
+	CHECK(cue_lit());
+	put_up(UPDATE);
+	host_advance(0);
+	CHECK(!cue_lit());
+	host_advance(60);
+	mg_led_set_link(MG_LED_LINK_SESSION); /* a frame asked for 60 ms in */
+	host_advance(0);
+	CHECK(!cue_lit());
+	edge(1);
+	CHECK(core_pressed && !counts(UPDATE));
+	edge(0);
+	host_advance(60); /* its dark part over */
+	CHECK(cue_lit());
+	edge(1);
+	CHECK(core_pressed && counts(UPDATE));
+	edge(0);
+	take_down(UPDATE);
+	mg_led_command(MG_LED_COMMAND_NONE, 0);
+	host_advance(0);
+}
+
 /* A power off while the LED tick writes a lit frame (the mic's solid
  * light): the dark frame goes out after it, from the tick, so the LED is
  * never left lit for System OFF, and the power off sees it went out. */
@@ -1747,7 +1804,7 @@ HOST_MAIN(test_boot_held_sibling, test_siblings, test_sibling_pressed_at_init,
 HOST_MAIN(test_edges_before_init, test_update_key_unnamed)
 #else
 HOST_MAIN(test_edges_before_init, test_press_after_prompt, test_debounced_state,
-	  test_queue_full, test_prompts_apart, test_cue_covered, test_foreign_marker,
-	  test_foreign_enter, test_update_prompt_shown, test_update_key, test_one_button,
-	  test_power_off_dark)
+	  test_queue_full, test_prompts_apart, test_cue_covered, test_cue_lead_in,
+	  test_foreign_marker, test_foreign_enter, test_update_prompt_shown, test_update_key,
+	  test_one_button, test_power_off_dark)
 #endif

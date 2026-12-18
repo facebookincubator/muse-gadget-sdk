@@ -484,8 +484,9 @@ statuses, `link_pairing.c` session, `app.c` phases):
   reports every change, the tick outputs the cue's first frame, its pattern
   started over so the frame is lit (with the LED lit already, a solid light
   such as the mic's or the buzz's or another lit frame, the cue starts at
-  its first dark part, so its start shows, and the lit frame after it is
-  that first frame; host `test_cue_covered`), and once that lit frame is written
+  its first dark part, for all of that part's time however soon the tick
+  runs again, so its start shows, and the lit frame after it is that first
+  frame; host `test_cue_covered`, `test_cue_lead_in`), and once that lit frame is written
   reads each key and puts a marker into the input stream; the showing (a
   counter, `mg_button_prompt_ready()`, `mg_button_prompt_shown()`) begins
   with that marker in, so a key's up evidence is always taken with the cue
