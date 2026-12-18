@@ -789,6 +789,10 @@ their upstream licenses:
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
+- The ST7701 initialization table in
+  [`components/muse/boards/board_waveshare_p4_lcd43.c`](components/muse/boards/board_waveshare_p4_lcd43.c),
+  from Waveshare's BSP for the board (`waveshare/esp32_p4_wifi6_touch_lcd_4_3`
+  1.0.1), is Apache-2.0, as the comment above it says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see

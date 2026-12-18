@@ -87,7 +87,9 @@ static const char *TAG = "board";
 #define TALK_GPIO GPIO_NUM_35      /* BOOT */
 #define BATT_ADC ADC_CHANNEL_4     /* GPIO20 (BAT_ADC): VBAT through 200K / 100K */
 
-/* Waveshare's BSP (1.0.1) for this glass. */
+/* Waveshare's BSP for this glass, waveshare/esp32_p4_wifi6_touch_lcd_4_3
+ * 1.0.1 (vendor_specific_init_default in esp32_p4_wifi6_touch_lcd_4_3.c),
+ * which is Apache-2.0. */
 static const st7701_lcd_init_cmd_t s_lcd_init[] = {
     {0xFF, (uint8_t[]){0x77, 0x01, 0x00, 0x00, 0x13}, 5, 0},
     {0xEF, (uint8_t[]){0x08}, 1, 0},
@@ -298,7 +300,7 @@ static lv_indev_t *touch_start(lv_display_t *disp)
             return NULL;
         }
     }
-    esp_lcd_panel_io_handle_t io;
+    esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_touch_handle_t tp;
     const esp_lcd_touch_config_t tc = {
         .x_max = LCD_W,
@@ -309,6 +311,7 @@ static lv_indev_t *touch_start(lv_display_t *disp)
     if (esp_lcd_new_panel_io_i2c(s_i2c, &io_cfg, &io) != ESP_OK
         || esp_lcd_touch_new_i2c_gt911(io, &tc, &tp) != ESP_OK) {
         ESP_LOGE(TAG, "GT911 driver");
+        if (io) esp_lcd_panel_io_del(io);
         return NULL;
     }
     const esp_lv_adapter_touch_config_t ic = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, tp);
@@ -355,8 +358,9 @@ static void panel_sleep(bool sleep)
 }
 
 /* ES8311 out and ES7210 in on one duplex I2S bus with MCLK. The ES7210 also
- * sees the speaker on MIC3 (the schematic's "AEC" divider); Muse cancels the
- * echo in software, so only MIC1 and MIC2 are read. */
+ * sees the speaker on MIC3 (the schematic's "AEC" divider); Muse's software
+ * echo canceller is ESP32-S3 only, so nothing uses it here and only MIC1 and
+ * MIC2 are read. */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     i2s_chan_handle_t tx, rx;
@@ -374,19 +378,31 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
             .din = I2S_DIN,
         },
     };
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx, &std_cfg), TAG, "i2s tx");
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(rx, &std_cfg), TAG, "i2s rx");
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(tx), TAG, "i2s tx on");
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(rx), TAG, "i2s rx on");
+    const audio_codec_data_if_t *data_if = NULL;
+    const audio_codec_ctrl_if_t *dac_ctrl = NULL, *adc_ctrl = NULL;
+    const audio_codec_gpio_if_t *gpio_if = NULL;
+    const audio_codec_if_t *dac = NULL, *adc = NULL;
+    bool tx_on = false, rx_on = false;
+    *spk = NULL;
+    *mic = NULL;
+    esp_err_t ret = ESP_OK;   /* the ESP_GOTO_ON_* macros set it */
+    ESP_GOTO_ON_ERROR(i2s_channel_init_std_mode(tx, &std_cfg), fail, TAG, "i2s tx");
+    ESP_GOTO_ON_ERROR(i2s_channel_init_std_mode(rx, &std_cfg), fail, TAG, "i2s rx");
+    ESP_GOTO_ON_ERROR(i2s_channel_enable(tx), fail, TAG, "i2s tx on");
+    tx_on = true;
+    ESP_GOTO_ON_ERROR(i2s_channel_enable(rx), fail, TAG, "i2s rx on");
+    rx_on = true;
 
     audio_codec_i2s_cfg_t i2s_cfg = { .port = I2S_NUM_0, .rx_handle = rx, .tx_handle = tx };
-    const audio_codec_data_if_t *data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    data_if = audio_codec_new_i2s_data(&i2s_cfg);
     audio_codec_i2c_cfg_t dac_i2c = { .port = I2C_NUM_0, .addr = ES8311_CODEC_DEFAULT_ADDR, .bus_handle = s_i2c };
     audio_codec_i2c_cfg_t adc_i2c = { .port = I2C_NUM_0, .addr = ES7210_CODEC_DEFAULT_ADDR, .bus_handle = s_i2c };
-    const audio_codec_ctrl_if_t *dac_ctrl = audio_codec_new_i2c_ctrl(&dac_i2c);
-    const audio_codec_ctrl_if_t *adc_ctrl = audio_codec_new_i2c_ctrl(&adc_i2c);
-    const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
-    ESP_RETURN_ON_FALSE(data_if && dac_ctrl && adc_ctrl && gpio_if, ESP_ERR_NO_MEM, TAG, "codec interfaces");
+    dac_ctrl = audio_codec_new_i2c_ctrl(&dac_i2c);
+    adc_ctrl = audio_codec_new_i2c_ctrl(&adc_i2c);
+    gpio_if = audio_codec_new_gpio();
+    /* ESP_FAIL, not ESP_ERR_NO_MEM: muse_audio takes that as DMA buffers to
+     * retry later, which it can't without the codecs. */
+    ESP_GOTO_ON_FALSE(data_if && dac_ctrl && adc_ctrl && gpio_if, ESP_FAIL, fail, TAG, "codec interfaces");
 
     es8311_codec_cfg_t dac_cfg = {
         .ctrl_if = dac_ctrl,
@@ -396,20 +412,39 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
         .use_mclk = true,
         .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
     };
-    const audio_codec_if_t *dac = es8311_codec_new(&dac_cfg);
-    ESP_RETURN_ON_FALSE(dac, ESP_FAIL, TAG, "ES8311 not responding");
+    dac = es8311_codec_new(&dac_cfg);
+    ESP_GOTO_ON_FALSE(dac, ESP_FAIL, fail, TAG, "ES8311 not responding");
     es7210_codec_cfg_t adc_cfg = {
         .ctrl_if = adc_ctrl,
         .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2,
     };
-    const audio_codec_if_t *adc = es7210_codec_new(&adc_cfg);
-    ESP_RETURN_ON_FALSE(adc, ESP_FAIL, TAG, "ES7210 not responding");
+    adc = es7210_codec_new(&adc_cfg);
+    ESP_GOTO_ON_FALSE(adc, ESP_FAIL, fail, TAG, "ES7210 not responding");
 
     esp_codec_dev_cfg_t out_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = dac, .data_if = data_if };
     esp_codec_dev_cfg_t in_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = adc, .data_if = data_if };
     *spk = esp_codec_dev_new(&out_cfg);
     *mic = esp_codec_dev_new(&in_cfg);
-    return *spk && *mic ? ESP_OK : ESP_FAIL;
+    ESP_GOTO_ON_FALSE(*spk && *mic, ESP_FAIL, fail, TAG, "codec devices");
+    return ESP_OK;
+
+fail:
+    /* Everything above, in reverse: no handles and no I2S channels left. */
+    if (*spk) esp_codec_dev_delete(*spk);
+    if (*mic) esp_codec_dev_delete(*mic);
+    *spk = NULL;
+    *mic = NULL;
+    if (adc) audio_codec_delete_codec_if(adc);
+    if (dac) audio_codec_delete_codec_if(dac);
+    if (gpio_if) audio_codec_delete_gpio_if(gpio_if);
+    if (adc_ctrl) audio_codec_delete_ctrl_if(adc_ctrl);
+    if (dac_ctrl) audio_codec_delete_ctrl_if(dac_ctrl);
+    if (data_if) audio_codec_delete_data_if(data_if);
+    if (rx_on) i2s_channel_disable(rx);
+    if (tx_on) i2s_channel_disable(tx);
+    i2s_del_channel(rx);
+    i2s_del_channel(tx);
+    return ret;
 }
 
 static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
@@ -475,7 +510,7 @@ static const muse_board_t s_board = {
     .touch = true,
     .touch_talk = true,         /* the screen's microphone, beside BOOT */
     .diagonal_in = 4.3f,
-    .talk_button = "boot",
+    .talk_button = "BOOT",
     .talk_hint = { LV_ALIGN_BOTTOM_RIGHT, -16, -8 },
     .frame_ms = 40,
     .init = init,
