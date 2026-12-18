@@ -4649,6 +4649,7 @@ class PairingFreshPress(unittest.TestCase):
             block(eink, "/* A refresh that redraws the whole panel", "/* An image in four grays"))
         (out / "eink_loop.inc").write_text(block(eink, "static void ui_task(void *arg)", "/* The read layout's page"))
         (out / "epaper.cpp").write_text(EPAPER_HARNESS)
+        cls.ui_start = block(eink, 'extern "C" esp_err_t muse_ui_start(void)', "\n}\n")
         subprocess.run([*cls.cc, *flags, "-Wno-unused-variable", "-c", str(out / "epaper_link.c"),
                         "-o", str(out / "epaper_link.o")], check=True)
         cxx = shlex.split(os.environ.get("CXX", "c++"))
@@ -4756,6 +4757,7 @@ class PairingFreshPress(unittest.TestCase):
         # A board that settles its pixels over several presents arms it once they're drawn.
         self.run_case("settling", "epaper")
         self.run_case("settled", "epaper")
+        self.assertIn("muse_link_set_prompt_ui();", self.ui_start)
 
     def test_epaper_tap_confirms_at_its_release_not_its_touch_down(self):
         self.run_case("at_release", "epaper")
