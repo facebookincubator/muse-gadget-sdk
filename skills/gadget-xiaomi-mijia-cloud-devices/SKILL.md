@@ -24,12 +24,13 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 - A Linux host (a Linux Home Link or another machine Muse can run commands on) with Python 3.10
   or later and its `venv` module (`python3-venv` on Debian and Raspberry Pi OS). An ESP32 Home
   Link cannot run it.
-- Ask the user before installing. Install once, pinned to the reviewed release (v0.1.2):
+- Ask the user before installing. Install once, pinned to the reviewed revision (v0.1.2 plus its
+  `cli.py` fixes):
 
   ```sh
   python3 -m venv ~/.local/share/muse-mijia
   ~/.local/share/muse-mijia/bin/pip install 'mijiaAPI==5.0.0' \
-    'muse-mijia @ git+https://github.com/2993262905/muse-mijia@f714bc791506bd75509cb04e4c4f29dd707171e4'
+    'muse-mijia @ git+https://github.com/2993262905/muse-mijia@d446ede78fd3cf47e37302ecd4fd44ed32cf44b0'
   ```
 
   Install only this revision; a newer one needs an updated skill. Commands run with a minimal
@@ -131,7 +132,7 @@ Muse can read it, so it does not protect against a misused session.
 
 ## Sources
 
-- [muse-mijia](https://github.com/2993262905/muse-mijia), the CLI this skill drives (v0.1.2,
-  commit `f714bc7`).
+- [muse-mijia](https://github.com/2993262905/muse-mijia), the CLI this skill drives (v0.1.2 plus
+  fixes, commit `d446ede`).
 - [mijia-api](https://github.com/Do1e/mijia-api), the Mijia cloud client it builds on.
 - [MIoT spec](https://miot-spec.org/), the device specification source.
