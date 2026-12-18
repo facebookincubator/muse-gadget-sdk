@@ -757,29 +757,8 @@ static void op_reboot(void *ctx)
 	bk_reboot();
 }
 
-/* Link modes (settings link_mode / link_params): no per-mode parameters on this host yet; it reports ready. */
-static uint8_t s_link_mode = 0;
-
-static uint8_t op_link_mode(void *ctx)
-{
-	(void)ctx;
-	return s_link_mode;
-}
-
-static bool op_set_link_mode(void *ctx, uint8_t mode)
-{
-	(void)ctx;
-	s_link_mode = mode;
-	return true;
-}
-
-static void op_link_params(void *ctx, uint8_t out[6])
-{
-	(void)ctx;
-	memset(out, 0, 6);
-}
-
-/* The link policy's hooks the voice task calls (mg_voice.h): nothing to move on this host yet. */
+/* Link modes (mgcommands.h) aren't implemented on this host: the core gets no link_mode ops, so it lists neither
+ * setting, and the link policy's hooks the voice task calls (mg_voice.h) have nothing to move. */
 void mg_ble_link_turn(void)
 {
 }
@@ -1966,9 +1945,6 @@ int mg_bk_ble_start(void)
 		.clock_get = op_clock_get,
 		.reboot = op_reboot,
 		.battery_status = op_battery_status,
-		.link_mode = op_link_mode,
-		.set_link_mode = op_set_link_mode,
-		.link_params = op_link_params,
 	};
 	aitoy_motion_proto(&cfg, &ops);   /* the motor (haptics) and the app's power_off */
 	mg_cmd_proto_setup(&cfg, &ops);   /* the device session and Muse commands (components/mg_cmd) */

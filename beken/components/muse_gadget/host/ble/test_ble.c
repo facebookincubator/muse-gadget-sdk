@@ -664,6 +664,16 @@ static void scenario_press_clock_wired(void)
 	app_register_rc = 0;
 }
 
+/* Link modes aren't implemented on this host, so the core is given none of their ops: without them it lists neither
+ * setting 16 (link_mode) nor 17 (link_params) and refuses a read or a write of either (mg_proto.c's
+ * link_modes_offered; esp32/tests/mg_proto_harness.c, "Without the ops neither setting exists"). After
+ * scenario_press_clock_wired's start. */
+static void scenario_no_link_modes(void)
+{
+	CHECK(!inited_ops.link_mode && !inited_ops.set_link_mode && !inited_ops.link_params,
+	      "the core gets no link-mode ops: settings 16 and 17 aren't listed");
+}
+
 /* Push-to-talk switched off is told where the core changes it (ops.ptt_off) to the audio glue, whose answer (a press's
  * capture open or held: drop its output still queued) goes back to the core. */
 static void scenario_ptt_off_wired(void)
@@ -788,6 +798,7 @@ int main(void)
 	scenario_stop_across_a_reconnect();
 	scenario_sealed_clear_answer();
 	scenario_press_clock_wired();
+	scenario_no_link_modes();
 	scenario_assistant_hold_bound_to_proof();
 	scenario_ptt_off_wired();
 	scenario_link_gen();
