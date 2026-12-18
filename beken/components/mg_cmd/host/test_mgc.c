@@ -991,6 +991,58 @@ int main(int argc, char **argv)
 		wfeed(e, el);
 		run(1);
 		check(sid3 > 0 && at >= 0 && sr_calls == 1 && sr_status == MGC_SREQ_FAILED && sr_ends == 1, "the VM resets it: cb(-1, end), once");
+		/* a Response whose status is no HTTP status (one cb would take for a failure, or for a body chunk's 0), its
+		 * body not ended: the request fails once, with end, and its slot is free (more of them here than slots) */
+		{
+			static const uint32_t bad[] = {0x80000000u, 0xFFFFFFFFu, 0, 99, 1000};
+			int64_t bst[sizeof(bad) / sizeof(bad[0])];
+			bool failed = true, opened = true;
+			for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+				wclear();
+				sr_reset();
+				opened &= mgc_req_open("POST", "/chat/stream", ch, false, sr_cb, NULL, NULL) > 0;
+				run(2);
+				at = wreq_find(0, 2, &r);
+				bst[i] = at >= 0 ? r.stream : 0;
+				el = resp_env(e, bst[i], (int)bad[i], NULL, "x", false);
+				wfeed(e, el);
+				run(1);
+				failed &= sr_calls == 1 && sr_status == MGC_SREQ_FAILED && sr_ends == 1 && !sr_len;
+			}
+			check(failed, "a Response with no HTTP status (below 0, 0, 99, 1000), not ended: cb(-1, end), once");
+			check(opened, "...each one's slot is free for the next");
+			sr_reset();
+			for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+				el = chunk_env(e, bst[i], "late", true);
+				wfeed(e, el);
+				run(1);
+			}
+			check(sr_calls == 0, "...and nothing more comes for any of them");
+			static const int edge[] = {100, 999};
+			bool taken = true;
+			for (size_t i = 0; i < sizeof(edge) / sizeof(edge[0]); i++) {
+				wclear();
+				sr_reset();
+				mgc_req_open("GET", "/identity", NULL, true, sr_cb, NULL, NULL);
+				run(2);
+				at = wreq_find(0, 2, &r);
+				el = resp_env(e, r.stream, edge[i], NULL, "x", true);
+				wfeed(e, el);
+				run(1);
+				taken &= at >= 0 && sr_calls == 1 && sr_status == edge[i] && sr_ends == 1 && !strcmp(sr_data, "x");
+			}
+			check(taken, "...100 and 999 are statuses as any other");
+			/* a request of the device's own (mgc_request) the same way: done(-1), never the VM's number */
+			wclear();
+			req_calls = 0;
+			mgc_request("GET", "/fs/raw/x", NULL, 0, NULL, 0, 0, req_done, NULL);
+			run(2);
+			at = wreq_find(0, 2, &r);
+			el = resp_env(e, r.stream, (int)0xFFFFFFFEu, NULL, "x", false);
+			wfeed(e, el);
+			run(1);
+			check(at >= 0 && req_calls == 1 && req_status == -1, "mgc_request answered with no HTTP status: done(-1)");
+		}
 		/* the gadget route: SERVICE_GADGET; a 403 or a Reset turns it off for the boot */
 		check(mgc_gadget_route_ok(), "the gadget route is served over Wi-Fi");
 		wclear();

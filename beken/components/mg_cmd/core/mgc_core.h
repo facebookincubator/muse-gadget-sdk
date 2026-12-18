@@ -195,9 +195,9 @@ int mgc_invoke_local(const char *command, const char *params_json, bool owner_bo
  * verb, path (shorter than MGC_REQ_PATH_MAX) and headers (hdrs: name, value ...; nh pairs, copied), then the body
  * (len bytes, the caller's until done). It waits for an open session up to wait_ms (0: only one open now), then
  * goes: the Request frame, the body in MGC_CHUNK_MAX pieces, end_body. done(status, body, len) once: the HTTP
- * status, or < 0: -1 the session ended or the VM reset the stream, -2 no session in time, -3 too many requests, -4 no
- * answer in MGC_REQ_TIMEOUT_MS. The response body is kept up to MGC_REQ_RESP_MAX. Returns the request's id (> 0) or
- * < 0 (then no done). */
+ * status, or < 0: -1 the session ended, the VM reset the stream or answered with no HTTP status (one outside 100 to
+ * 999), -2 no session in time, -3 too many requests, -4 no answer in MGC_REQ_TIMEOUT_MS. The response body is kept up
+ * to MGC_REQ_RESP_MAX. Returns the request's id (> 0) or < 0 (then no done). */
 typedef void (*mgc_req_fn)(int status, const uint8_t *body, size_t len, void *arg);
 int mgc_request(const char *verb, const char *path, const char *const *hdrs, int nh, const uint8_t *body, size_t len,
 		uint32_t wait_ms, mgc_req_fn done, void *arg);
@@ -217,10 +217,11 @@ void mgc_request_cancel(int id);
  *                  over MGC_SREQ_HEAD_MAX, too many at once). With no session it waits for one (asked of the phone over BLE) at most
  *                  MGC_SREQ_WAIT_OPEN_MS. cb always ends the request once with end, or a status below 0.
  *   cb             ctx, status, data, len, end: the response head (its HTTP status and first body bytes), then body
- *                  chunks (status 0), the last with end; or a failure: MGC_SREQ_FAILED (the session ended or the
- *                  VM reset the stream), MGC_SREQ_NO_SESSION (none came in time), MGC_SREQ_RESET (the gadget route
- *                  isn't served on this link: a Reset, a 403 is a status as any other). On the caller's worker,
- *                  under its lock: it must not block.
+ *                  chunks (status 0), the last with end; or a failure: MGC_SREQ_FAILED (the session ended, the
+ *                  VM reset the stream or answered with no HTTP status: one outside 100 to 999),
+ *                  MGC_SREQ_NO_SESSION (none came in time), MGC_SREQ_RESET (the gadget route isn't served on this
+ *                  link: a Reset, a 403 is a status as any other). On the caller's worker, under its lock: it must
+ *                  not block.
  *   hdr_cb         each header of the response head (name, value; not NUL-terminated), just before cb gets the
  *                  head (NULL: not wanted). No header is logged.
  *   mgc_req_send   body bytes (copied; at most MGC_SREQ_QUEUE_MAX queued): false when they don't fit now (try again

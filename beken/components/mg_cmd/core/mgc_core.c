@@ -887,6 +887,13 @@ static bool tx_pump(void)
 
 /* ---- requests of the device's own ---- */
 
+/* Whether a Response frame's status is an HTTP status. A request's callback takes one as the answer; what it takes
+ * any other for (below 0 a failure that ended the request, 0 a body chunk) is the core's to say, never the VM's. */
+static bool http_status(uint32_t status)
+{
+	return status >= 100 && status <= 999;
+}
+
 static req_t *req_by_stream(int64_t stream)
 {
 	for (int i = 0; i < MGC_REQS_MAX; i++) {
@@ -1299,6 +1306,10 @@ static void sreq_frame(sreq_t *s, const mgc_frame_t *f)
 	if (f->kind != MGC_FRAME_RESPONSE && f->kind != MGC_FRAME_CHUNK) {
 		return;
 	}
+	if (f->kind == MGC_FRAME_RESPONSE && !http_status(f->status)) {
+		sreq_fail(s, MGC_SREQ_FAILED, "the VM answered with no HTTP status");
+		return;
+	}
 	mgc_sreq_cb cb = s->cb;
 	void *ctx = s->ctx;
 	s->in_bytes += (uint32_t)f->len;
@@ -1373,6 +1384,10 @@ static void req_frame(req_t *q, const mgc_frame_t *f)
 		return;
 	}
 	if (f->kind == MGC_FRAME_RESPONSE) {
+		if (!http_status(f->status)) {
+			req_finish(q, -1);
+			return;
+		}
 		q->status = (int)f->status;
 	}
 	if (f->len) {
