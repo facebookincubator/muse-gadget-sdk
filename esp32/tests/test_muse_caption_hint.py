@@ -13,13 +13,17 @@
 # limitations under the License.
 
 """Hint captions: production muse_state.c against host fakes, and which captions are hints. Also the
-caption a writer owns (muse_state_set_caption_owned) and the screen's awake bit, which live in the same state."""
+caption a writer owns (muse_state_set_caption_owned), the screen's awake bit, and the USB hold the Stack-Chan's
+screen goes by, which live in the same state."""
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
@@ -129,6 +133,7 @@ unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uin
 static uint32_t version;
 static char shown[MUSE_CAPTION_MAX];
 static void wake(void) { muse_state_set_asleep(false); }   /* a wake, whole */
+static void sleep_now(void) { assert(muse_state_sleep_unless_usb()); }   /* Display > Sleep now, whole */
 static void sleep_whole(void) { muse_state_set_asleep(true); }   /* a sleep, whole */
 static int waiter_saw_clear = -1;
 /* A waiter of higher priority, running the moment a stale awake bit is set: its wait returns, and once it's done the
@@ -322,18 +327,44 @@ int main(int argc, char **argv) {
         uint32_t d = muse_state_set_caption_owned("Couldn't power off");
         assert(muse_state_replace_caption(d, "Couldn't power off") && !look());
         assert(!muse_state_replace_caption(d, ""));
-    } else if (test == 13) {   /* the awake bit ends as the screen is: a wake landing as a sleep publishes */
+    } else if (test == 12) {   /* the USB hold: the latest reading's USB and a bench nap's as-if battery, one
+                                * state; Display > Sleep now decided and done against it */
+        muse_power_t usb = { .usb = true, .battery_pct = 80 }, battery = { .battery_pct = 80 };
+        assert(!muse_state_usb_hold());   /* no reading yet */
+        muse_state_set_power(&battery);
+        assert(!muse_state_usb_hold());   /* Sleep now on show */
+        muse_state_set_power(&usb);   /* USB read before the click lands */
+        assert(!muse_state_sleep_unless_usb() && !muse_state_asleep() && muse_state_usb_hold());
+        assert(!muse_state_on_battery());
+        muse_state_set_as_if_battery(true);   /* a bench nap: as if on battery */
+        assert(!muse_state_usb_hold() && muse_state_sleep_unless_usb() && muse_state_asleep());
+        muse_state_set_asleep(false);
+        later(MUSE_AS_IF_BATTERY_US / 1000 + 1);   /* the nap ends by itself */
+        assert(muse_state_usb_hold() && !muse_state_sleep_unless_usb() && !muse_state_asleep());
+        muse_state_set_power_unknown();   /* a failed read: no USB known; the last good reading stays */
+        assert(!muse_state_usb_hold() && muse_state_power().usb);
+        muse_state_set_power(&usb);
+        assert(muse_state_usb_hold());
+        muse_state_set_power(&battery);   /* unplugged */
+        assert(!muse_state_usb_hold() && muse_state_sleep_unless_usb() && muse_state_asleep());
+    } else if (test == 13) {   /* the awake bit ends as the screen is, a wake landing as a sleep publishes */
+        muse_power_t battery = { .battery_pct = 80 };
+        muse_state_set_power(&battery);
         muse_state_set_asleep(false);
         assert(bits & BIT0);
-        on_clear = wake;   /* between a sleep's commit and its clear of the bit */
+        on_clear = wake;   /* between Sleep now's commit and its clear of the bit */
+        assert(muse_state_sleep_unless_usb());
+        assert(!on_clear && !muse_state_asleep() && (bits & BIT0));
+        on_clear = wake;   /* the same for any sleep */
         muse_state_set_asleep(true);
         assert(!on_clear && !muse_state_asleep() && (bits & BIT0));
         muse_state_set_asleep(true);
         assert(muse_state_asleep() && !(bits & BIT0));
         muse_state_set_asleep(false);
         assert(!muse_state_asleep() && (bits & BIT0));
-        /* A sleep landing as a wake publishes its bit: asleep, the bit clear. */
-        on_set = sleep_whole;
+        /* Sleep now landing as a wake publishes its bit: asleep, the bit clear. */
+        muse_state_set_asleep(true);
+        on_set = sleep_now;
         muse_state_set_asleep(false);
         assert(!on_set && muse_state_asleep() && !(bits & BIT0));
     } else if (test == 14) {   /* a waiter that wakes on a stale awake bit puts it right itself */
@@ -392,7 +423,7 @@ class CaptionHint(unittest.TestCase):
         (root / "harness.c").write_text(HARNESS)
         cls.exe = root / "hint"
         subprocess.run(
-            [*CC, "-std=gnu11", "-Wall", "-Werror", "-include", str(ROOT / "tests/host_compat.h"),
+            [*CC, "-std=gnu11", "-Wall", "-Werror", *sanitizer_flags(), "-include", str(ROOT / "tests/host_compat.h"),
              "-I", str(root / "inc"), "-I", str(MUSE),
              str(root / "harness.c"), str(MUSE / "muse_state.c"),
              str(MUSE / "muse_text.c"), "-o", str(cls.exe), "-lm"],
@@ -446,6 +477,9 @@ class CaptionHint(unittest.TestCase):
 
     def test_any_other_caption_ends_an_owners_claim_and_redraws_go_by_the_text(self):
         self.run_case(11)
+
+    def test_usb_hold_and_sleep_now_go_by_one_state(self):
+        self.run_case(12)
 
     def test_the_awake_bit_ends_as_the_screen_is(self):
         self.run_case(13)

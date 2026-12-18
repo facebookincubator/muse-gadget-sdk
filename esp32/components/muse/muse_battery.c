@@ -115,6 +115,9 @@ static SemaphoreHandle_t s_lock;
 static snap_t *s_start, *s_end, *s_now;   /* s_end once stopped; s_now for reads while running */
 static bool s_started, s_running;
 static int s_pct_start, s_pct_now, s_mv_start, s_mv_now;
+/* The latest reading's own percentage, -1 when it had none: what a run counts from and by (s_power's keeps the
+ * last one, for the reading's display). */
+static int s_pct_read = -1;
 static int64_t s_off_us, s_rest_us, s_last_us;   /* screen off, resting, and when last added to */
 static bool s_screen_off, s_resting;
 static size_t s_rest_free_min;   /* lowest free internal RAM seen resting this run; 0 none */
@@ -276,7 +279,7 @@ static void start(void)
 {
     snap(s_start);
     s_started = s_running = true;
-    s_pct_start = s_pct_now = s_power.battery_pct;
+    s_pct_start = s_pct_now = s_pct_read;   /* none read: it starts over at its first (note_power_locked) */
     s_mv_start = s_mv_now = s_power.battery_mv;
     s_off_us = s_rest_us = 0;
     s_rest_free_min = 0;
@@ -409,8 +412,13 @@ void muse_battery_init(void)
         nvs_get_u16(s_nvs, "boots", &s_boots);
         uint16_t lowbat = 0;
         if (nvs_get_u16(s_nvs, "lowbat_mv", &lowbat) == ESP_OK) {
-            /* The last power-off was the low-battery shutdown, not a fault. */
-            ESP_LOGW(TAG, "boot: after a low-battery shutdown at %u mV", (unsigned)lowbat);
+            /* The last power-off was the low-battery shutdown, not a fault. 0: its voltage wasn't measured (a
+             * gauge-only cutoff needs none). */
+            if (lowbat) {
+                ESP_LOGW(TAG, "boot: after a low-battery shutdown at %u mV", (unsigned)lowbat);
+            } else {
+                ESP_LOGW(TAG, "boot: after a low-battery shutdown, voltage unavailable");
+            }
             nvs_erase_key(s_nvs, "lowbat_mv");
             nvs_commit(s_nvs);
         }
@@ -450,8 +458,8 @@ static bool s_have_reading;
 static muse_battery_policy_t s_low;
 static muse_battery_thresholds_t s_low_thresholds;
 
-/* muse_input.c: the board's goodbye and power-off, on the input task. */
-void muse_input_request_power_off(void);
+/* muse_input.c: the board's goodbye and low-battery power-off, on the input task. */
+void muse_input_request_low_battery_off(uint32_t caption);
 
 #ifndef MUSE_BATTERY_HOST_HOOKS   /* the host harness defines its own */
 __attribute__((weak)) void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
@@ -461,9 +469,80 @@ __attribute__((weak)) void muse_ui_notify_low_battery(int pct, muse_battery_leve
 }
 #endif
 
+#ifndef MUSE_BATTERY_HOST_OWNED_HOOK
+/* A UI that defines only the plain hook: it gets every warning, and no caption token. */
+__attribute__((weak)) uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level)
+{
+    muse_ui_notify_low_battery(pct, level);
+    return 0;
+}
+#endif
+
 void muse_battery_set_shutdown_mv(int mv)
 {
     s_low_thresholds.shutdown_mv = mv;
+}
+
+void muse_battery_set_shutdown_below_pct(int pct)
+{
+    /* Its call-off, the cutoff plus the hysteresis, stays a percentage the gauge can read. */
+    s_low_thresholds.shutdown_below_pct = pct > 0 && pct <= 100 - MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT ? pct : 0;
+}
+
+/* A low-battery shutdown called off leaves no "lowbat_mv" for the next boot
+ * to report. An erase or commit the store refuses is tried again at the next
+ * readings, at most LOWBAT_CLEAR_TRIES times; a new shutdown's own marker
+ * replaces the pending clear. Only that key. */
+#define LOWBAT_CLEAR_TRIES 10
+static bool s_lowbat_clear;   /* the marker still to clear */
+static int s_lowbat_clear_tries;
+
+static void lowbat_clear(void)
+{
+    if (!s_lowbat_clear) {
+        return;
+    }
+    esp_err_t err = s_nvs ? nvs_erase_key(s_nvs, "lowbat_mv") : ESP_OK;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;   /* not there, or erased by a try whose commit failed */
+    }
+    if (err == ESP_OK && s_nvs) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err == ESP_OK) {
+        s_lowbat_clear = false;
+    } else if (++s_lowbat_clear_tries >= LOWBAT_CLEAR_TRIES) {
+        s_lowbat_clear = false;
+        ESP_LOGE(TAG, "low-battery marker not known cleared (%s): the next boot may report a shutdown",
+                 esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "low-battery marker not known cleared (%s): trying again", esp_err_to_name(err));
+    }
+}
+
+void muse_battery_call_off(const char *why)
+{
+    s_low.low_readings = 0;
+    if (s_low.level == MUSE_BATTERY_LEVEL_CRITICAL) {
+        s_low.level = MUSE_BATTERY_LEVEL_WARN10;   /* the next reading sets the level as usual */
+        ESP_LOGI(TAG, "low-battery shutdown called off (%s)", why);
+        s_lowbat_clear = true;
+        s_lowbat_clear_tries = 0;
+        lowbat_clear();
+    }
+}
+
+bool muse_battery_recheck(const muse_power_t *p)
+{
+    /* A run goes on only strictly below the cutoff; a confirmed shutdown stands until past its hysteresis. */
+    bool critical = s_low.level == MUSE_BATTERY_LEVEL_CRITICAL;
+    if (p && p->battery_pct >= 0
+        && (critical ? muse_battery_policy_holds(&s_low_thresholds, p->battery_pct, p->battery_mv, p->usb)
+                     : muse_battery_policy_low(&s_low_thresholds, p->battery_pct, p->battery_mv, p->usb))) {
+        return critical;
+    }
+    muse_battery_call_off(!p ? "no reading" : p->usb ? "USB" : p->battery_pct < 0 ? "no percentage" : "past the cutoff");
+    return false;
 }
 
 muse_battery_level_t muse_battery_low_level(void)
@@ -476,6 +555,7 @@ muse_battery_level_t muse_battery_low_level(void)
  * USB nothing is low and nothing shuts down (muse_battery_policy_step). */
 static void check_low(const muse_power_t *p)
 {
+    lowbat_clear();   /* a called-off shutdown's marker the store refused */
     muse_battery_level_t was = s_low.level;
     muse_battery_level_t now = muse_battery_policy_step(&s_low, &s_low_thresholds, p->battery_pct, p->battery_mv,
                                                         p->usb);
@@ -490,15 +570,24 @@ static void check_low(const muse_power_t *p)
         }
         s_low.toasted = true;
     }
-    muse_ui_notify_low_battery(p->battery_pct, now);
+    uint32_t caption = muse_ui_notify_low_battery_owned(p->battery_pct, now);
     if (now == MUSE_BATTERY_LEVEL_CRITICAL) {
-        ESP_LOGW(TAG, "battery at %d mV (shutdown at %d mV): powering off", p->battery_mv,
-                 s_low_thresholds.shutdown_mv);
-        if (s_nvs) {
-            nvs_set_u16(s_nvs, "lowbat_mv", (uint16_t)p->battery_mv);
-            nvs_commit(s_nvs);
+        char mv[24] = "voltage unavailable";   /* not measured: a gauge-only cutoff needs none */
+        if (p->battery_mv > 0) {
+            snprintf(mv, sizeof(mv), "%d mV", p->battery_mv);
         }
-        muse_input_request_power_off();
+        ESP_LOGW(TAG, "battery at %d%%, %s (shutdown at %d mV, below %d%%): powering off", p->battery_pct, mv,
+                 s_low_thresholds.shutdown_mv, s_low_thresholds.shutdown_below_pct);
+        bool stored = s_nvs && nvs_set_u16(s_nvs, "lowbat_mv", (uint16_t)p->battery_mv) == ESP_OK
+                      && nvs_commit(s_nvs) == ESP_OK;
+        if (stored) {
+            s_lowbat_clear = false;   /* this shutdown's marker replaces one still to clear */
+        } else if (s_nvs) {
+            /* A failed set or commit may still have written it: the next boot may report this shutdown, an
+             * earlier one, or none. */
+            ESP_LOGW(TAG, "low-battery marker not verified: the next boot may report this shutdown, or not");
+        }
+        muse_input_request_low_battery_off(caption);
     }
 }
 
@@ -527,7 +616,12 @@ void muse_battery_note_power(const muse_power_t *p, bool on_battery)
 static void muse_battery_note_power_locked(const muse_power_t *p, bool on_battery)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    int last_pct = s_power.battery_pct;
     s_power = *p;
+    s_pct_read = p->battery_pct;
+    if (p->battery_pct_unknown) {
+        s_power.battery_pct = last_pct;   /* the battery still there, its percentage unread: the last one stands */
+    }
     if (p->usb && !s_seen_usb) {
         s_seen_usb = true;
         if (s_boots) {
@@ -544,12 +638,12 @@ static void muse_battery_note_power_locked(const muse_power_t *p, bool on_batter
         start();
     } else if (!on_battery && s_running) {
         stop();
-    } else if (s_running && s_pct_start < 0 && p->battery_pct >= 0) {
+    } else if (s_running && s_pct_start < 0 && s_pct_read >= 0) {
         start();   /* begun with no percentage: the run, its rate included, counts from its first one */
     }
     if (s_running) {
-        if (p->battery_pct >= 0) {
-            s_pct_now = p->battery_pct;   /* a reading without one keeps the run's last: no -1 counted as used */
+        if (s_pct_read >= 0) {
+            s_pct_now = s_pct_read;   /* a reading without one keeps the run's last: no -1 counted as used */
         }
         s_mv_now = p->battery_mv;
         note_rest_heap();

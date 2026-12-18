@@ -17,7 +17,8 @@
 /* Drives the battery meter (muse_battery.c) for test_muse_battery.py, one command a line:
  *   t <us>                 the clock
  *   dump ... end           the lines esp_pm_dump_locks() prints from now on
- *   p <usb> <pct> <mv>     a battery reading
+ *   p <usb> <pct> <mv> [<unknown>]   a battery reading; unknown 1: a battery with no percentage
+ *                          (battery_pct_unknown)
  *   s <off> <resting>      the screen and CPU state
  *   w <us>                 a wake from light sleep, after <us> asleep
  *   h <free> <min> <largest> [<ret_free> <ret_largest>]   internal RAM: free now, lowest since boot,
@@ -32,6 +33,9 @@
  *   rtc                    prints the record in RTC memory now, as the next boot would find it
  *   save <file>            writes the RTC memory, for a later run to boot with
  *   lowmv <mv>             muse_battery_set_shutdown_mv()
+ *   lowpct <pct>           muse_battery_set_shutdown_below_pct()
+ *   re <usb> <pct> <mv>    prints muse_battery_recheck() of that reading ("re -": a failed read)
+ *   lowbat?                prints whether NVS holds the low-battery marker, committed ("lowbat 1") or not
  *   level                  prints muse_battery_low_level()
  * and before any of those, a boot:
  *   load <file>            the RTC memory a run saved
@@ -45,20 +49,33 @@
 #include "esp_pm.h"
 #include "esp_system.h"
 
-/* Built in, for its RTC memory (s_saved). */
+/* Built in, for its RTC memory (s_saved). The UI's low-battery hook is the harness's: the token-returning one, or
+ * with MUSE_TEST_VOID_LOWBAT_HOOK only the plain one a UI could always define (muse_battery.c's own adapter then
+ * calls it). */
 #define MUSE_BATTERY_HOST_HOOKS 1
+#ifndef MUSE_TEST_VOID_LOWBAT_HOOK
+#define MUSE_BATTERY_HOST_OWNED_HOOK 1
+#endif
 #include "muse_battery.c"
 
 /* Low battery: what the UI and the input task are told. */
+#ifdef MUSE_TEST_VOID_LOWBAT_HOOK
 void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
 {
     printf("@ui.lowbat %d %d\n", pct, (int)level);
 }
+#else
+uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level)
+{
+    printf("@ui.lowbat %d %d\n", pct, (int)level);
+    return level == MUSE_BATTERY_LEVEL_CRITICAL ? 7 : 0;   /* the warning's caption token */
+}
+#endif
 
 static bool s_nap;   /* "nap 1": as if on battery (a bench nap) */
-void muse_input_request_power_off(void)
+void muse_input_request_low_battery_off(uint32_t caption)
 {
-    printf("@poweroff\n");
+    printf("@poweroff%s\n", caption == 7 ? "" : " (no caption token)");
 }
 
 static int64_t s_clock;
@@ -258,12 +275,13 @@ int main(void)
                 strlcat(s_dump_text, line, sizeof(s_dump_text));
             }
         } else if (!strncmp(line, "p ", 2)) {
-            int usb;
+            int usb, unknown = 0;
             muse_power_t p = { 0 };
-            sscanf(line + 2, "%d %d %d", &usb, &p.battery_pct, &p.battery_mv);
+            sscanf(line + 2, "%d %d %d %d", &usb, &p.battery_pct, &p.battery_mv, &unknown);
             p.usb = usb;
+            p.battery_pct_unknown = unknown;
             /* "nap 1": a bench nap's as-if battery, as muse_input.c passes muse_state_on_battery() */
-            muse_battery_note_power(&p, s_nap || (!p.usb && p.battery_pct >= 0));
+            muse_battery_note_power(&p, s_nap || muse_power_real_battery(&p));
         } else if (!strncmp(line, "nap ", 4)) {
             s_nap = atoi(line + 4) != 0;
         } else if (!strncmp(line, "s ", 2)) {
@@ -292,6 +310,37 @@ int main(void)
             muse_battery_reset();
         } else if (!strncmp(line, "lowmv ", 6)) {
             muse_battery_set_shutdown_mv(atoi(line + 6));
+        } else if (!strncmp(line, "lowpct ", 7)) {
+            muse_battery_set_shutdown_below_pct(atoi(line + 7));
+        } else if (!strncmp(line, "re ", 3)) {
+            int usb = 0;
+            muse_power_t p = { 0 };
+            bool read = sscanf(line + 3, "%d %d %d", &usb, &p.battery_pct, &p.battery_mv) == 3;
+            p.usb = usb;
+            printf("recheck %d\n", (int)muse_battery_recheck(read ? &p : NULL));
+        } else if (!strcmp(line, "lowbat?")) {
+            /* What the next boot reads: the flash file as last committed. */
+            nvs_key_t keys[sizeof(s_nvs_keys) / sizeof(s_nvs_keys[0])];
+            FILE *f = fopen(s_flash, "rb");
+            bool there = false;
+            if (f && fread(keys, sizeof(keys), 1, f) == 1) {
+                for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+                    there |= !strcmp(keys[i].key, "lowbat_mv");
+                }
+            }
+            if (f) {
+                fclose(f);
+            }
+            printf("lowbat %d\n", (int)there);
+        } else if (!strcmp(line, "posinit")) {
+            /* A board's reading written positionally the way it always could be: 3 %, 3250 mV, not charging, on
+             * USB (the fields after usb left as zero). */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+            muse_power_t p = { 3, 3250, false, true };
+#pragma GCC diagnostic pop
+            printf("posinit usb %d charging %d battery %d\n", (int)p.usb, (int)p.charging,
+                   (int)muse_power_real_battery(&p));
         } else if (!strcmp(line, "level")) {
             printf("level %d\n", (int)muse_battery_low_level());
         } else if (!strcmp(line, "j") || !strncmp(line, "j ", 2)) {

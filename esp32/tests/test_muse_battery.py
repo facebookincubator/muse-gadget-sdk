@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +105,7 @@ def build_harness(out: Path, *defines: str) -> Path:
             "-Wall",
             "-Wextra",
             "-Werror",
+            *sanitizer_flags(),
             *[f"-D{d}" for d in defines],
             "-I",
             str(ROOT / "tests" / "battery_fakes"),
@@ -152,10 +154,11 @@ class HarnessCase(unittest.TestCase):
 
 class LowBatteryTest(HarnessCase):
     """Low battery: warn at 15 % (icon) and 10 % (a toast, once per
-    discharge), shut down cleanly at the board's voltage, never on USB."""
+    discharge), shut down cleanly at the board's voltage or below its gauge
+    percentage, never on USB."""
 
     def events(self, *commands: str) -> list[str]:
-        return [l for l in self.run_harness_raw(*commands) if l.startswith(("@ui.", "@poweroff", "level"))]
+        return [l for l in self.run_harness_raw(*commands) if l.startswith(("@ui.", "@poweroff", "level", "recheck"))]
 
     def test_warnings(self) -> None:
         ev = self.events("p 0 40 3900", "p 0 15 3700", "level", "p 0 14 3690", "p 0 10 3660", "level",
@@ -182,6 +185,60 @@ class LowBatteryTest(HarnessCase):
         self.assertNotIn("@poweroff", ev)
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
+
+    def test_a_ui_with_the_plain_low_battery_hook_still_gets_its_warnings(self) -> None:
+        # A UI that defines only muse_ui_notify_low_battery(), as it always could, builds and gets every warning;
+        # its power-off carries no caption token.
+        binary = build_harness(Path(self.tmp.name) / "void_hook", "MUSE_TEST_VOID_LOWBAT_HOOK")
+        ev = [l for l in self.run_harness_raw("lowpct 5", *["p 0 4 3600"] * 5, binary=binary)
+              if l.startswith(("@ui.", "@poweroff"))]
+        self.assertEqual(ev[-2:], ["@ui.lowbat 4 3", "@poweroff (no caption token)"])
+
+    def test_a_positional_power_reading_keeps_its_meaning(self) -> None:
+        # muse_power_t's fields keep their order: a board's positional {pct, mv, charging, usb} still means USB,
+        # not charging, so never a battery a voltage cutoff could act on.
+        lines = [l for l in self.run_harness_raw("posinit") if l.startswith("posinit")]
+        self.assertEqual(lines, ["posinit usb 1 charging 0 battery 0"])
+
+    def test_gauge_shutdown_needs_good_readings_strictly_below(self) -> None:
+        # A board that trusts its gauge (battery_shutdown_below_pct 5): five readings in a row under 5 %.
+        ev = self.events("lowpct 5", *["p 0 4 3600"] * 5, "level")
+        self.assertEqual(ev[-3:], ["@ui.lowbat 4 3", "@poweroff", "level 3"])
+        # Exactly 5 %, unknown (no battery, or one whose gauge gave no percentage: the meter keeps its last one,
+        # the cut doesn't), USB, a failed read.
+        for gap in ("p 0 5 3600", "p 0 -1 0", "p 0 -1 3600 1", "p 1 4 3600", "re -"):
+            ev = self.events("lowpct 5", *["p 0 4 3600"] * 4, gap, *["p 0 4 3600"] * 4, "level")
+            self.assertNotIn("@poweroff", ev, gap)
+        ev = self.events("lowpct 5", *["p 0 5 3300"] * 8, "level")   # never by voltage unless the board sets it
+        self.assertNotIn("@poweroff", ev)
+
+    def test_gauge_shutdown_is_called_off_by_a_fresh_reading(self) -> None:
+        low = ["p 0 4 3600"] * 5
+        # Still low: the shutdown stands. A recheck is no reading of the run, nor does it break one.
+        ev = self.events("lowpct 5", *low, "re 0 4 3600", "level")
+        self.assertEqual(ev[-3:], ["@poweroff", "recheck 1", "level 3"])
+        ev = self.events("lowpct 5", *["p 0 4 3600"] * 3, "re 0 4 3600", "p 0 4 3600")
+        self.assertNotIn("@poweroff", ev)
+        ev = self.events("lowpct 5", *["p 0 4 3600"] * 4, "re 0 4 3600", "p 0 4 3600")
+        self.assertIn("@poweroff", ev)
+        # Back at 5 %, by a recheck or a reading: the shutdown stands (the hysteresis); 6 % ends it.
+        ev = self.events("lowpct 5", *low, "re 0 5 3600", "p 0 5 3600", "level", "p 0 6 3600", "level")
+        self.assertEqual(ev[-4:], ["@poweroff", "recheck 1", "level 3", "level 2"])
+        # USB, 6 % or more or a failed read calls it off, and the next shutdown takes five new low readings.
+        for fresh in ("re 1 4 3600", "re 0 6 3600", "re -"):
+            ev = self.events("lowpct 5", *low, fresh, "re 0 4 3600", *["p 0 4 3600"] * 4)
+            self.assertEqual(ev[-3:], ["@poweroff", "recheck 0", "recheck 0"], fresh)
+            ev = self.events("lowpct 5", *low, fresh, *low)
+            self.assertEqual(ev.count("@poweroff"), 2, fresh)
+        # A voltage board's shutdown stays until power comes back, as before.
+        ev = self.events("lowmv 3300", *["p 0 3 3290"] * 5, "p 0 3 3350", "level")
+        self.assertEqual(ev[-1], "level 3")
+        # A shutdown called off leaves no marker for the next boot to report.
+        with tempfile.TemporaryDirectory() as t:
+            lines = self.run_harness_raw(f"flash {Path(t) / 'nvs'}", "lowpct 5", *low, "lowbat?", "re 1 4 3600",
+                                         "lowbat?")
+        self.assertEqual([line for line in lines if line.startswith(("lowbat", "@poweroff"))],
+                         ["@poweroff", "lowbat 1", "lowbat 0"])
 
 
 class BatteryTest(HarnessCase):
@@ -254,6 +311,26 @@ class BatteryTest(HarnessCase):
         # nothing reads as used (not 101 %).
         read, = self.run_harness("t 0", "nap 1", "p 0 100 4190", "t 3600000000", "p 0 -1 4100", "r")
         self.assertEqual((read["running"], read["pct"], read["mv"]), (1, [100, 100], [4190, 4100]))
+
+    def test_a_reading_without_a_percentage_keeps_the_run(self) -> None:
+        # A battery whose gauge gave no percentage this time (its voltage read, no USB) is still a battery: the
+        # run goes on, with its last percentage.
+        read, = self.measure("p 0 -1 4050 1", "r")
+        self.assertEqual((read["running"], read["pct"], read["mv"]), (1, [100, 99], [4190, 4050]))
+        # A run that begins with none starts over at its first percentage, its rate counted from there: 100 % an
+        # hour in, then 96 % two hours later, is 2.0 %/h.
+        read, = self.run_harness("t 0", "p 0 -1 4100 1", "t 3600000000", "p 0 100 4190", "t 10800000000",
+                                 "p 0 96 4050", "r")
+        self.assertEqual((read["running"], read["secs"], read["pct"], read["mv"], read["rate10"], read["full_h"]),
+                         (1, 7200, [100, 96], [4190, 4050], 20, 50))
+
+    def test_a_run_unplugged_without_a_percentage_doesnt_start_from_usbs(self) -> None:
+        # 100 % on USB, unplugged with no percentage read, then 100 % an hour in and 96 % two hours after that: the
+        # run starts at its first percentage of its own (2.0 %/h over 2 h), not from the USB reading's 100 % at the
+        # unplug.
+        read, = self.run_harness("t 0", "p 1 100 4190", "t 1000000", "p 0 -1 4100 1", "t 3601000000",
+                                 "p 0 100 4190", "t 10801000000", "p 0 96 4050", "r")
+        self.assertEqual((read["running"], read["secs"], read["pct"], read["rate10"]), (1, 7200, [100, 96], 20))
 
     def test_reset(self) -> None:
         running, stopped = self.measure("t 120000000", "x", "t 130000000", "j", "p 1 99 4150", "x", "j")

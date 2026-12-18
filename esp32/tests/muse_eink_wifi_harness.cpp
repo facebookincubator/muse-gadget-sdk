@@ -117,7 +117,7 @@ static bool sdk_changed;
 static muse_chat_status_t chat_state{};
 static muse_ble_status_t ble_state{};
 static muse_battery_t battery_state{};
-static muse_power_t power_state{-1, 0, false, false, false, false, 0, false, 0, 0, 0};
+static muse_power_t power_state{-1, 0, false, false, false, false, 0, false, 0, 0, 0, false};
 static int pairing_resets, phone_forgets, battery_resets;
 static bool muse_link_vm_linked() { return true; }
 static bool muse_link_sdk_token_changed() { return sdk_changed; }

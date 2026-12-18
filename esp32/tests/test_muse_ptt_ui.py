@@ -561,6 +561,21 @@ class StopWatchPTT(unittest.TestCase):
         for scenario in (11, 12):
             self.run_case('input', scenario, board=0)
 
+    def test_low_battery_power_off_goes_on_only_while_still_low(self):
+        self.run_case('input', 40)
+
+    def test_usb_keeps_the_screen_on_where_the_board_asks(self):
+        self.run_case('input', 41)
+
+    def test_a_persons_power_off_ends_a_pending_low_battery_run(self):
+        self.run_case('input', 42)
+
+    def test_a_held_talk_press_ends_before_a_shutdown_waits(self):
+        self.run_case('input', 43)
+
+    def test_a_screen_press_queued_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 44)
+
     def test_talk_quick_tap_wake_menu_pairing_and_lock(self):
         # Locked by the passcode, a talk press opens the keypad and is dropped.
         self.run_case('input', 7)

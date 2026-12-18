@@ -142,6 +142,7 @@ void muse_app_run(const muse_board_t *board)
 #endif
     muse_battery_init();
     muse_battery_set_shutdown_mv(board->battery_shutdown_mv);   /* low-battery shutdown */
+    muse_battery_set_shutdown_below_pct(board->battery_shutdown_below_pct);
 #if CONFIG_MUSE_LATIN_FONT
     muse_text_keep_latin();   /* before the first caption, so it keeps its accents */
 #endif

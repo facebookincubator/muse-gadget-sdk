@@ -71,6 +71,7 @@ static volatile int s_latin_cols, s_latin_lines;
 static muse_power_t s_power = { .battery_pct = -1 };
 static const char *TAG = "muse_state";
 static muse_as_if_t s_as_if;   /* ">nap": as if on battery (s_lock) */
+static bool s_usb;   /* the latest power reading's USB; false after one that failed (s_lock) */
 
 static float secs_since(int64_t us)
 {
@@ -411,10 +412,18 @@ void muse_state_set_power(const muse_power_t *power)
     bool was = muse_state_on_battery();
     portENTER_CRITICAL(&s_lock);
     s_power = *power;
+    s_usb = power->usb;
     portEXIT_CRITICAL(&s_lock);
     if (muse_state_on_battery() != was) {
         muse_state_nudge();
     }
+}
+
+void muse_state_set_power_unknown(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_usb = false;
+    portEXIT_CRITICAL(&s_lock);
 }
 
 muse_power_t muse_state_power(void)
@@ -425,6 +434,16 @@ muse_power_t muse_state_power(void)
     return p;
 }
 
+static void as_if_expired(bool expired)
+{
+    if (expired) {
+        /* A forced low-power test on USB dropped the Mosaico's USB link, and the device, still "as if on
+         * battery", stayed asleep and out of reach. */
+        ESP_LOGI(TAG, "as if on battery (bench nap): ended by itself after %d min", (int)(MUSE_AS_IF_BATTERY_US / 60000000));
+        muse_state_nudge();
+    }
+}
+
 bool muse_state_on_battery(void)
 {
     bool expired;
@@ -432,13 +451,25 @@ bool muse_state_on_battery(void)
     muse_power_t p = s_power;
     bool as_if = muse_as_if_on(&s_as_if, esp_timer_get_time(), &expired);
     portEXIT_CRITICAL(&s_lock);
-    if (expired) {
-        /* A forced low-power test on USB dropped the Mosaico's USB link, and the device, still "as if on
-         * battery", stayed asleep and out of reach. */
-        ESP_LOGI(TAG, "as if on battery (bench nap): ended by itself after %d min", (int)(MUSE_AS_IF_BATTERY_US / 60000000));
-        muse_state_nudge();
-    }
+    as_if_expired(expired);
     return as_if || muse_power_real_battery(&p);
+}
+
+/* With s_lock held. */
+static bool usb_hold(bool *expired)
+{
+    bool as_if = muse_as_if_on(&s_as_if, esp_timer_get_time(), expired);
+    return s_usb && !as_if;
+}
+
+bool muse_state_usb_hold(void)
+{
+    bool expired;
+    portENTER_CRITICAL(&s_lock);
+    bool hold = usb_hold(&expired);
+    portEXIT_CRITICAL(&s_lock);
+    as_if_expired(expired);
+    return hold;
 }
 
 /* AWAKE_BIT after an s_asleep write, outside s_lock: as s_asleep is now, and
@@ -463,6 +494,23 @@ static void publish_awake(void)
             return;
         }
     }
+}
+
+bool muse_state_sleep_unless_usb(void)
+{
+    bool expired;
+    portENTER_CRITICAL(&s_lock);
+    bool hold = usb_hold(&expired);
+    if (!hold) {
+        s_asleep = true;   /* decided and done under the lock a USB reading takes */
+        s_sleep_changes++;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    as_if_expired(expired);
+    if (!hold) {
+        publish_awake();
+    }
+    return !hold;
 }
 
 bool muse_state_on_battery_real(void)

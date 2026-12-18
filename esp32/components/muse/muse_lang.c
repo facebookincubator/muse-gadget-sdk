@@ -503,6 +503,8 @@ static const muse_lang_entry_t MENU[] = {
     { "Mic level", "Nível do mic" },
     { "Talk at arm's length: the bar should reach green (-30 to -15 dBFS) without going orange.", "Fale a um braço de distância: a barra deve chegar ao verde (-30 a -15 dBFS) sem passar para o laranja." },
     { LV_SYMBOL_EYE_CLOSE "  Sleep now", LV_SYMBOL_EYE_CLOSE "  Apagar agora" },
+    { "Screen timeout on battery", "Tempo limite da tela na bateria" },
+    { "On USB the screen stays on, charging or charged. Tap the screen, press a button or plug in USB to wake.", "No USB a tela fica acesa, carregando ou já carregada. Toque na tela, aperte um botão ou conecte o USB para acordar." },
     { "Used", "Usado" },
     { "A full charge", "Carga completa" },
     { "Chip asleep", "Chip dormindo" },

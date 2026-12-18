@@ -42,7 +42,7 @@ typedef enum {
 } muse_mode_t;
 
 typedef struct {
-    int battery_pct;   /* -1 when no battery is connected */
+    int battery_pct;   /* -1 when no battery is connected, or when battery_pct_unknown */
     int battery_mv;    /* 0 when the board can't measure it */
     bool charging;
     bool usb;
@@ -57,6 +57,11 @@ typedef struct {
     bool has_temp;
     int temp_c;
     int remaining_mah, full_mah;
+    /* A battery is connected but this reading has no percentage for it
+     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
+     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
+     * elsewhere. Last, so a board's positional reading keeps its meaning. */
+    bool battery_pct_unknown;
 } muse_power_t;
 
 void muse_state_init(void);
@@ -172,6 +177,9 @@ void muse_state_set_latin_page(int cols, int lines);
 void muse_state_page(const char *text, int *cols, int *lines);
 
 void muse_state_set_power(const muse_power_t *power);
+/* A power reading that failed: no USB known until the next good one
+ * (muse_state_usb_hold); the last good reading stays muse_state_power(). */
+void muse_state_set_power_unknown(void);
 muse_power_t muse_state_power(void);
 /* A battery and no USB power (charger or computer), or a bench nap's as-if
  * battery (below). Power saving asleep (the voice task resting, the display
@@ -187,6 +195,10 @@ bool muse_state_on_battery_real(void);
  * for MUSE_AS_IF_BATTERY_US at most (logged), so a bench that lost the
  * device gets it back. */
 void muse_state_set_as_if_battery(bool on);
+/* USB keeps the screen on (muse_board_t.screen_on_external_power): the
+ * latest reading succeeded and showed USB, and no bench nap says battery;
+ * one state, under one lock. */
+bool muse_state_usb_hold(void);
 
 /* ---- the pieces above as plain C (host tests) ---- */
 
@@ -217,7 +229,7 @@ static inline bool muse_as_if_on(muse_as_if_t *a, int64_t now_us, bool *expired)
 
 static inline bool muse_power_real_battery(const muse_power_t *p)
 {
-    return !p->usb && p->battery_pct >= 0;
+    return !p->usb && (p->battery_pct >= 0 || p->battery_pct_unknown);
 }
 
 /* A software power-off may go ahead: not on a board whose latch USB holds on
@@ -236,6 +248,10 @@ float muse_state_idle_secs(void);
 
 /* Screen sleep (display dark, rendering paused). Waking also pokes. */
 void muse_state_set_asleep(bool asleep);
+/* Display > Sleep now on a board USB keeps on: asleep, unless
+ * muse_state_usb_hold(), checked and set in one step against the USB
+ * readings. Returns whether it went to sleep. */
+bool muse_state_sleep_unless_usb(void);
 bool muse_state_asleep(void);
 /* For a task with nothing to do asleep: returns once awake, nudged
  * (muse_state_nudge, which doesn't wake the screen) or timeout_ms passes. */

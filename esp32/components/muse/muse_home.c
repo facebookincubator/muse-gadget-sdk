@@ -456,8 +456,9 @@ static void tick_battery(void)
 }
 
 /* The battery policy's warnings (muse_battery.c), from the input
- * task: "Low battery" once at 10 %, and a word before the clean shutdown. */
-void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
+ * task: "Low battery" once at 10 %, and a word before the clean shutdown,
+ * whose caption token it returns (a shutdown called off takes it back). */
+uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level)
 {
     (void)pct;
     if (level == MUSE_BATTERY_LEVEL_WARN10) {
@@ -465,8 +466,9 @@ void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
          * a pending hint never cost the user (muse_state.h). */
         (void)muse_state_set_caption_owned("Low battery");
     } else if (level == MUSE_BATTERY_LEVEL_CRITICAL) {
-        (void)muse_state_set_caption_owned("Battery empty, turning off");
+        return muse_state_set_caption_owned("Battery empty, turning off");
     }
+    return 0;
 }
 
 /* ---- the screen's hold region ------------------------------ */
