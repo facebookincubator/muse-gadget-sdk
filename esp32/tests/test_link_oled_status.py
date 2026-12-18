@@ -308,7 +308,7 @@ typedef unsigned TickType_t;
 /* The light: each write, and whether writes fail. */
 static bool fail;
 static int lit_writes;
-#ifndef XVF3800_RING
+#if !defined(XVF3800_RING) && !defined(SATELLITE1_RING)
 static bool led_hw_set_color(rgb_t c) {
     if (fail) return false;
     lit_writes += c.r || c.g || c.b;
@@ -337,6 +337,7 @@ static void vTaskDelay(TickType_t t) {
 @SCANS@
 @CUE@
 @DIM@
+@VOICE@
 static const rgb_t BLUE = {0, 0, 80};
 /* The breath's first step that isn't dark: on a status screen, the first whose bar colour isn't black once encoded.
  * On a panel that scans its frame buffer, the cue shows two scans (here two steps) later. */
@@ -387,6 +388,45 @@ int main(void) {
     effect_from = 12;                                                 /* the switch back to one colour fails till then */
     breathe_cue(BLUE, 2000, cue_lit, cue_covered);
     assert(armings == 6 && armed_at == 12);
+#endif
+#ifdef SATELLITE1_RING
+    /* Satellite1's 24-LED RMT ring: a failed pixel write on the last LED or a failed refresh arms nothing;
+     * voice_render() covering states (wake-word flash, volume arc, active voice) each disarm via cue_covered(). */
+    cue_covered();
+    reset();
+    fail_pixel_at = 23;
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 4 && !presented && !s_prompt_shown);            /* 24th LED write failed: nothing armed */
+    fail_pixel_at = -1;
+    fail_refresh = true;
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 4 && !presented && !s_prompt_shown);            /* refresh failed: nothing armed */
+    fail_refresh = false;
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 5 && armed_at == FIRST_LIT && presented && s_prompt_shown);
+    /* Wake-word toggle flash covers the confirm cue and disarms it. */
+    s_wake_until = now_us + 1000; s_wake_on = true;
+    assert(voice_render() && !presented && !s_prompt_shown);
+    s_wake_until = 0;
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 6 && presented && s_prompt_shown);
+    /* Volume arc covers the confirm cue and disarms it. */
+    s_volume_until = now_us + 1000; s_volume = 50;
+    assert(voice_render() && !presented && !s_prompt_shown);
+    s_volume_until = 0;
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 7 && presented && s_prompt_shown);
+    /* Active voice state covers the confirm cue and disarms it; idle hands the ring back. */
+    s_voice = LED_VOICE_LISTENING;
+    assert(voice_render() && !presented && !s_prompt_shown);
+    s_voice = LED_VOICE_IDLE;
+    assert(!voice_render());
+    reset();
+    breathe_cue(BLUE, 2000, cue_lit, cue_covered);
+    assert(armings == 8 && presented && s_prompt_shown);
 #endif
     /* Two prompts, one cue: the one whose cue is up keeps it; the other waits unshown (a press under the cue is never
      * its) and gets the cue, a new showing, once that one is over. Asking at once: the update's. */
@@ -444,6 +484,53 @@ static esp_err_t xvf3800_led_ring(const uint8_t *rgb, size_t leds) { (void)rgb; 
 """
 
 
+SATELLITE1_FAKES = r"""
+#include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+typedef int esp_err_t;
+#define ESP_OK 0
+#define RING_LEDS 24
+typedef void *led_strip_handle_t;
+static int strip_sentinel;
+static int fail_pixel_at = -1;
+static bool fail_refresh;
+static int pixels_lit;
+static esp_err_t led_strip_set_pixel(led_strip_handle_t s, int idx, uint8_t r, uint8_t g, uint8_t b) {
+    (void)s;
+    if (fail || idx == fail_pixel_at) return -1;
+    if (r || g || b) pixels_lit++;
+    return ESP_OK;
+}
+static esp_err_t led_strip_refresh(led_strip_handle_t s) {
+    (void)s;
+    if (fail || fail_refresh) return -1;
+    if (pixels_lit) { lit_writes++; pixels_lit = 0; }
+    return ESP_OK;
+}
+typedef enum {
+    LED_VOICE_IDLE, LED_VOICE_LISTENING, LED_VOICE_TRANSCRIBING, LED_VOICE_THINKING,
+    LED_VOICE_BUFFERING, LED_VOICE_SPEAKING, LED_VOICE_ERROR,
+} led_voice_t;
+static const rgb_t COLOR_BLUE = {0, 0, 80};
+static const rgb_t COLOR_GREEN = {0, 80, 0};
+static const rgb_t COLOR_RED = {80, 0, 0};
+static void *s_mutex = (void *)1;
+#define portMAX_DELAY 0
+static void xSemaphoreTake(void *m, int t) { (void)m; (void)t; }
+static void xSemaphoreGive(void *m) { (void)m; }
+static int64_t now_us = 1000000;
+static int64_t esp_timer_get_time(void) { return now_us; }
+static void led_wait(int ms) { (void)ms; }
+static led_voice_t s_voice = LED_VOICE_IDLE;
+static float s_level = 0.5f;
+static int s_volume = 50;
+static int64_t s_volume_until, s_wake_until;
+static bool s_wake_on;
+"""
+
+
 def _between(source: str, start: str, end: str) -> str:
     i = source.index(start)
     return source[i:source.index(end, i)]
@@ -489,16 +576,35 @@ class LinkOledStatusTest(unittest.TestCase):
         # set to show it; a write the XMOS refuses, or the effect switch failing, shows nothing.
         xvf = (XVF3800_FAKES + _between(source, "// The XVF3800 drives the 12 WS2812 LEDs itself",
                                         "// Connected: green for a moment"))
+        # The Satellite1's 24-LED WS2812 ring (driven directly over RMT): a colour shows only once all 24 pixels are
+        # written and refreshed, and voice_render() covering states (wake flash, volume arc, active voice) disarm.
+        sat1_hdr = "#elif CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1\n"
+        sat1 = (SATELLITE1_FAKES
+                + _between(source, sat1_hdr + "static led_strip_handle_t s_strip = NULL;",
+                           "// Connected: green for a moment")[len(sat1_hdr):].replace("s_strip = NULL;", "s_strip = &strip_sentinel;"))
+        voice = _between(source,
+                         "#if CONFIG_HOMEHUB_VOICE && (CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING || CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE || CONFIG_HOMEHUB_LED_BACKEND_XVF3800 || CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)",
+                         "// The bench cue is the lowest priority:")
+        # Verify led_task() invokes voice_render() for Satellite1 too (cue_covered() inside voice_render() disarms).
+        task = _between(source, "static void led_task(void *arg) {", "switch (state) {")
+        self.assertIn("CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1", task)
+        self.assertNotIn("s_prompt_shown = false;", task)
         rgb = ["-DCONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701=1", "-DFIRST_LIT=4", "-DSCAN_STEPS=2"]
-        for name, prefix, flags in (("light", "", []), ("bars", lcd, ["-DFIRST_LIT=2"]),
-                                    ("scanned bars", lcd, rgb), ("xvf3800", xvf, ["-DXVF3800_RING"])):
+        sat1_flags = ["-DSATELLITE1_RING", "-DCONFIG_HOMEHUB_VOICE=1", "-DCONFIG_HOMEHUB_LED_BACKEND_SATELLITE1=1"]
+        for name, prefix, vsrc, flags, libs in (
+            ("light", "", "", [], []),
+            ("bars", lcd, "", ["-DFIRST_LIT=2"], []),
+            ("scanned bars", lcd, "", rgb, []),
+            ("xvf3800", xvf, "", ["-DXVF3800_RING"], []),
+            ("satellite1", sat1, voice, sat1_flags, ["-lm"]),
+        ):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 harness = Path(tmp) / "cue.c"
                 harness.write_text(CUE_HARNESS.replace("@LCD@", prefix).replace("@SCANS@", scans)
-                                   .replace("@CUE@", cue).replace("@DIM@", dim))
+                                   .replace("@CUE@", cue).replace("@DIM@", dim).replace("@VOICE@", vsrc))
                 exe = Path(tmp) / "cue"
                 compiled = subprocess.run([*CC, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                           "-Wno-unused-variable", *flags, str(harness), "-o", str(exe)],
+                                           "-Wno-unused-variable", *flags, str(harness), *libs, "-o", str(exe)],
                                           capture_output=True, text=True)
                 self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
                 result = subprocess.run([str(exe)], capture_output=True, text=True)
