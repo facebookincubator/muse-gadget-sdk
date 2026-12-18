@@ -60,6 +60,7 @@ DRIVER = r'''
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_RESPONSE 0x108
 #define ESP_ERR_NOT_FINISHED 0x10C
 typedef int BaseType_t;
@@ -328,6 +329,27 @@ int main(void)
     lvgl_touch_read((lv_indev_t *)1, &d);
     printf("custom nf_state=%d nf_lift=%d nf3_calls=%d ir_state=%d ir_paused=%d ef_state=%d ef_paused=%d irq_lift=%d\n",
            c_nf_state, c_nf_lift, c_nf3_calls, c_ir_state, c_ir_paused, c_ef_state, c_ef_paused, (int)d.state);
+
+    /* 9. custom_touch_read returning ESP_ERR_INVALID_STATE with count == 0
+     *    (lost press waiting for a 0-point lift): releases LVGL now while
+     *    keeping forced reads running until ESP_OK with count == 0 stops them. */
+    reset_ctx(&sem, true);
+    g_panel_down = 1;
+    sem.v = 1;
+    lvgl_touch_read((lv_indev_t *)1, &d);
+    g_read_ret = ESP_ERR_INVALID_STATE;
+    lvgl_touch_read((lv_indev_t *)1, &d);
+    int g_state = (int)d.state;
+    c0 = g_custom_calls;
+    lvgl_touch_read((lv_indev_t *)1, &d);   /* forced read while gone (no IRQ) */
+    int g_forced = g_custom_calls - c0;
+    g_read_ret = ESP_OK;
+    g_panel_down = 0;
+    lvgl_touch_read((lv_indev_t *)1, &d);   /* working 0-point lift clears gone */
+    c0 = g_custom_calls;
+    lvgl_touch_read((lv_indev_t *)1, &d);   /* back at rest: no further forced reads */
+    int g_rest = g_custom_calls - c0;
+    printf("gone state=%d forced=%d rest=%d\n", g_state, g_forced, g_rest);
     return 0;
 }
 '''
@@ -395,6 +417,9 @@ class TouchReadFix(unittest.TestCase):
         # custom_touch_read: isolated NOT_FINISHED polls, 3x pauses, INVALID_RESPONSE & ESP_FAIL pause immediately.
         self.assertIn("custom nf_state=1 nf_lift=0 nf3_calls=3 ir_state=1 ir_paused=0 ef_state=1 ef_paused=0 irq_lift=0",
                       after)
+        # custom_touch_read returning ESP_ERR_INVALID_STATE with count == 0 releases LVGL while keeping forced reads
+        # until a working 0-point report (ESP_OK) returns to interrupt-gated rest.
+        self.assertIn("gone state=0 forced=1 rest=0", after)
 
     def test_the_edit_refuses_text_it_was_not_made_for(self) -> None:
         # applied twice (or to a fixed upstream) it stops the build instead of guessing

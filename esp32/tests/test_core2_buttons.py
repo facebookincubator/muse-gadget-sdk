@@ -452,7 +452,7 @@ int main(int argc, char **argv) {
         inc.mkdir()
         (inc / "esp_err.h").write_text(
             "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
-            "#define ESP_FAIL -1\n#define ESP_ERR_NOT_FINISHED 0x109\n")
+            "#define ESP_FAIL -1\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_NOT_FINISHED 0x109\n")
         (inc / "esp_lcd_panel_io.h").write_text(
             "#pragma once\n#include <stddef.h>\n#include \"esp_err.h\"\n"
             "typedef struct esp_lcd_panel_io_t esp_lcd_panel_io_t;\n"

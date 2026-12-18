@@ -146,6 +146,7 @@ function(muse_lvgl_adapter_touch_fix_text code expected out_var)
     set(new1 [=[
     lv_indev_state_t last_state;        /*!< Last touch state (muse fix below) */
     bool forced_read_paused;            /*!< muse fix: pause forced reads after an error until next interrupt-signalled read */
+    bool forced_read_gone;              /*!< muse fix: keep forced reads while a lost press waits for a 0-point lift */
     uint8_t forced_not_finished;        /*!< muse fix: consecutive forced ESP_ERR_NOT_FINISHED count (pause at 3) */
 ]=])
     set(old2 [=[
@@ -169,7 +170,8 @@ function(muse_lvgl_adapter_touch_fix_text code expected out_var)
         if (should_read) {
             touch_ctx->forced_read_paused = false;
             touch_ctx->forced_not_finished = 0;
-        } else if (touch_ctx->last_state == LV_INDEV_STATE_PRESSED && !touch_ctx->forced_read_paused) {
+        } else if ((touch_ctx->last_state == LV_INDEV_STATE_PRESSED || touch_ctx->forced_read_gone) &&
+                   !touch_ctx->forced_read_paused) {
             should_read = true;
             forced_read = true;
         }
@@ -180,17 +182,28 @@ function(muse_lvgl_adapter_touch_fix_text code expected out_var)
             esp_lcd_touch_read_data(touch_ctx->handle);
 ]=])
     set(new3 [=[
-            if (forced_read && ret != ESP_OK) {
-                /* muse fix: same error-safe guard on custom_touch_read. */
-                if (ret != ESP_ERR_NOT_FINISHED || ++touch_ctx->forced_not_finished >= 3) {
-                    touch_ctx->forced_read_paused = true;
+            if (ret == ESP_ERR_INVALID_STATE && count == 0) {
+                /* muse fix: a lost press waiting for a 0-point lift
+                 * (muse_lcd_touch_read): release LVGL now while keeping
+                 * forced reads active (error-bounded by the callback) until a
+                 * 0-point report clears gone. */
+                touch_ctx->forced_read_gone = true;
+                touch_ctx->forced_not_finished = 0;
+                ret = ESP_OK;
+            } else {
+                if (forced_read && ret != ESP_OK) {
+                    /* muse fix: same error-safe guard on custom_touch_read. */
+                    if (ret != ESP_ERR_NOT_FINISHED || ++touch_ctx->forced_not_finished >= 3) {
+                        touch_ctx->forced_read_paused = true;
+                    }
+                    data->point.x = touch_ctx->last_point.x;
+                    data->point.y = touch_ctx->last_point.y;
+                    data->state = touch_ctx->last_state;
+                    return;
                 }
-                data->point.x = touch_ctx->last_point.x;
-                data->point.y = touch_ctx->last_point.y;
-                data->state = touch_ctx->last_state;
-                return;
+                touch_ctx->forced_read_gone = false;
+                touch_ctx->forced_not_finished = 0;
             }
-            touch_ctx->forced_not_finished = 0;
         } else {
             esp_err_t read_ret = esp_lcd_touch_read_data(touch_ctx->handle);
             if (forced_read && read_ret != ESP_OK) {

@@ -1710,8 +1710,10 @@ its constants.
   esp_lvgl_adapter reads and every board whose BSP adds its touch through
   esp_lvgl_port (Core2, CoreS3, Stack-chan, C6 2.06, ESP32-S3-BOX-3), no
   release either: three
-  failed reads in a row end a held press as lost, or the first where the
-  adapter or the port reads only after the panel's interrupt, and the state
+  failed reads in a row end a held press as lost (on esp_lvgl_adapter interrupt
+  panels too, where cmake/esp_lvgl_adapter_fix.cmake keeps reading while pressed
+  or gone until a working 0-point lift or the error bound), or the first where
+  esp_lvgl_port reads only after the panel's interrupt, and any cached state
   the adapter repeats until the panel's next interrupt is no lift either; a
   read with no new report (the GT911's and TT21100's empty reads, the
   ESP-Mosaico's CST9220 ACK-only frame), the arming's own read included, is
@@ -3777,8 +3779,16 @@ For app authoring and the guide to send Muse, see
     a finger lift reported with no interrupt (or a missed one) left LVGL
     pressed until the next touch's interrupt. The build compiles a copy from
     the build directory that polls the panel on each LVGL read (~15 ms I2C read
-    while held) whenever `last_state == LV_INDEV_STATE_PRESSED` and forced
-    reads remain enabled, and still waits for the interrupt at rest. On a
+    while held) whenever `last_state == LV_INDEV_STATE_PRESSED` or a lost press
+    is waiting for a 0-point lift (`forced_read_gone`, signalled by
+    `muse_lcd_touch_read()` returning `ESP_ERR_INVALID_STATE` with
+    `count == 0`, error-bounded by `MUSE_LCD_TOUCH_LOST_READS`) and forced
+    reads remain enabled, and still waits for the interrupt at rest. With
+    forced reads active, `muse_lcd_touch_read()` uses the 3-in-a-row
+    `MUSE_LCD_TOUCH_LOST_READS` rule on interrupt-mode adapter panels too
+    (returning the last points with `ESP_OK` in between), while
+    `muse_lcd_indev_read()` (`esp_lvgl_port`) keeps its immediate release on
+    the first failed interrupt read. On a
     reported read error during a forced read (`esp_lcd_touch_read_data()` or
     `custom_touch_read` returning non-`ESP_OK`), the handler keeps the previous
     state for that tick and skips `esp_lcd_touch_get_data()`; on
