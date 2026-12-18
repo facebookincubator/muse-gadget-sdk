@@ -228,14 +228,15 @@ static bool rx_done(void)
 }
 
 /* GETs [off, off + want) of url into buf on the job's session alone, and waits for the whole reply or the
- * deadline. */
-static void get_range(const job_t *job, const char *url, size_t off, uint8_t *buf, size_t want, const char *etag,
-                      int64_t deadline_us, reply_t *out)
+ * deadline. No If-Range: a miss would send the whole new file, in a frame that can be larger than the session
+ * takes, which ends it. */
+static void get_range(const job_t *job, const char *url, size_t off, uint8_t *buf, size_t want, int64_t deadline_us,
+                      reply_t *out)
 {
     memset(out, 0, sizeof(*out));
     char range[48];
     snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)off, (unsigned)(off + want - 1));
-    const char *headers[] = { "Range", range, etag[0] ? "If-Range" : NULL, etag, NULL };
+    const char *headers[] = { "Range", range, NULL };
     xSemaphoreTake(s_rx.lock, portMAX_DELAY);
     uint32_t token = ++s_rx.gen;
     s_rx.buf = buf;
@@ -277,8 +278,8 @@ static void get_range(const job_t *job, const char *url, size_t off, uint8_t *bu
 }
 
 /* Reads the file into mp3 (SOUND_MAX_BYTES) range by range, each on the session that asked. The first range's
- * Content-Range gives the file's size, which every later range must name, with the first range's ETag in If-Range
- * when it had one; without Content-Range, a full buffer reads one byte past it. */
+ * Content-Range gives the file's size, which every later range must name, and its ETag, when it had one, which every
+ * later reply must name too; without Content-Range, a full buffer reads one byte past it. */
 static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *len_out, outcome_t *o)
 {
     int64_t deadline = job->asked_us + SOUND_TIMEOUT_US;
@@ -294,7 +295,7 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
         size_t room = SOUND_MAX_BYTES - len;
         size_t want = !room ? 1 : chunk < room ? chunk : room;
         reply_t r;
-        get_range(job, url, len, room ? mp3 + len : &probe, want, etag, deadline, &r);
+        get_range(job, url, len, room ? mp3 + len : &probe, want, deadline, &r);
         if (!session_current(job)) {
             return fail(o, "session_changed", MSG_STALE);
         }
@@ -304,8 +305,8 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
         if (r.timed_out) {
             return fail(o, "download_failed", "the download timed out");
         }
-        if (len && etag[0] && r.status == 200) {
-            return fail(o, "download_failed", MSG_CHANGED);   /* If-Range didn't match: the new file, whole */
+        if (len && etag[0] && r.etag[0] && strcmp(r.etag, etag)) {
+            return fail(o, "download_failed", MSG_CHANGED);   /* another file's answer, whatever its status */
         }
         if (!room && (r.too_large || (r.complete && r.len))) {
             return fail(o, "too_large", MSG_TOO_LARGE);

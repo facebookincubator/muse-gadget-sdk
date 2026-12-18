@@ -44,6 +44,9 @@
 #include "sound_play.h"
 
 #define MAX_BODY (16 * 1024)        // the largest body the session takes in one frame
+// A frame's body past its head: noise_ctrl_req_max_body() leaves 2 KB of the frame for both. The daemon sends a body
+// in one frame, and one larger than the session's buffer ends the whole session (noise_control.h).
+#define FRAME_BODY_MAX (MAX_BODY + 2048)
 #define SOUND_CAP (512 * 1024)
 #define MAX_FRAMES (16000 * 30)
 #define GEN 0x1234567890ULL
@@ -282,8 +285,6 @@ static int g_resize_at_request;   // before this request (1-based; 0: never) the
 static size_t g_resize_to;        // ...with the ETag g_resize_etag
 static char g_etag[32];           // the file's strong ETag ("": none)
 static char g_resize_etag[32];
-static bool g_if_range_ignored;   // the daemon answers a 206 whatever If-Range says
-static char g_if_range[64][32];   // each request's If-Range ("" none)
 
 #define MAX_REQUESTS 64
 static char g_ranges[MAX_REQUESTS][48];
@@ -336,7 +337,6 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
         g_file_len = g_resize_to;
         snprintf(g_etag, sizeof(g_etag), "%s", g_resize_etag);
     }
-    snprintf(g_if_range[g_requests], sizeof(g_if_range[0]), "%s", if_range ? if_range : "");
     g_req_session[g_requests] = session;
     snprintf(g_ranges[g_requests++], sizeof(g_ranges[0]), "%s", range);
     snprintf(g_path, sizeof(g_path), "%s", path);
@@ -351,7 +351,7 @@ int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const c
     if (g_error_status) {
         g_status = g_error_status;
         g_pos = g_end = 0;
-    } else if (g_ignore_range || (if_range && !g_if_range_ignored && strcmp(if_range, g_etag))) {
+    } else if (g_ignore_range || (if_range && strcmp(if_range, g_etag))) {
         g_status = 200;   // ignoring Range, or If-Range names another file: the whole one there now
         g_pos = 0;
         g_end = g_file_len;
@@ -399,6 +399,12 @@ static void vm_tick(void) {
         g_answering = false;
         if (g_drop_changes_session) g_live++;
         g_cb(g_ctx, -1, NULL, 0, true);
+        return;
+    }
+    if (n > FRAME_BODY_MAX) {   // the session can't take the frame: it ends, every request with it
+        g_answering = false;
+        g_live++;
+        g_cb(g_ctx, NOISE_CTRL_REQ_TOO_LARGE, NULL, 0, true);
         return;
     }
     uint8_t *data = n ? malloc(n) : NULL;
@@ -589,13 +595,12 @@ static void reset(size_t file_len) {
     g_stall_after = 1 << 30;
     g_change_after_request = 0;
     g_refuse_open = false;
-    g_no_content_range = g_wrong_start = g_cr_star = g_if_range_ignored = false;
+    g_no_content_range = g_wrong_start = g_cr_star = false;
     g_cr_from = g_cr_until = g_short_body = 0;
     g_cr_star_total = 0;
     g_resize_at_request = 0;
     g_resize_to = 0;
     g_etag[0] = g_resize_etag[0] = '\0';
-    memset(g_if_range, 0, sizeof(g_if_range));
     g_quiet = g_clip_playing = false;
     g_decode_buf_size = 0;
     g_null_result_ok = g_json_fails_after_busy = g_json_fail_next = g_probe_busy = false;
@@ -782,7 +787,6 @@ static void test_a_short_or_mislabelled_range_isnt_the_file(void) {
     script(2, 206, 2 * MAX_BODY, 40000, "bytes 32768-39999/40000");
     g_script[2].etag = "\"v2\"";
     expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
-    CHECK(!strcmp(g_if_range[2], "\"v1\""), "If-Range '%s'", g_if_range[2]);
     expect_dropped();
 }
 
@@ -1033,23 +1037,29 @@ static void test_once_sized_every_range_must_say_so(void) {
 }
 
 static void test_an_etag_holds_a_same_size_file_still(void) {
-    // Replaced by one of the same size between ranges: If-Range names the first, so the daemon sends the new
-    // file whole; or it ignores If-Range, and its 206 names the new ETag.
-    for (int ignored = 0; ignored <= 1; ignored++) {
-        reset(40000);
-        snprintf(g_etag, sizeof(g_etag), "\"v1\"");
-        g_resize_at_request = 2;
-        g_resize_to = 40000;
-        snprintf(g_resize_etag, sizeof(g_resize_etag), "\"v2\"");
-        g_if_range_ignored = ignored;
-        expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
-        CHECK(g_requests == 2 && !g_decodes, "stopped at the second range");
-        CHECK(!g_if_range[0][0] && !strcmp(g_if_range[1], "\"v1\""), "If-Range '%s', then '%s'", g_if_range[0],
-              g_if_range[1]);
-        expect_dropped();
-    }
-    // Exactly 512 KB without Content-Range, replaced by a smaller file before the byte past it: the daemon sends the
-    // new one whole, under If-Range. The file changed; it isn't too large.
+    // Replaced by one of the same size between ranges: its 206 names the new ETag, and the Link session stays up (a
+    // whole file in reply, as If-Range would get, comes in a frame larger than the session takes).
+    reset(40000);
+    snprintf(g_etag, sizeof(g_etag), "\"v1\"");
+    g_resize_at_request = 2;
+    g_resize_to = 40000;
+    snprintf(g_resize_etag, sizeof(g_resize_etag), "\"v2\"");
+    expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
+    CHECK(g_live == SESSION, "the Link session ended");
+    CHECK(g_requests == 2 && !g_decodes, "stopped at the second range");
+    expect_dropped();
+    // Replaced by a larger one between ranges: it changed, it isn't too large, and the Link session stays up.
+    reset(40000);
+    snprintf(g_etag, sizeof(g_etag), "\"v1\"");
+    g_resize_at_request = 2;
+    g_resize_to = 100000;
+    snprintf(g_resize_etag, sizeof(g_resize_etag), "\"v2\"");
+    expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
+    CHECK(g_live == SESSION, "the Link session ended");
+    CHECK(g_requests == 2 && !g_decodes, "stopped at the second range");
+    expect_dropped();
+    // Exactly 512 KB without Content-Range, replaced by a smaller file before the byte past it: the answer to the byte
+    // past it names the new ETag. The file changed; it isn't too large.
     reset(SOUND_CAP);
     g_no_content_range = true;
     snprintf(g_etag, sizeof(g_etag), "\"v1\"");
@@ -1057,13 +1067,13 @@ static void test_an_etag_holds_a_same_size_file_still(void) {
     g_resize_to = 1000;
     snprintf(g_resize_etag, sizeof(g_resize_etag), "\"v2\"");
     expect_error(play("a.mp3"), "download_failed", "the file changed during the download: try again");
-    CHECK(g_requests == 33 && !strcmp(g_if_range[32], "\"v1\"") && !g_decodes, "the probe, under If-Range");
+    CHECK(g_live == SESSION, "the Link session ended");
+    CHECK(g_requests == 33 && !g_decodes, "stopped at the probe");
     expect_dropped();
     // Unchanged, every range after the first names it, and it plays.
     reset(40000);
     snprintf(g_etag, sizeof(g_etag), "\"v1\"");
     expect_played(play("a.mp3"), 40000, false);
-    CHECK(!g_if_range[0][0] && !strcmp(g_if_range[1], "\"v1\"") && !strcmp(g_if_range[2], "\"v1\""), "If-Range");
 }
 
 static void change_session(void) {
