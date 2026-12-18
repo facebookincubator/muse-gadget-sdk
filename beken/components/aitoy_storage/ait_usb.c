@@ -307,6 +307,15 @@ static int m_write(void *c, uint32_t lba, uint32_t n, const uint8_t *buf)
 	return r;
 }
 
+static int m_sync(void *c)
+{
+	(void)c;
+	rtos_lock_mutex(&U.io);
+	int r = U.disk ? ait_sd_sync() : -1;
+	rtos_unlock_mutex(&U.io);
+	return r;
+}
+
 static void m_eject(void *c)
 {
 	(void)c;
@@ -333,7 +342,7 @@ static void m_stall(void *c)
 }
 
 static const ait_msc_io_t s_msc_io = {
-	m_blocks, m_read, m_write, m_eject, m_send, m_recv, m_stall, NULL, "Muse", "Gadget AIT1 SD", "0100",
+	m_blocks, m_read, m_write, m_sync, m_eject, m_send, m_recv, m_stall, NULL, "Muse", "Gadget AIT1 SD", "0100",
 };
 
 /* ---- descriptors ---- */

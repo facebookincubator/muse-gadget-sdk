@@ -319,7 +319,9 @@ number. Hosts take the console and the disk by their interface classes
   loan never overtakes a return. A loan that doesn't answer in 10 s is given
   back; a return that meets another card request tries again for 15 s, and
   `usb disk off` gives back a card that is still lent whatever `usb?` says.
-  While it isn't lent, the disk reports no medium.
+  While it isn't lent, the disk reports no medium. The host's flush
+  (SYNCHRONIZE CACHE) ends any write the card's driver holds open, and fails
+  as a write fault when that doesn't take.
   The SDK's own USB disk class isn't used: it mounts the card's filesystem
   itself at every USB reset, under a host writing the same blocks.
 

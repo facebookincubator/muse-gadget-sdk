@@ -42,12 +42,13 @@ typedef void (*ait_sd_entry_fn)(const char *name, uint64_t size, bool dir, void 
 /* Entries of a directory (path as aitoy_sd_path takes it): the count, fn called for the first max. */
 int ait_sd_list(const char *path, ait_sd_entry_fn fn, void *arg, int max);
 int ait_sd_stat(const char *vfs_path, uint64_t *size, bool *dir);
-/* The card as a block device, only while lent (to the USB host). */
+/* The card as a block device, only while lent (to the USB host). ait_sd_sync ends a write the driver holds open, so
+ * every block written is on the card: 0, or < 0. */
 bool ait_sd_lent(void);
 uint32_t ait_sd_blocks(void);
 int ait_sd_read_blocks(uint32_t lba, uint32_t n, uint8_t *buf);
 int ait_sd_write_blocks(uint32_t lba, uint32_t n, const uint8_t *buf);
-void ait_sd_sync(void);
+int ait_sd_sync(void);
 
 /* Faces from the card (ait_eyes.c): once, before any play or stop. */
 void ait_eyes_init(void);

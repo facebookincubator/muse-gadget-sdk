@@ -788,9 +788,10 @@ int ait_sd_write_blocks(uint32_t lba, uint32_t n, const uint8_t *buf)
 	return bk_sd_card_write_blocks(buf, lba, n) == BK_OK ? 0 : -2;
 }
 
-void ait_sd_sync(void)
+int ait_sd_sync(void)
 {
-	if (D.state == AITOY_SD_LENT) {
-		bk_sd_card_rw_sync();
+	if (D.state != AITOY_SD_LENT) {
+		return -1;
 	}
+	return bk_sd_card_rw_sync() == BK_OK ? 0 : -2;
 }

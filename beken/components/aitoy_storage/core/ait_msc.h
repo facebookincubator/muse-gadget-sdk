@@ -45,6 +45,8 @@ typedef struct {
 	uint32_t (*blocks)(void *ctx);
 	int (*read)(void *ctx, uint32_t lba, uint32_t n, uint8_t *buf);
 	int (*write)(void *ctx, uint32_t lba, uint32_t n, const uint8_t *buf);
+	/* the writes so far on the medium itself, none held back (SYNCHRONIZE CACHE; 0 = done) */
+	int (*sync)(void *ctx);
 	/* the host ejected the medium (START STOP UNIT, load/eject) */
 	void (*eject)(void *ctx);
 	/* the transport: start one bulk transfer; it completes through ait_msc_*_done (send: len 0 sends a

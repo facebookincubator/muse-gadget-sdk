@@ -265,9 +265,19 @@ static void execute(ait_msc_t *m)
 		return;
 	case PREVENT_ALLOW:
 	case VERIFY10:
-	case SYNC_CACHE10:
 		if (!blocks && op != PREVENT_ALLOW) {
 			fail(m, 0x02, 0x3A, 0x00);
+			return;
+		}
+		respond(m, 0);
+		return;
+	case SYNC_CACHE10:
+		if (!blocks) {
+			fail(m, 0x02, 0x3A, 0x00);
+			return;
+		}
+		if (m->io->sync(m->io->ctx) != 0) {
+			fail(m, 0x03, 0x03, 0x00);  /* write fault: the writes held back didn't reach the medium */
 			return;
 		}
 		respond(m, 0);

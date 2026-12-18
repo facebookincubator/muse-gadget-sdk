@@ -329,6 +329,8 @@ static void test_reader(void)
 static uint8_t disk[DISK_BLOCKS * 512];
 static uint32_t disk_blocks = DISK_BLOCKS;
 static int disk_fail_lba = -1, ejected, stalled;
+static uint32_t disk_held;      /* blocks written that the medium holds back until a sync, as the card's driver does */
+static int disk_sync_fail;
 static uint8_t txlog[70000];
 static size_t txn;
 static uint32_t tx_lens[64];
@@ -358,6 +360,17 @@ static int m_write(void *c, uint32_t lba, uint32_t n, const uint8_t *buf)
 {
 	(void)c;
 	memcpy(disk + lba * 512, buf, n * 512);
+	disk_held += n;
+	return 0;
+}
+
+static int m_sync(void *c)
+{
+	(void)c;
+	if (disk_sync_fail) {
+		return -1;
+	}
+	disk_held = 0;
 	return 0;
 }
 
@@ -391,7 +404,7 @@ static void m_stall(void *c)
 	stalled++;
 }
 
-static const ait_msc_io_t mio = { m_blocks, m_read, m_write, m_eject, m_send, m_recv, m_stall, NULL,
+static const ait_msc_io_t mio = { m_blocks, m_read, m_write, m_sync, m_eject, m_send, m_recv, m_stall, NULL,
 				  "Muse", "Gadget AIT1 SD", "0100" };
 
 /* Runs one command as a Bulk-Only Transport host does: the CBW, then the data stage, then the 13-byte CSW as
@@ -509,6 +522,16 @@ static void test_msc(void)
 	CHECK(cmd(&m, r10, 10, sizeof(pat), true, NULL, &res) == 0 && txn == sizeof(pat) && !memcmp(txlog, pat, sizeof(pat)),
 	      "read10");
 	CHECK(m.reads == 10 && m.writes == 10, "counters %u %u", m.reads, m.writes);
+
+	/* the host's flush answers once every block it wrote is on the medium; one that doesn't take fails */
+	uint8_t sync10[10] = { 0x35 };
+	CHECK(disk_held == 10 && cmd(&m, sync10, 10, 0, false, NULL, &res) == 0 && disk_held == 0,
+	      "synchronize cache: the writes on the medium first");
+	CHECK(cmd(&m, w10, 10, sizeof(pat), false, pat, &res) == 0 && disk_held == 10, "written again");
+	disk_sync_fail = 1;
+	CHECK(cmd(&m, sync10, 10, 0, false, NULL, &res) == 1, "a flush that doesn't take fails");
+	CHECK(cmd(&m, rs, 6, 18, true, NULL, &res) == 0 && txlog[2] == 0x03 && txlog[12] == 0x03, "sense: write fault");
+	disk_sync_fail = 0;
 
 	/* out of range */
 	uint8_t r_oor[10] = { 0x28, 0, 0, 0, 0, 60, 0, 0, 8, 0 };
