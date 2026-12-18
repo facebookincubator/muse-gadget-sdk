@@ -1039,6 +1039,25 @@ static std::vector<uint8_t> ip4(uint8_t proto, size_t transport, const uint8_t s
 	return p;
 }
 
+/* A packet as lwIP's ip4_frag sends it out of a netif of that MTU: its header on every fragment, the payload in
+ * 8-byte units, more-fragments on all but the last. */
+static std::vector<std::vector<uint8_t>> frag4(const std::vector<uint8_t> &p, size_t mtu)
+{
+	std::vector<std::vector<uint8_t>> out;
+	size_t step = (mtu - 20) / 8 * 8;
+	for (size_t at = 20; at < p.size(); at += step) {
+		size_t n = p.size() - at < step ? p.size() - at : step, off = (at - 20) / 8;
+		std::vector<uint8_t> f(p.begin(), p.begin() + 20);
+		f.insert(f.end(), p.begin() + at, p.begin() + at + n);
+		f[2] = (uint8_t)(f.size() >> 8);
+		f[3] = (uint8_t)f.size();
+		f[6] = (uint8_t)((at + n < p.size() ? 0x20 : 0) | (off >> 8));
+		f[7] = (uint8_t)off;
+		out.push_back(f);
+	}
+	return out;
+}
+
 /* An inbound batch's walk (what the board's t_packet runs in the inbound hold): the owner is checked before each
  * packet, so an owner change waiting for the hold waits for at most the packet in flight, and none of the former
  * owner's packets goes in after the generation moved, the rest of its batch dropped. */
@@ -1268,11 +1287,42 @@ static void tunnel_checks(void)
 	/* the new owner's VM opens a flow from the same UDP port: NAPT points that mapping at it, its replies go */
 	mgtun_flows_add(&fl, 6, mgtun_flow_opened(udp_out.data(), udp_out.size()));
 	CHECK(ok(6, r_udp) && !ok(6, r_tcp) && !ok(6, r_echo));
+	/* a reply over the tunnel's MTU (1280) with Don't Fragment clear: lwIP sends it on in fragments, and only the
+	 * first holds the port or the echo id. 1400 bytes are 1276 and 144; the later one goes as the first did, not by
+	 * what its payload would be taken for as ports (fill, over and over, so a later fragment starts with it) */
+	const uint8_t lan2[4] = {192, 168, 1, 21};
+	auto reply = [&](uint8_t proto, const uint8_t *from, uint16_t to, uint16_t id, uint16_t fill) {
+		std::vector<uint8_t> p = ip4(proto, 1380, from, vm);
+		port(p, 4, id);
+		port(p, proto == 1 ? 24 : 22, to);
+		for (size_t i = 28; i < p.size(); i += 2) {
+			port(p, i, fill);
+		}
+		return frag4(p, 1280);
+	};
+	auto opened = reply(17, lan, 50000, 1, 50001), closed = reply(17, lan, 50001, 2, 50000);
+	CHECK(opened.size() == 2 && opened[0].size() == 1276 && opened[1].size() == 144);
+	CHECK(ok(6, opened[0]) && ok(6, opened[1]));
+	CHECK(!ok(6, closed[0]) && !ok(6, closed[1]));   /* a port the VM didn't open: neither, whatever the payload */
+	auto echo_closed = reply(1, lan, 7, 3, 0x0800);   /* an echo reply to an id that isn't the new owner's */
+	CHECK(!ok(6, echo_closed[0]) && !ok(6, echo_closed[1]));
+	/* a later fragment with no first of its own: another datagram's (its IP id), another device's, or one that came
+	 * before its first; and the gadget's own always goes */
+	auto next = reply(17, lan, 50000, 4, 50000), dev2 = reply(17, lan2, 50000, 1, 50000);
+	auto mine = reply(17, own, 9, 5, 9);
+	CHECK(ok(6, opened[0]) && !ok(6, next[1]) && !ok(6, dev2[1]) && ok(6, mine[1]));
+	CHECK(ok(6, next[0]) && ok(6, next[1]));
+	/* the same device, the same IP id, on a flow the VM didn't open: nothing goes on the last datagram's account */
+	auto reused = reply(17, lan, 50001, 4, 50000);
+	CHECK(!ok(6, reused[0]) && !ok(6, reused[1]));
+	/* the owner changes between a datagram's fragments: the rest doesn't go */
+	CHECK(ok(6, opened[0]) && !ok(7, opened[1]) && !ok(6, opened[1]));
 	printf("tunnel core (deterministic): nothing in before the open or while down, keepalive timeout, a Reset before "
 	       "the reopen only after a timeout, a batch filled for a stream that went never sent on the next, a former "
 	       "owner's batch never sent, an owner change waiting for the batch being handed over; packet checks "
 	       "(the VM's source, whole headers, NAPT's short packets); after an owner change NAPT's replies reach the VM "
-	       "only on flows it opened for the new owner: ok\n");
+	       "only on flows it opened for the new owner, a reply fragmented at the tunnel's MTU whole on one and not at "
+	       "all off one: ok\n");
 }
 
 int main(void)

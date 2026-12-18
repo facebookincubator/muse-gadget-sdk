@@ -372,7 +372,9 @@ Wi-Fi is gone.
    queued for the tunnel before the change goes on, and a reply NAPT hands
    the VM goes only on a flow the VM opened for the current owner (a TCP SYN,
    a UDP datagram from port 1024 up or an ICMP echo request from that port or
-   id). `CONFIG_MG_HOME_TUNNEL` (on by default,
+   id). A reply over the tunnel's MTU that may be fragmented goes to the VM
+   in fragments, each later one only after its datagram's first went (only
+   the first holds the port or id). `CONFIG_MG_HOME_TUNNEL` (on by default,
    as the ESP32's `HOMEHUB_TUNNEL`) builds the tunnel and turns on lwIP's IP
    forwarding and NAPT (`CONFIG_IP_FORWARD`, `CONFIG_IP_NAPT`); off, the image
    has neither, the VM session carries commands and chat only, and `wifi?`

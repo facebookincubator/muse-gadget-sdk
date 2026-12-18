@@ -173,6 +173,8 @@ bool mgtun_station_short(const uint8_t *pkt, size_t first_len, uint32_t station)
 typedef struct {
 	uint32_t gen;
 	uint8_t bits[3][8192];   /* TCP ports, UDP ports, ICMP echo ids */
+	uint8_t frag[11];        /* the last first fragment's datagram: source, destination, IP id, protocol */
+	bool frag_ok;            /* that fragment went, for gen */
 } mgtun_flows_t;
 /* The flow a packet from the VM makes or re-points in NAPT (read before NAPT rewrites it), or MGTUN_FLOW_NONE. */
 int mgtun_flow_opened(const uint8_t *pkt, size_t len);
@@ -181,7 +183,12 @@ int mgtun_flow_opened(const uint8_t *pkt, size_t len);
 void mgtun_flows_add(mgtun_flows_t *f, uint32_t gen, int flow);
 /* Whether a packet lwIP sends the VM may go, with gen the current owner: one from own (the gadget's tunnel address)
  * always; a TCP or UDP packet or an ICMP echo reply from anyone else (NAPT's rewrite of a home-network device's
- * reply) only on a flow the VM opened for gen; anything else always (NAPT hands back nothing else). */
+ * reply) only on a flow the VM opened for gen; anything else always (NAPT hands back nothing else). A reply over the
+ * netif's MTU goes out in fragments, only the first holding the port or the echo id (lwIP's ip4_frag sends them one
+ * after another, the first first): a later fragment of those three protocols from anyone else goes only if the last
+ * first fragment checked was its datagram's (the same source, destination, IP id and protocol) and went for gen. Its
+ * payload is never read as a transport header; one that comes before its first, or after another datagram's, is
+ * dropped. */
 bool mgtun_flows_reply_ok(mgtun_flows_t *f, uint32_t gen, const uint8_t *pkt, size_t len, uint32_t own);
 
 #ifdef __cplusplus

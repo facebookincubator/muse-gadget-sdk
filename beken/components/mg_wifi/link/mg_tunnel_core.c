@@ -426,6 +426,7 @@ static bool flows_at(mgtun_flows_t *f, uint32_t gen)
 		return false;
 	}
 	memset(f->bits, 0, sizeof(f->bits));
+	f->frag_ok = false;
 	f->gen = gen;
 	return true;
 }
@@ -470,6 +471,22 @@ void mgtun_flows_add(mgtun_flows_t *f, uint32_t gen, int flow)
 	f->bits[flow >> 16][(flow & 0xffff) >> 3] |= (uint8_t)(1u << (flow & 7));
 }
 
+/* Whether a TCP, UDP or ICMP packet that starts its datagram (a whole one, or a first fragment) is on a flow the VM
+ * opened for gen. */
+static bool reply_flow_ok(mgtun_flows_t *f, uint32_t gen, const uint8_t *pkt, size_t len, uint8_t proto)
+{
+	const uint8_t *t = transport(pkt, len, proto == 6 ? 20 : 8);
+	if (proto == 1 && (!t || t[0] != 0)) {
+		return true;   /* NAPT rewrites echo replies only */
+	}
+	if (!t || !flows_at(f, gen)) {
+		return false;
+	}
+	int kind = proto == 6 ? 0 : proto == 17 ? 1 : 2;
+	uint16_t key = proto == 1 ? be16(t + 4) : be16(t + 2);   /* the echo id, or the VM-side (destination) port */
+	return (f->bits[kind][key >> 3] >> (key & 7)) & 1;
+}
+
 bool mgtun_flows_reply_ok(mgtun_flows_t *f, uint32_t gen, const uint8_t *pkt, size_t len, uint32_t own)
 {
 	uint32_t src;
@@ -481,14 +498,21 @@ bool mgtun_flows_reply_ok(mgtun_flows_t *f, uint32_t gen, const uint8_t *pkt, si
 	if (src == own || !(proto == 6 || proto == 17 || proto == 1)) {
 		return true;
 	}
-	const uint8_t *t = transport(pkt, len, proto == 6 ? 20 : 8);
-	if (proto == 1 && (!t || t[0] != 0)) {
-		return true;   /* NAPT rewrites echo replies only */
+	/* the datagram a fragment is of, as its reassembly tells them apart: source, destination, IP id, protocol */
+	uint8_t dgram[sizeof(f->frag)];
+	memcpy(dgram, pkt + 12, 8);
+	dgram[8] = pkt[4];
+	dgram[9] = pkt[5];
+	dgram[10] = proto;
+	if ((pkt[6] & 0x1f) || pkt[7]) {
+		/* a later fragment: payload where a transport header would be, from 8 bytes or more into its datagram (past
+		 * the port or the echo id its first was checked by). It goes as that first did */
+		return flows_at(f, gen) && f->frag_ok && memcmp(f->frag, dgram, sizeof(dgram)) == 0;
 	}
-	if (!t || !flows_at(f, gen)) {
-		return false;
+	bool ok = reply_flow_ok(f, gen, pkt, len, proto);
+	if (pkt[6] & 0x20) {
+		f->frag_ok = ok && flows_at(f, gen);   /* a first fragment: the rest of its datagram follows it */
+		memcpy(f->frag, dgram, sizeof(dgram));
 	}
-	int kind = proto == 6 ? 0 : proto == 17 ? 1 : 2;
-	uint16_t key = proto == 1 ? be16(t + 4) : be16(t + 2);   /* the echo id, or the VM-side (destination) port */
-	return (f->bits[kind][key >> 3] >> (key & 7)) & 1;
+	return ok;
 }
