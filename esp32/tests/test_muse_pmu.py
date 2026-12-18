@@ -339,6 +339,11 @@ int main(int argc, char **argv) {
     assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
     assert(poll_pmu(MUSE_PMU_KEY_PRESS) == MUSE_BTN_TALK_PRESS && !shutdown_on);
     assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
+    /* Held, then let go and pressed again inside one fresh read: a new held press, the hold-to-off stays off. */
+    assert(poll_pmu(MUSE_PMU_KEY_PRESS) == MUSE_BTN_TALK_PRESS && !shutdown_on);
+    assert(poll_pmu(MUSE_PMU_KEY_RELEASE | MUSE_PMU_KEY_PRESS) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE)
+           && !shutdown_on);
+    assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
     if (argv[1][0] == '2') {
         /* The last complete read began at t0; a press latched right after it; the next read begins about
          * 210 ms on, its read and clear take 10 ms each, and the hold-off update 10 ms, done: out at 240 ms. */

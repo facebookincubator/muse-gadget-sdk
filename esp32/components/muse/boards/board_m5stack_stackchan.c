@@ -1140,14 +1140,15 @@ static void keys_stale(void)
 }
 
 /* The hold-off follows the key, as for any edge a read saw: off at a lone
- * press, on at a release. Both edges in one read leave the key up: a tap
- * with the key up before it, or a press already seen (its clear failed, the
- * latch drained) and its release after it; the hold-to-off, the hardware's
- * own way off, comes back on. */
-static void key_hold_follows(unsigned key)
+ * press, on at a lone release. Both edges in one read after a good clear
+ * leave the key as it was (a tap from up, or a release and a new press from
+ * down). In the drain (stale) they leave it up: a press already seen (its
+ * clear failed) and its release after it, and no press counts there; the
+ * hold-to-off, the hardware's own way off, comes back on. */
+static void key_hold_follows(unsigned key, bool stale)
 {
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    if (press || release) {
+    if (press != release || (press && stale)) {
         s_hold_wanted = release;
     }
 }
@@ -1193,8 +1194,8 @@ static unsigned stale_keys_drain(void)
             err = ESP_ERR_INVALID_STATE;   /* latched since the first read: not empty yet */
         }
     }
-    key_hold_follows(key);
-    key_hold_follows(again);
+    key_hold_follows(key, true);
+    key_hold_follows(again, true);
     key_hold_sync();
     unsigned ev = stale_edges(key);
     ev |= stale_edges(again);
@@ -1220,7 +1221,7 @@ static unsigned poll_buttons(void)
     int64_t at = esp_timer_get_time();
     unsigned key = 0;
     esp_err_t err = muse_pmu_poll_key_witnessed(&key);
-    key_hold_follows(key);
+    key_hold_follows(key, false);
     key_hold_sync();
     /* The last step before a press goes out, after everything here that may block: a failed read or clear, or
      * edges that may be older than a press may be by now, are drained first, so none of them counts as a
