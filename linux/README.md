@@ -54,7 +54,7 @@ command.
 On the machine, as the account Muse should use:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/facebookincubator/muse-gadget-sdk/main/linux/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/meta/muse-gadget-sdk/main/linux/install.sh -o install.sh
 less install.sh     # read it first
 bash install.sh --sdk-token mgst_…
 ```

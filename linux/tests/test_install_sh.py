@@ -553,7 +553,7 @@ def test_a_directory_named_with_spaces_is_that_directory(tmp_path):
 
 @pytest.mark.parametrize("source,git", [
     ("musegadget @ git+https://example.invalid/x", True),
-    ("musegadget @ https://github.com/facebookincubator/muse-gadget-sdk.git#subdirectory=linux", True),
+    ("musegadget @ https://github.com/meta/muse-gadget-sdk.git#subdirectory=linux", True),
     ("https://example.invalid/sdk.GIT/?ref=main", True),
     ("https://example.invalid/m-0.1-py3-none-any.whl", False),
     ("musegadget @ https://example.invalid/git/m-0.1-py3-none-any.whl#sha256=00", False),

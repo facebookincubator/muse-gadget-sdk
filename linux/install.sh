@@ -50,7 +50,7 @@ PROXY_ENV="$PROXY_DIR/proxy.env"
 # On OpenRC there are no drop-ins: the service's own conf.d file, which
 # openrc-run sources before starting it, holds the proxy instead.
 PROXY_CONFD="/etc/conf.d/musegadget"
-DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
+DEFAULT_SOURCE="git+https://github.com/meta/muse-gadget-sdk@main#subdirectory=linux"
 APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
 ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
 FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography curl ca-certificates)
