@@ -1748,6 +1748,7 @@ static void tp_reset(lv_indev_read_cb_t board_read) {
     s_board_read = board_read;
     muse_input_set_arm_touch_read(tp_arm_read);
     tp_finger = tp_off = tp_fail = tp_gesture = tp_stale = tp_junk = tp_quiet = tp_lifted = tp_overcount = false;
+    xa8_sleepy = xa8_write_fail = false;
     adp_kind = ADP_FT5X06;
     adp_points = 0;
     lv_reset();
@@ -2359,6 +2360,33 @@ static void corrupt_frames(void) {
     corrupt_frames_are_failed_reads(ostb_touch_read);
 #endif
     lcd349_corrupt();
+}
+
+/* The Seeed XIAO AMOLED reads its touch itself (the 2.16's CST9220, the 1.75's and 2.05's CST820): a read that fails,
+ * or a frame its controller can't send (more points than it has, the CST9220's frame without its ACK), is no lift and
+ * no release; three in a row end a held press as lost (no click), and its finger read again is that lost press. */
+static void xiao_amoled_touch(void) {
+    failed_reads_are_no_release(xa9_touch_read);
+    failed_reads_are_no_release(xa8_touch_read);
+    corrupt_frames_are_failed_reads(xa9_touch_read);
+    corrupt_frames_are_failed_reads(xa8_touch_read);
+}
+/* The CST820 sleeps when idle unless told not to, and asleep doesn't answer until a finger wakes it: when the touch
+ * reset's keep-awake write fails, it goes out after the next read that works (a tap's), so the panel answers while
+ * idle again: the next prompt arms on its read, and its first tap confirms. */
+static void xiao_amoled_keep_awake(void) {
+    tp_reset(xa8_touch_read);
+    xa8_write_fail = xa8_sleepy = true;
+    xa8_reset();                    /* the board's touch reset (the screen on): its keep-awake write fails */
+    xa8_write_fail = false;
+    tp_lvgl();                      /* asleep: no answer */
+    tp_finger = true; tp_lvgl();    /* a tap wakes it */
+    tp_finger = false; tp_lvgl();
+    prompt(1000);
+    assert(muse_input_touch_now() == muse_link_prompt_seq());   /* read up under the prompt */
+    tp_finger = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED && screen_confirm() && confirms == 1);
+    muse_input_set_arm_touch_read(NULL);
 }
 
 /* The AI Passport's button ladder (one ADC): a read that fails is no key up, but counts as no key for the debounce, so
@@ -3084,6 +3112,8 @@ int main(int argc, char **argv) {
 #endif
     else if (!strcmp(argv[1], "wio_wake")) wio_wake_key();
     else if (!strcmp(argv[1], "xiao_touch")) xiao_touch();
+    else if (!strcmp(argv[1], "xiao_amoled_touch")) xiao_amoled_touch();
+    else if (!strcmp(argv[1], "xiao_amoled_keep_awake")) xiao_amoled_keep_awake();
     else if (!strcmp(argv[1], "adapter_touch")) adapter_touch();
     else if (!strcmp(argv[1], "port_touch")) port_touch();
     else if (!strcmp(argv[1], "core2_touch")) core2_touch();
@@ -3158,6 +3188,11 @@ typedef int esp_err_t;
 static const i2c_master_dev_handle_t s_fnk_dev = 4, s_xiao_touch = 5, s_ostb_touch = 6, s_wg_tp = 7, s_c143_touch = 8;
 static const i2c_master_dev_handle_t s_l35_dev = 9;   /* the S3 LCD-3.5's FT6336 */
 static const i2c_master_dev_handle_t s_jc_tp = 10;    /* the Guition's AXS15231B */
+/* The Seeed XIAO AMOLED's own reads: the 2.16's CST9220 (a status nibble, 6 while down, then the point, the count in
+ * byte 5 and the ACK in byte 6) and the 1.75's and 2.05's CST820 (the count, then one point), which sleeps when idle
+ * unless told not to: asleep (xa8_sleepy), it doesn't answer until a finger wakes it. */
+static const i2c_master_dev_handle_t s_xa9_tp = 11, s_xa8_tp = 12;
+static bool xa8_sleepy, xa8_write_fail;
 static bool wg1200_i2c_lock(int ms) { (void)ms; return true; }
 static void wg1200_i2c_unlock(void) {}
 static bool tp_finger, tp_off, tp_fail, tp_gesture;
@@ -3292,6 +3327,12 @@ static void lv_reset(void) { lv_down = lv_wait = false; }
 static int i2c_master_receive(i2c_master_dev_handle_t dev, uint8_t *r, size_t rn, int ms) {
     (void)dev; (void)ms;
     if (tp_fail) return -1;
+    if (dev == s_xa9_tp) {   /* the XIAO AMOLED 2.16's CST9220: a corrupt frame counts 3 points and has no ACK */
+        memset(r, 0, rn);
+        r[0] = tp_finger ? 0x06 : 0; r[1] = 1; r[2] = 1;
+        r[5] = tp_junk ? 3 : tp_finger; r[6] = tp_junk ? 0 : 0xAB;
+        return ESP_OK;
+    }
     if (dev == s_jc_tp && tp_quiet) {   /* the Guition's AXS15231B with nothing new since its last report */
         memset(r, 0xD3, rn);
         return ESP_OK;
@@ -3306,6 +3347,12 @@ static int i2c_master_receive(i2c_master_dev_handle_t dev, uint8_t *r, size_t rn
 static int i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *w, size_t wn, uint8_t *r, size_t rn,
                                        int ms) {
     (void)w; (void)wn; (void)ms;
+    if (dev == s_xa8_tp) {   /* the XIAO AMOLED's CST820: the count, then one point; asleep, no answer */
+        if (tp_fail || (xa8_sleepy && !tp_finger)) return -1;
+        memset(r, 0, rn);
+        r[0] = tp_junk ? 0x0F : tp_finger; r[2] = 10; r[4] = 10;
+        return ESP_OK;
+    }
     if (dev == s_wg_tp) {   /* the WG1200's FT6336U: the point count, then one point */
         if (tp_fail) return -1;
         memset(r, 0, rn);
@@ -3352,6 +3399,10 @@ static int i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_
 }
 static int i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *w, size_t wn, int ms) {
     (void)dev; (void)w; (void)wn; (void)ms;
+    if (dev == s_xa8_tp) {   /* the CST820's register writes: asleep, no answer; 0xFE 01 keeps it awake */
+        if (xa8_write_fail || (xa8_sleepy && !tp_finger)) return -1;
+        if (wn == 2 && w[0] == 0xFE && w[1] == 0x01) xa8_sleepy = false;
+    }
     return ESP_OK;
 }
 '''
@@ -3491,6 +3542,20 @@ static int xa_exp_read(uint16_t *v) {
     *v = xa_in;
     return ESP_OK;
 }
+'''
+
+XIAO_TOUCH_FAKES = r'''
+/* The Seeed XIAO AMOLED's touch reset and register reads (board_seeed_xiao_amoled.c, below): its expander's touch reset
+ * line, and the CST9220's two-transfer register read with its pause. */
+#define XA_EXP_TP_RST BIT(1)
+static int xa_exp_set(uint16_t mask, bool on) { (void)mask; (void)on; return ESP_OK; }
+#ifndef ESP_RETURN_ON_ERROR
+#define ESP_RETURN_ON_ERROR(x, tag, msg) do { esp_err_t rc_ = (x); if (rc_ != ESP_OK) return rc_; } while (0)
+#endif
+#ifndef ESP_LOGW
+#define ESP_LOGW(tag, ...) ((void)(tag))
+#endif
+static void vTaskDelay(TickType_t ticks) { (void)ticks; }
 '''
 
 AI_PASSPORT_FAKES = r'''
@@ -4469,6 +4534,22 @@ class PairingFreshPress(unittest.TestCase):
             "DEBOUNCE_SAMPLES", "XA_DEBOUNCE_SAMPLES") + "\n"
         code += re.sub(r"\b(" + "|".join(xiao_names) + r")\b", lambda m: xiao_names[m[1]],
                        block(xiao, "static unsigned poll_buttons(void)", "\n/*\n * Display paused"))
+        # Its touch, read by the board itself: the 2.16's CST9220 (xa9, turned 90 degrees) and the 2.05's CST820
+        # (xa8, turned 180), each its own copy of the board's reads.
+        code += XIAO_TOUCH_FAKES
+        xa_touch = (block(xiao, "#if TP_CST9220\n#define TP_ADDR", "\n/* PCA9535") + "\n"
+                    + block(xiao, "static esp_err_t tp_write(", "\n/* The expander's INT") + "\n"
+                    + block(xiao, "/* Reads in a row that fail", "\nstatic lv_display_t *display_start("))
+        for v, cst9220, res, rotation in (("xa9", 1, (480, 480), 90), ("xa8", 0, (368, 448), 180)):
+            names = {"s_tp": "s_%s_tp" % v, "tp_write": v + "_write", "tp_read_reg": v + "_read_reg",
+                     "tp_reset": v + "_reset", "tp_sleep": v + "_sleep", "tp_point": v + "_point",
+                     "tp_read": v + "_touch_read", "s_tp_awake_due": "s_%s_awake_due" % v, "exp_set": "xa_exp_set",
+                     "EXP_TP_RST": "XA_EXP_TP_RST"}
+            text = re.sub(r"\b(" + "|".join(names) + r")\b", lambda m: names[m[1]], xa_touch)
+            p = v.upper() + "_"
+            text = re.sub(r"\b(TP_\w+|LCD_H_RES|LCD_V_RES|LCD_ROTATION)\b", lambda m: p + m[1], text)
+            code += ("\n#define %sTP_CST9220 %d\n#define %sLCD_H_RES %d\n#define %sLCD_V_RES %d\n"
+                     "#define %sLCD_ROTATION %d\n" % (p, cst9220, p, res[0], p, res[1], p, rotation)) + text + "\n"
         jc = (MUSE / "boards/board_guition_jc3248w535.c").read_text()
         jc_names = {"s_tp": "s_jc_tp", "LCD_W": "JC_LCD_W", "LCD_H": "JC_LCD_H", "TOUCH_GAP_US": "JC_GAP_US",
                     "touch_read": "jc_touch_read"}
@@ -4617,6 +4698,12 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_two_showings_arming_at_once_still_take_one_fresh_press(self):
         self.run_case("armings_at_once")
+
+    def test_xiao_amoled_failed_reads_and_corrupt_frames_are_no_lift(self):
+        self.run_case("xiao_amoled_touch")
+
+    def test_xiao_amoled_cst820_keep_awake_goes_out_after_a_read_that_works(self):
+        self.run_case("xiao_amoled_keep_awake")
 
     def test_a_cached_lift_counts_only_from_the_poll_that_read_it(self):
         self.run_case("cached_touch")

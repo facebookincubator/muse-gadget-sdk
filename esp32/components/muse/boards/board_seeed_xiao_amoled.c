@@ -295,19 +295,30 @@ static void tp_sleep(void)
     tp_write(0xD1, 0x05);
 }
 
-/* One point: a status nibble (6 while down), then 12-bit X and Y. */
-static bool tp_point(int *x, int *y)
+/* One point: a status nibble (6 while down), then 12-bit X and Y, then the
+ * point count and the ACK. 1 with a finger, 0 with none, -1 with no report
+ * read: the read failed, or the frame is one the CST9220 can't send (no ACK,
+ * more than its two points). */
+static int tp_point(int *x, int *y)
 {
     uint8_t b[10];
-    if (tp_read_reg(TP_REG_DATA, b, sizeof(b)) != ESP_OK || b[6] != TP_ACK || !(b[5] & 0x7F) ||
-        (b[0] & 0x0F) != 0x06) {
-        return false;
+    if (tp_read_reg(TP_REG_DATA, b, sizeof(b)) != ESP_OK || b[6] != TP_ACK || (b[5] & 0x7F) > 2) {
+        return -1;
+    }
+    if (!(b[5] & 0x7F) || (b[0] & 0x0F) != 0x06) {
+        return 0;
     }
     *x = b[1] << 4 | b[3] >> 4;
     *y = b[2] << 4 | (b[3] & 0x0F);
-    return true;
+    return 1;
 }
 #else
+/* The no-auto-sleep write failed: tried again after the next read that
+ * works. Asleep, the CST820 doesn't answer until a finger wakes it, so the
+ * read before a tap fails and the first tap after a prompt shows can't
+ * confirm it. */
+static bool s_tp_awake_due;
+
 /* Reset pulse on the touch controller, then keep it answering while idle. */
 static void tp_reset(void)
 {
@@ -315,8 +326,9 @@ static void tp_reset(void)
     vTaskDelay(pdMS_TO_TICKS(10));
     exp_set(EXP_TP_RST, true);
     vTaskDelay(pdMS_TO_TICKS(50));
-    if (tp_write(TP_REG_NO_AUTO_SLEEP, 0x01) != ESP_OK) {
-        ESP_LOGW(TAG, "touch not answering");
+    s_tp_awake_due = tp_write(TP_REG_NO_AUTO_SLEEP, 0x01) != ESP_OK;
+    if (s_tp_awake_due) {
+        ESP_LOGW(TAG, "touch not answering: keeping it awake after its next read");
     }
 }
 
@@ -325,17 +337,28 @@ static void tp_sleep(void)
     tp_write(TP_REG_SLEEP, 0x03);
 }
 
-/* The CST820 reports one point. */
-static bool tp_point(int *x, int *y)
+/* The CST820 reports one point: 1 with a finger, 0 with none, -1 with no
+ * report read (the read failed, or more than its one point: a corrupt
+ * frame). */
+static int tp_point(int *x, int *y)
 {
     const uint8_t reg = TP_REG_POINTS;
     uint8_t b[5];
-    if (i2c_master_transmit_receive(s_tp, &reg, 1, b, sizeof(b), 50) != ESP_OK || (b[0] & 0x0F) == 0) {
-        return false;
+    if (i2c_master_transmit_receive(s_tp, &reg, 1, b, sizeof(b), 50) != ESP_OK) {
+        return -1;
+    }
+    if (s_tp_awake_due) {
+        s_tp_awake_due = tp_write(TP_REG_NO_AUTO_SLEEP, 0x01) != ESP_OK;
+    }
+    if ((b[0] & 0x0F) > 1) {
+        return -1;
+    }
+    if ((b[0] & 0x0F) == 0) {
+        return 0;
     }
     *x = (b[1] & 0x0F) << 8 | b[2];
     *y = (b[3] & 0x0F) << 8 | b[4];
-    return true;
+    return 1;
 }
 #endif
 
@@ -526,29 +549,53 @@ static void round_area(lv_event_t *e)
     a->y2 |= 1;
 }
 
-/* LVGL polls this from its own task. */
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TP_LOST_READS 3
+
+/* LVGL polls this from its own task. A read with no report (tp_point) keeps
+ * a held press (no release, so no click on a held control) and is no lift
+ * for pairing's order; TP_LOST_READS of them in a row end the press as lost,
+ * and its finger, read down again before a read shows it up, is that press,
+ * never a new one. */
 static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
-    int x, y;
-    if (!tp_point(&x, &y)) {
-        data->state = LV_INDEV_STATE_RELEASED;
-        return;
-    }
-    x = x < LCD_H_RES ? x : LCD_H_RES - 1;
-    y = y < LCD_V_RES ? y : LCD_V_RES - 1;
-    /* The panel is turned (display_start); the touch layer isn't. */
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int failed;
+    int x = 0, y = 0;
+    int read = tp_point(&x, &y);
+    if (read < 0) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order; the press stays */
+        if (down && ++failed >= TP_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && read > 0) {
+        failed = 0;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else {
+        failed = 0;
+        gone = false;
+        down = read > 0;
+        if (down) {
+            x = x < LCD_H_RES ? x : LCD_H_RES - 1;
+            y = y < LCD_V_RES ? y : LCD_V_RES - 1;
+            /* The panel is turned (display_start); the touch layer isn't. */
 #if LCD_ROTATION == 90
-    data->point.x = y;
-    data->point.y = LCD_H_RES - 1 - x;
+            point.x = y;
+            point.y = LCD_H_RES - 1 - x;
 #elif LCD_ROTATION == 180
-    data->point.x = LCD_H_RES - 1 - x;
-    data->point.y = LCD_V_RES - 1 - y;
+            point.x = LCD_H_RES - 1 - x;
+            point.y = LCD_V_RES - 1 - y;
 #else
-    data->point.x = x;
-    data->point.y = y;
+            point.x = x;
+            point.y = y;
 #endif
-    data->state = LV_INDEV_STATE_PRESSED;
+        }
+    }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static lv_display_t *display_start(lv_indev_t **touch)

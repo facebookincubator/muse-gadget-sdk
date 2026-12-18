@@ -1695,7 +1695,7 @@ its constants.
   failed touch read, or one with its point off the panel (the Core2's touch
   strip) or a gesture frame with a finger (the Guition JC3248W535), is no lift
   (and on the FNK0104B, OpenGND S1, StopWatch, S3 1.43C, EchoEar-2ST,
-  S3 LCD-3.5, S3 LCD-7, reTerminal Sticky, every board whose touch
+  S3 LCD-3.5, S3 LCD-7, reTerminal Sticky, Seeed XIAO AMOLED, every board whose touch
   esp_lvgl_adapter reads and every board whose BSP adds its touch through
   esp_lvgl_port (Core2, CoreS3, Stack-chan, C6 2.06, ESP32-S3-BOX-3), no
   release either: three
@@ -1710,8 +1710,8 @@ its constants.
   that came since) it is no read for pairing until a new report; a frame the
   controller can't have sent (more points than it has, a TT21100 report
   counting more records than its length holds, a CST9220 header without its
-  marker) is a failed read, on every touch board except the Seeed XIAO
-  AMOLED, whose own panel reader doesn't check this yet; a finger slid onto the Core2's strip ends the screen's
+  marker, the Seeed XIAO AMOLED's CST9220 frame without its ACK) is a failed
+  read, on every touch board; a finger slid onto the Core2's strip ends the screen's
   press as lost too; a lost press's finger, read down again before a read that
   works has shown it up, is that press, never a new one: no press for LVGL,
   so its lift clicks nothing, and no read for pairing (and on the AI Passport
