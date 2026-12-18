@@ -154,7 +154,7 @@ _Static_assert(LCD_ROTATION != 90 || LCD_H_RES == LCD_V_RES, "a quarter turn nee
 
 #if TP_CST9220
 #define TP_ADDR 0x5A
-#define TP_REG_DATA 0xD000         /* one point, then the point count and an ACK */
+#define TP_REG_DATA 0xD000         /* point 0, the point count and an ACK, then point 1 */
 #define TP_REG_CMD_MODE 0xD101     /* D1 01: command mode, to read the chip's ID */
 #define TP_REG_PROJECT_ID 0xD204   /* the chip type in the high half */
 #define TP_ACK 0xAB
@@ -295,21 +295,29 @@ static void tp_sleep(void)
     tp_write(0xD1, 0x05);
 }
 
-/* One point: a status nibble (6 while down), then 12-bit X and Y, then the
- * point count and the ACK. 1 with a finger, 0 with none, -1 with no report
- * read: the read failed, or the frame is one the CST9220 can't send (no ACK,
- * more than its two points). */
+/* Each point's record: a status nibble (6 while down), then 12-bit X and Y.
+ * Record 0, then the point count and the ACK, then record 1 (as the
+ * CST9220's drivers read it). A lifted finger's record keeps its place, so
+ * record 0 can be a lift with record 1 still down: that finger is the touch.
+ * 1 with a finger, 0 with none, -1 with no report read: the read failed, or
+ * the frame is one the CST9220 can't send (no ACK, more than its two points). */
 static int tp_point(int *x, int *y)
 {
-    uint8_t b[10];
+    uint8_t b[12];   /* record 0, the count, the ACK, record 1 */
     if (tp_read_reg(TP_REG_DATA, b, sizeof(b)) != ESP_OK || b[6] != TP_ACK || (b[5] & 0x7F) > 2) {
         return -1;
     }
-    if (!(b[5] & 0x7F) || (b[0] & 0x0F) != 0x06) {
+    const uint8_t n = b[5] & 0x7F;
+    const uint8_t *p;   /* the record of a finger down */
+    if (n >= 1 && (b[0] & 0x0F) == 0x06) {
+        p = &b[0];
+    } else if (n == 2 && (b[7] & 0x0F) == 0x06) {
+        p = &b[7];
+    } else {
         return 0;
     }
-    *x = b[1] << 4 | b[3] >> 4;
-    *y = b[2] << 4 | (b[3] & 0x0F);
+    *x = p[1] << 4 | p[3] >> 4;
+    *y = p[2] << 4 | (p[3] & 0x0F);
     return 1;
 }
 #else

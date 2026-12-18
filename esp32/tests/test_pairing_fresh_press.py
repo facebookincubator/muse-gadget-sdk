@@ -1748,7 +1748,7 @@ static void tp_reset(lv_indev_read_cb_t board_read) {
     s_board_read = board_read;
     muse_input_set_arm_touch_read(tp_arm_read);
     tp_finger = tp_off = tp_fail = tp_gesture = tp_stale = tp_junk = tp_quiet = tp_lifted = tp_overcount = false;
-    xa8_sleepy = xa8_write_fail = false;
+    xa8_sleepy = xa8_write_fail = xa9_second = false;
     adp_kind = ADP_FT5X06;
     adp_points = 0;
     lv_reset();
@@ -2370,6 +2370,26 @@ static void xiao_amoled_touch(void) {
     failed_reads_are_no_release(xa8_touch_read);
     corrupt_frames_are_failed_reads(xa9_touch_read);
     corrupt_frames_are_failed_reads(xa8_touch_read);
+}
+/* The CST9220 can send a lifted finger's record 0 ahead of a finger still down in record 1: the finger still down is
+ * the touch, no lift. A press from before the prompt read so stays that press, so its real lift clicks Confirm and
+ * confirms nothing; the next tap does. */
+static void xiao_amoled_second_record(void) {
+    tp_reset(xa9_touch_read);
+    lv_on_click = click_confirm;
+    tp_finger = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);   /* down before the prompt */
+    prompt(1000);
+    tp_finger = false; xa9_second = true;          /* record 0 lifted, record 1 down */
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    int clicks = lv_clicks;
+    xa9_second = false;                            /* the real lift: a click on Confirm */
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && lv_clicks == clicks + 1 && !confirms && pending);
+    tp_finger = true; tp_lvgl();
+    tp_finger = false; tp_lvgl();                  /* a tap on Confirm */
+    assert(lv_clicks == clicks + 2 && confirms == 1);
+    lv_on_click = NULL;
+    muse_input_set_arm_touch_read(NULL);
 }
 /* The CST820 sleeps when idle unless told not to, and asleep doesn't answer until a finger wakes it: when the touch
  * reset's keep-awake write fails, it goes out after the next read that works (a tap's), so the panel answers while
@@ -3117,6 +3137,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "wio_wake")) wio_wake_key();
     else if (!strcmp(argv[1], "xiao_touch")) xiao_touch();
     else if (!strcmp(argv[1], "xiao_amoled_touch")) xiao_amoled_touch();
+    else if (!strcmp(argv[1], "xiao_amoled_second_record")) xiao_amoled_second_record();
     else if (!strcmp(argv[1], "xiao_amoled_keep_awake")) xiao_amoled_keep_awake();
     else if (!strcmp(argv[1], "adapter_touch")) adapter_touch();
     else if (!strcmp(argv[1], "port_touch")) port_touch();
@@ -3197,6 +3218,7 @@ static const i2c_master_dev_handle_t s_jc_tp = 10;    /* the Guition's AXS15231B
  * unless told not to: asleep (xa8_sleepy), it doesn't answer until a finger wakes it. */
 static const i2c_master_dev_handle_t s_xa9_tp = 11, s_xa8_tp = 12;
 static bool xa8_sleepy, xa8_write_fail;
+static bool xa9_second;   /* the CST9220's frame of two: record 0 a lifted finger's, record 1 (after the ACK) one down */
 static bool wg1200_i2c_lock(int ms) { (void)ms; return true; }
 static void wg1200_i2c_unlock(void) {}
 static bool tp_finger, tp_off, tp_fail, tp_gesture;
@@ -3334,7 +3356,8 @@ static int i2c_master_receive(i2c_master_dev_handle_t dev, uint8_t *r, size_t rn
     if (dev == s_xa9_tp) {   /* the XIAO AMOLED 2.16's CST9220: a corrupt frame counts 3 points and has no ACK */
         memset(r, 0, rn);
         r[0] = tp_finger ? 0x06 : 0; r[1] = 1; r[2] = 1;
-        r[5] = tp_junk ? 3 : tp_finger; r[6] = tp_junk ? 0 : 0xAB;
+        r[5] = tp_junk ? 3 : xa9_second ? 2 : tp_finger; r[6] = tp_junk ? 0 : 0xAB;
+        if (xa9_second && rn >= 12) { r[7] = 0x16; r[8] = 1; r[9] = 1; }   /* record 1: finger 1, down */
         return ESP_OK;
     }
     if (dev == s_jc_tp && tp_quiet) {   /* the Guition's AXS15231B with nothing new since its last report */
@@ -4705,6 +4728,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_xiao_amoled_failed_reads_and_corrupt_frames_are_no_lift(self):
         self.run_case("xiao_amoled_touch")
+
+    def test_xiao_amoled_cst9220_finger_down_in_its_second_record_is_no_lift(self):
+        self.run_case("xiao_amoled_second_record")
 
     def test_xiao_amoled_cst820_keep_awake_goes_out_after_a_read_that_works(self):
         self.run_case("xiao_amoled_keep_awake")
