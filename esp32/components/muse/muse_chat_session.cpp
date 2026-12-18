@@ -1517,7 +1517,7 @@ static void turn_fail(const char *why)
     if (s_turn.ui_text) {
         muse_state_set_progress(0);
         muse_state_set_mode(MUSE_MODE_IDLE);
-        muse_state_set_caption("%s", why);
+        (void)muse_state_set_caption_owned("%s", why);   /* a turn's outcome: research never covers it */
     }
 #endif
     emit(MUSE_HATCH_EV_ERROR, why);

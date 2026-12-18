@@ -1023,7 +1023,8 @@ static void watcher_buttons(unsigned ev)
         if (muse_review_step(ev & MUSE_BTN_REVIEW_NEXT ? 1 : -1)) {
             ESP_LOGI(TAG, "wheel: reviewing reply");
         } else if (muse_state_mode(NULL) == MUSE_MODE_IDLE) {
-            muse_state_set_caption("No reply yet");   /* not over an error or a turn's caption */
+            /* An answer to the wheel itself: an owner's caption, never covered by research. */
+            (void)muse_state_set_caption_owned("No reply yet");   /* not over an error or a turn's caption */
         }
     }
     if (ev & MUSE_BTN_TALK_RELEASE) {
