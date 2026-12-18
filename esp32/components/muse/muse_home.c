@@ -452,9 +452,11 @@ void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
 {
     (void)pct;
     if (level == MUSE_BATTERY_LEVEL_WARN10) {
-        muse_state_set_caption("Low battery");
+        /* Once per discharge: an owner's caption, which research activity and
+         * a pending hint never cost the user (muse_state.h). */
+        (void)muse_state_set_caption_owned("Low battery");
     } else if (level == MUSE_BATTERY_LEVEL_CRITICAL) {
-        muse_state_set_caption("Battery empty, turning off");
+        (void)muse_state_set_caption_owned("Battery empty, turning off");
     }
 }
 

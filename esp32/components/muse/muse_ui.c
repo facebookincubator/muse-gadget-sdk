@@ -231,6 +231,8 @@ bool muse_ui_face_active(void)
     return !muse_options_ui_open() && face_shown();
 }
 
+static bool image_held_off(void);   /* whether a shown image is held off the face right now */
+
 /* A phone's app may have the touch (muse_touch_set_shareable): the face, nothing over it. Never Settings, its
  * keyboard, the passcode or the menu. From LVGL's read. */
 static bool touch_shareable(void)
@@ -3857,7 +3859,7 @@ static void update_chrome(float now)
             .token = muse_link_token_stored(),
             .talks = mic,
             .on_show = (!s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face)) &&
-                       !muse_passcode_ui_covering(),
+                       !muse_passcode_ui_covering() && !(s_image_dsc.data && !image_held_off()),
             .name = b.name,
         };
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
