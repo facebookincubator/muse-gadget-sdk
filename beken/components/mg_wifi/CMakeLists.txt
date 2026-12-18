@@ -91,9 +91,12 @@ if(CONFIG_IP_NAPT)
 	endif()
 	target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip_napt_forward")
 endif()
-# lwIP's input on the Wi-Fi driver task under the core lock (no message to the tcpip thread per frame).
+# lwIP's input on the Wi-Fi driver task under the core lock (no message to the tcpip thread per frame). Defined for
+# the whole build, not lwIP's library alone: the option takes a pool away (TCPIP_MSG_INPKT), so memp_t, memp_pools[]
+# and lwip_stats are laid out by it in every unit that includes lwIP's headers (the SDK's bk_netif, bk_wifi, Wi-Fi
+# driver and bk_cli among them), and each must index them as lwIP built them (mg_wifi_lwip.c checks its own).
 if(CONFIG_AIT1_LWIP_CORE_INPUT)
-	target_compile_definitions(${lwip_lib} PRIVATE LWIP_TCPIP_CORE_LOCKING_INPUT=1)
+	armino_build_set_property(COMPILE_DEFINITIONS "-DLWIP_TCPIP_CORE_LOCKING_INPUT=1" APPEND)
 endif()
 # Both need the driver's send entry (mg_wifi_lwip.c): a received PSRAM frame sent out again is copied to SRAM, and
 # the driver task's own sends are queued without a message to itself.

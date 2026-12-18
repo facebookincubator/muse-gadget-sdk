@@ -58,9 +58,9 @@ menu "AI Toy (AIT1)"
         bool "lwIP input on the Wi-Fi driver task under the core lock"
         default y
         help
-            LWIP_TCPIP_CORE_LOCKING_INPUT for the lwIP library: a received frame goes through lwIP on the driver
-            task instead of a message to the tcpip thread per frame (components/mg_wifi/mg_wifi_lwip.c queues that
-            task's own sends).
+            LWIP_TCPIP_CORE_LOCKING_INPUT, for every unit of the build (lwIP's pools and statistics are laid out
+            by it): a received frame goes through lwIP on the driver task instead of a message to the tcpip thread
+            per frame (components/mg_wifi/mg_wifi_lwip.c queues that task's own sends).
 
     config MG_HOME_TUNNEL
         bool "Home-network tunnel and device.discover"

@@ -50,6 +50,12 @@
 #include "wdrv_main.h"
 #include "wdrv_tx.h"
 
+#if CONFIG_AIT1_LWIP_CORE_INPUT
+/* One set of lwIP options for the whole build (CMakeLists.txt): a unit outside lwIP's library, as this one is, that
+ * saw another would lay out lwIP's pools and statistics differently from lwIP itself. */
+_Static_assert(LWIP_TCPIP_CORE_LOCKING_INPUT, "LWIP_TCPIP_CORE_LOCKING_INPUT is set for lwIP's own sources only");
+#endif
+
 #define TAG "mg.lwip"
 
 void *mg_lwip_malloc(size_t n, uint8_t type)
