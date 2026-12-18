@@ -231,6 +231,8 @@ bool muse_ui_face_active(void)
     return !muse_options_ui_open() && face_shown();
 }
 
+static bool image_held_off(void);   /* whether a shown image is held off the face right now */
+
 /* A phone's app may have the touch (muse_touch_set_shareable): the face, nothing over it. Never Settings, its
  * keyboard, the passcode or the menu. From LVGL's read. */
 static bool touch_shareable(void)
@@ -1213,8 +1215,12 @@ static int caption_band_h(void)
 #define SMALL_BAND_W 160
 #define SMALL_BAND_Y (-34)
 #else
-#define SMALL_BAND_W s_w
-#define SMALL_BAND_Y ((s_tall || s_tv) ? -30 : -3)
+/* On a round panel the band keeps every corner inside the circle, as the
+ * SpotPear's hand-set numbers do for its 240 px circle: two thirds of the
+ * width, raised so the band's bottom edge sits on that chord. */
+#define SMALL_BAND_W (muse_board->round ? 2 * (s_w / 3) : s_w)
+#define SMALL_BAND_Y (muse_board->round ? -(s_h - (int)(1.745f * (s_w / 2.0f))) \
+                                        : ((s_tall || s_tv) ? -30 : -3))
 #endif
 
 #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_LATEST_REPLY
@@ -3857,6 +3863,12 @@ static void update_chrome(float now)
             .paired = paired,
             .token = muse_link_token_stored(),
             .talks = mic,
+            .on_show = (!s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face)) &&
+                       !muse_passcode_ui_covering() && !muse_options_ui_open() &&
+#if CONFIG_MUSE_APP_VIEW
+                       !muse_app_view_is_open() &&
+#endif
+                       !(s_image_dsc.data && !image_held_off()),
             .name = b.name,
         };
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -3996,7 +4008,7 @@ static void update_status(muse_mode_t mode, float now)
     /* Muse's own status in place of Ready while no turn (or call) runs, so a
      * request from the phone or a scheduled task shows here too: the
      * server's label when it sent one, in the owner's language. */
-    muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
+    bool presence_changed = muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
     muse_presence_t presence = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE]
                                    ? s_presence : MUSE_PRESENCE_UNKNOWN;
     if (presence == MUSE_PRESENCE_BUSY) {
@@ -4010,7 +4022,7 @@ static void update_status(muse_mode_t mode, float now)
         name = "Out of credits";
         accent = COLOR_NO_CREDITS;
     }
-    bool server_text = presence > MUSE_PRESENCE_IDLE && s_presence_text[0];
+    bool server_text = presence > MUSE_PRESENCE_IDLE && presence != MUSE_PRESENCE_BUSY && s_presence_text[0];
     if (server_text) name = s_presence_text;
 
     if (name != s_shown_name || (server_text && s_presence_version != s_shown_presence_version)) {
@@ -4176,8 +4188,33 @@ static void update_status(muse_mode_t mode, float now)
         set_answer(answer);
         fresh = true;   /* the caption moves between labels */
     }
+    /* Activity is a caption below Muse, rather than a long header above it.
+     * It covers only what was on the line when it began (the stored reply
+     * caption, which returns when Muse finishes or the subscription
+     * disconnects); anything written while it shows - a board's own warning,
+     * a hint, a reply, review - takes the line at once. */
+    static bool was_activity;
+    static bool s_covering;             /* activity covers (or covered) the line this busy phase */
+    static uint32_t s_covered_writes;   /* the caption write count it covers (a repeated write is news) */
+    bool busy_line = presence == MUSE_PRESENCE_BUSY && !s_home && answer < 0 &&
+                     !muse_passcode_ui_locked_face() && !muse_state_hint_pending() &&
+                     !muse_state_caption_is_owned();
+    if (!busy_line) {
+        s_covering = false;
+    } else if (!s_covering) {
+        s_covering = true;
+        s_covered_writes = muse_state_caption_writes();
+    }
+    bool activity = busy_line && (!caption[0] || muse_state_caption_writes() == s_covered_writes);
+    if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
+    if (activity != was_activity || (activity && presence_changed)) fresh = true;
+    was_activity = activity;
+    if (shown == caption && caption[0] && !muse_options_ui_open() && !muse_passcode_ui_covering()) {
+        muse_state_caption_shown();   /* the line is the caption's (on either label): a pending hint's stay runs */
+    }
     if (fresh) {
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
+        muse_theme_set_style_text_color(lbl, lv_color_hex(activity ? accent : COLOR_CAPTION), 0);
         if (answer >= 0) lv_obj_set_style_text_font(lbl, s_answers[answer].font, 0);
 #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT
         if (s_long) {
@@ -4409,11 +4446,14 @@ static void volume_watch(void)
     }
     if (muse_board->audio_init) {
         int v = muse_settings_speaker_on() ? muse_settings_volume() : 0;
+        char caption[96];
         if (v) {
-            muse_state_set_caption("%s: %d%%", by, v);
+            snprintf(caption, sizeof(caption), muse_lang_message("%s: %d%%"), by, v);
         } else {
-            muse_state_set_caption("%s: muted", by);
+            snprintf(caption, sizeof(caption), muse_lang_message("%s: muted"), by);
         }
+        /* A local notification takes the caption briefly, then research can resume. */
+        muse_state_set_hint(caption);
         ESP_LOGI(TAG, "volume %d%% (%s): on the caption line", v, by);
     }
 }

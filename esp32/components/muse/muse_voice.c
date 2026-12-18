@@ -1444,7 +1444,7 @@ static void go_idle_for(const char *caption, uint32_t hint_ms)
     muse_state_set_progress(0);
     set_mode(MUSE_MODE_IDLE);
     if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
-    else muse_state_set_caption("%s", caption);
+    else (void)muse_state_set_caption_owned("%s", caption);   /* a turn's outcome: research never covers it */
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
 }
 
@@ -1740,7 +1740,7 @@ static void drop_unsendable(muse_chat_fail_t why, bool quiet)
     ESP_LOGW(TAG, "not sending a note again: %s", refused ? "Muse refused it" : "it went up whole, unacknowledged");
     const char *caption = refused ? "MUSE DIDN'T TAKE IT" : MAY_HAVE_IT;
     if (quiet) {
-        muse_state_set_caption("%s", caption);
+        (void)muse_state_set_caption_owned("%s", caption);   /* a note's outcome: research never covers it */
     } else {
         go_idle(caption);
     }
@@ -1969,7 +1969,7 @@ static bool send_held(bool quiet)
         caption = "Saved note: will try again";
     }
     if (quiet) {
-        muse_state_set_caption("%s", caption);
+        (void)muse_state_set_caption_owned("%s", caption);   /* a note's outcome: research never covers it */
     } else {
         go_idle(caption);
     }

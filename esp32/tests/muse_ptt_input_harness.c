@@ -52,6 +52,11 @@ void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
+uint32_t muse_state_set_caption_owned(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    return 1;
+}
+bool muse_state_caption_is_owned(void) { return false; }
 bool muse_state_hint_pending(void) { return false; }
 bool muse_state_caption(char *p,size_t n,uint32_t *v) { (void)v; snprintf(p,n,"%s",caption); return true; }
 bool muse_voice_in_call(void) { return call; }
