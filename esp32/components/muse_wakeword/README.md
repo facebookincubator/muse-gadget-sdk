@@ -104,7 +104,7 @@ task feeds this runner while it waits for the talk button. Listening is
 the same saved setting as on the full UI (`muse_settings_wakeword_on()`,
 off by default), turned on with `wake.on` on the USB console or the web
 flasher's Device settings, and the status light shows a faint blue while
-it listens. The reSpeaker XVF3800 profile compiles it in. The rules are
+it listens. The reSpeaker XVF3800 and Satellite1 profiles compile it in. The rules are
 the same: off until that opt-in, nothing sent for a wake that no speech
 follows, and a note that starts at most 1 s before the speech.
 
