@@ -177,10 +177,7 @@ else()
     # The firmware's fix for LVGL 9.6's image transform reads, so the
     # simulator renders and its sanitizer tests see what a board does.
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
-    muse_lvgl_transform_fix_file("${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c"
-                                 "${CMAKE_BINARY_DIR}/lvgl_transform_fix" MUSE_SIM_LVGL_TRANSFORM_FIXED)
-    muse_lvgl_transform_fix_target(lvgl "${MUSE_SIM_LVGL_TRANSFORM_FIXED}"
-                                   "${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c")
+    muse_lvgl_fixes_target(lvgl "${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_transform_fix")
     # And its fix for LVGL 9.6's draw buffer sizes (cmake/lvgl_draw_buf_fix.cmake).
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
     muse_lvgl_draw_buf_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"
@@ -393,6 +390,17 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     endif()
     add_test(NAME muse_avatar_ui COMMAND muse_avatar_ui_test)
     set_tests_properties(muse_avatar_ui PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    add_executable(muse_avatar_canvas_test tests/avatar_canvas_harness.c ${caption_sources})
+    target_include_directories(muse_avatar_canvas_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_avatar_canvas_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_avatar_canvas_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_avatar_canvas_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_avatar_canvas COMMAND muse_avatar_canvas_test)
+    add_test(NAME muse_avatar_canvas_face COMMAND muse_avatar_canvas_test face)
+    set_tests_properties(muse_avatar_canvas muse_avatar_canvas_face PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_motion_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
@@ -613,6 +621,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SETTINGS_TEXT_HARNESS)
     set(muse_settings_includes
         "${MUSE_COMPONENT_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"   # mbedtls/platform_util.h: the simulator's stand-in
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/include"
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/haptics"
         "${MUSE_COMPONENT_DIR}/../../../protocols"

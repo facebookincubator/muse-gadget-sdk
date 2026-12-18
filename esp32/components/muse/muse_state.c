@@ -55,7 +55,9 @@ static uint32_t s_caption_version;   /* the UI's redraws: only a change of text 
 /* The owned caption's token (muse_state_set_caption_owned), until any other
  * caption is set, the same text or a hint too; 0: none (s_lock). */
 static uint32_t s_caption_owner, s_caption_owners;
-static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none pending */
+static volatile uint32_t s_caption_writes; /* every caption write, the same text included */
+static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none running */
+static volatile int64_t s_hint_dur_us;     /* a hint not yet pulled by a display: its stay, once pulled */
 static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
 static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
 static uint32_t s_presence_version;
@@ -157,14 +159,18 @@ static void format_caption(const char *fmt, va_list ap)
     muse_text_to_caption(s_caption_buf, sizeof(s_caption_buf));   /* replies have curly quotes and dashes */
 }
 
-/* Sets the caption and its expiry (0: none) in one step, so a hint's timer
- * can never land on a caption set after it. owned: a new owner token, which
- * names this write alone; any other write ends the last one's. */
-static uint32_t set_caption(int64_t until_us, bool owned, const char *fmt, va_list ap)
+/* Sets the caption, and for a hint how long it shows (0: a plain caption), in
+ * one step, so a hint's timer can never land on a caption set after it. A
+ * hint's time starts when a display first pulls it (muse_state_caption), so
+ * one set while something covers the caption line still shows for its whole
+ * stay. owned: a new owner token, which names this write alone; any other
+ * write ends the last one's. */
+static uint32_t set_caption(int64_t dur_us, bool owned, const char *fmt, va_list ap)
 {
     xSemaphoreTake(s_format_lock, portMAX_DELAY);
     format_caption(fmt, ap);
     portENTER_CRITICAL(&s_lock);
+    s_caption_writes++;
     if (strcmp(s_caption_buf, s_caption) != 0) {
         memcpy(s_caption, s_caption_buf, sizeof(s_caption));
         s_caption_version++;
@@ -177,7 +183,8 @@ static uint32_t set_caption(int64_t until_us, bool owned, const char *fmt, va_li
         token = s_caption_owners;
     }
     s_caption_owner = token;
-    s_hint_until_us = until_us;
+    s_hint_until_us = 0;
+    s_hint_dur_us = dur_us;
     portEXIT_CRITICAL(&s_lock);
     xSemaphoreGive(s_format_lock);
     return token;
@@ -226,25 +233,64 @@ bool muse_state_replace_caption(uint32_t token, const char *text)
     return replace_caption(token, "%s", text ? text : "");
 }
 
-static void set_hint(const char *fmt, ...)
+static void set_hint(uint32_t duration_ms, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    (void)set_caption(esp_timer_get_time() + MUSE_HINT_MS * 1000LL, false, fmt, ap);
+    (void)set_caption(duration_ms * 1000LL, false, fmt, ap);
     va_end(ap);
 }
 
 void muse_state_set_hint(const char *text)
 {
-    set_hint("%s", text);
+    muse_state_set_hint_for(text, MUSE_HINT_MS);
+}
+
+void muse_state_set_hint_for(const char *text, uint32_t duration_ms)
+{
+    set_hint(duration_ms, "%s", text);
 }
 
 bool muse_state_hint_pending(void)
 {
     portENTER_CRITICAL(&s_lock);
-    bool pending = s_hint_until_us && esp_timer_get_time() <= s_hint_until_us;
+    bool pending = s_hint_dur_us || (s_hint_until_us && esp_timer_get_time() <= s_hint_until_us);
     portEXIT_CRITICAL(&s_lock);
     return pending;
+}
+
+/* A display with the caption on show this frame says so, which starts a
+ * pending hint's stay: a hint set while something covered the line (the
+ * menu, reply review, an app) still shows whole once the cover lifts.
+ * Idempotent; any task. */
+void muse_state_caption_shown(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    if (s_hint_dur_us && s_caption[0]) {
+        s_hint_until_us = esp_timer_get_time() + s_hint_dur_us;
+    }
+    s_hint_dur_us = 0;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* How many times a caption has been written, the same text included: a
+ * repeated write is news (the user asked again) even when nothing redraws. */
+uint32_t muse_state_caption_writes(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t n = s_caption_writes;
+    portEXIT_CRITICAL(&s_lock);
+    return n;
+}
+
+/* Whether the line's caption is an owner's (muse_state_set_caption_owned):
+ * one that must stay on show, which research activity never covers. */
+bool muse_state_caption_is_owned(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool owned = s_caption_owner != 0 && s_caption[0];
+    portEXIT_CRITICAL(&s_lock);
+    return owned;
 }
 
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version)

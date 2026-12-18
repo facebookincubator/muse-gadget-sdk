@@ -65,7 +65,7 @@ void muse_audio_set_volume(int v) { if (!sliding) abort(); live_volume = v; }
 int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 void muse_battery_reset(void) { abort(); }
 void muse_ble_forget_all(void) { abort(); }
-void muse_hatch_test(void) { abort(); }
+void muse_chat_test(void) { abort(); }
 void muse_input_request_power_off(void) { abort(); }
 void muse_input_request_restart(void) { abort(); }
 void muse_link_reset_setup(void) { abort(); }
@@ -76,14 +76,14 @@ bool network_proxy_valid(const network_proxy_config_t *p) { (void)p; abort(); }
 void network_proxy_wipe(void *data, unsigned len) { memset(data, 0, len); }
 bool muse_settings_ble_on(void) { SWEEP_ONLY(); return true; }
 int muse_settings_brightness(void) { return 60; }
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "muse.example.com", MUSE_HOST_MAX + 1); }
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "vm-1234", MUSE_VM_MAX + 1); }
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "muse.example.com", MUSE_HOST_MAX + 1); }
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]) { SWEEP_ONLY(); strlcpy(out, "vm-1234", MUSE_VM_MAX + 1); }
 int muse_settings_mic_gain(void) { return 30; }
 void muse_settings_set_ble_on(bool v) { (void)v; abort(); }
 void muse_settings_set_brightness(int v) { (void)v; abort(); }
-bool muse_settings_set_hatch_host(const char *s) { (void)s; abort(); }
-esp_err_t muse_settings_set_hatch_token(const char *s, bool v) { (void)s; (void)v; abort(); }
-void muse_settings_set_hatch_vm(const char *s) { (void)s; abort(); }
+bool muse_settings_set_server_host(const char *s) { (void)s; abort(); }
+esp_err_t muse_settings_set_device_token(const char *s, bool v) { (void)s; (void)v; abort(); }
+void muse_settings_set_vm_id(const char *s) { (void)s; abort(); }
 void muse_settings_set_mic_gain(int v) { (void)v; abort(); }
 void muse_settings_set_sleep_s(int v) { (void)v; abort(); }
 void muse_settings_set_speaker_on(bool v) { (void)v; abort(); }
@@ -97,14 +97,14 @@ int muse_settings_volume(void) { return volume_setting; }
 bool muse_settings_wifi_on(void) { return false; }
 void muse_wifi_status(muse_wifi_status_t *out) { *out = (muse_wifi_status_t){.state=MUSE_WIFI_OFF}; }
 void muse_ble_status(muse_ble_status_t *out) { *out = (muse_ble_status_t){.state=MUSE_BLE_OFF}; }
-void muse_hatch_status(muse_hatch_status_t *out) { *out = (muse_hatch_status_t){0}; }
-const char *muse_hatch_state_name(muse_hatch_state_t state) { (void)state; return "Offline"; }
-bool muse_link_hatch_linked(void) { return false; }
+void muse_chat_status(muse_chat_status_t *out) { *out = (muse_chat_status_t){0}; }
+const char *muse_chat_state_name(muse_chat_state_t state) { (void)state; return "Offline"; }
+bool muse_link_vm_linked(void) { return false; }
 const char *muse_link_sdk_token(void) { return NULL; }
 bool muse_link_sdk_token_changed(void) { return false; }
 muse_link_state_t muse_link_state(void) { return MUSE_LINK_UNPAIRED; }
 const char *muse_link_state_name(muse_link_state_t state) { (void)state; return "Unpaired"; }
-size_t muse_settings_hatch_token_len(void) { return 0; }
+size_t muse_settings_device_token_len(void) { return 0; }
 muse_power_t muse_state_power(void) { return (muse_power_t){.battery_pct=-1}; }
 void muse_battery_read(muse_battery_t *out) { *out = (muse_battery_t){0}; }
 bool muse_battery_drain(const muse_battery_t *b, int *rate, int *hours) { (void)b; (void)rate; (void)hours; return false; }

@@ -18,6 +18,9 @@
 #include "muse_local_press.h"
 #include "muse_restart.h"
 #include "sdk_token_console.h"
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+#include "pair_confirm_console.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +46,9 @@
 #include "token_fp.h"
 #if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
 #include "voice.h"   // vol= (the bench volume)
+#endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+#include "wake_word.h"   // wake.on, wake.off and status
 #endif
 
 // The chip's own USB port, where it has one and the log goes to it.
@@ -120,6 +126,9 @@ done:
 }
 
 bool sdk_token_console_command(const char *line) {
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    if (pair_confirm_console_command(line)) return true;   // test rigs (dev builds only)
+#endif
     if (proxy_command(line)) return true;
     if (!strcmp(line, "version")) {
         // The web flasher reads the version back before it says Done.
@@ -130,6 +139,10 @@ bool sdk_token_console_command(const char *line) {
 #if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
     // The bench volume (RAM only); the Muse boards' console has its own.
     if (voice_volume_word(line)) return true;
+#endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+    // wake, wake.on and wake.off, and the status the web flasher reads.
+    if (wake_word_console(line)) return true;
 #endif
     // hang=task|int (the watchdogs' hardware check: a task or interrupt watchdog reset
     // on purpose, muse_restart_test_hang). USB only: the Nordic UART doesn't

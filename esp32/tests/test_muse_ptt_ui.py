@@ -82,8 +82,10 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY {int(board == 1)}\n'
                 f'#define CONFIG_MUSE_BOARD_AI_PASSPORT {int(board == 2)}\n'
                 f'#define CONFIG_MUSE_REALTIME_VOICE {realtime}\n'
+                # The firmware's per-call hooks: the StopWatch's call build only (muse_ptt_handsfree_hook.c).
+                f'#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_VOICE_NOTE_TOGGLE {int(board == 3)}\n'
-                f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
+                f'#define CONFIG_MUSE_VOICE_SESSION {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
@@ -130,6 +132,19 @@ class StopWatchPTT(unittest.TestCase):
                     command.append('-DCONFIG_MUSE_WAKEWORD_ENABLE=1')
                 if kind == 'voice' and realtime:
                     command.append(str(MUSE / 'muse_voice_call_core.c'))
+                hook_lib = []
+                if kind == 'voice' and (board, realtime, ble) == (1, 1, 0):
+                    # The firmware's hook alone in an archive member nothing else references, after everything
+                    # (as a component's library links): with the hooks on there's no weak default, so the link
+                    # pulls it in; a weak one would satisfy the link and leave it out.
+                    hook_obj, hook_ar = stage / 'handsfree_hook.o', stage / 'libhandsfree_hook.a'
+                    built = subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Werror',
+                                            '-c', str(ROOT / 'tests/muse_ptt_handsfree_hook.c'), '-o', str(hook_obj)],
+                                           capture_output=True, text=True)
+                    archived = built.returncode or subprocess.run(['ar', 'rcs', str(hook_ar), str(hook_obj)]).returncode
+                    if built.returncode or archived:
+                        raise AssertionError(built.stdout + built.stderr)
+                    hook_lib = [str(hook_ar)]
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
                     command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'),
@@ -137,9 +152,13 @@ class StopWatchPTT(unittest.TestCase):
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))
-                result = subprocess.run([*command, '-lm', '-o', str(out)], capture_output=True, text=True)
+                result = subprocess.run([*command, *hook_lib, '-lm', '-o', str(out)], capture_output=True, text=True)
                 if result.returncode:
                     raise AssertionError(result.stdout + result.stderr)
+                if hook_lib:
+                    # Without the firmware's hook the link fails, naming it: no default stands in for it.
+                    cls.handsfree_unlinked = subprocess.run([*command, '-lm', '-o', str(stage / 'voice_nohook')],
+                                                            capture_output=True, text=True)
                 cls.binaries[(kind, board, realtime) + ((1,) if ble else ())] = out
                 if kind == 'input' and (board, realtime) == (1, 1):
                     # The same input, a test image (MUSE_NO_PERSON): injected input takes every person gate.
@@ -273,6 +292,14 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', 201, board=board, realtime=realtime)
                 self.run_case('voice', 200, board=board, realtime=realtime)
                 self.run_case('voice', 204, board=board, realtime=realtime)
+
+    def test_turning_listening_off_stops_a_note_already_uploading(self):
+        # A hands-free note's guard, which Muse's session asks before each part
+        # (test_muse_voice_note), says no once listening is off: nothing more
+        # of it goes, even once its end is queued.
+        for board, realtime in ((1, 1), (1, 0), (3, 0)):
+            with self.subTest(board=board, realtime=realtime):
+                self.run_case('voice', 205, board=board, realtime=realtime)
 
     def test_turning_listening_off_leaves_a_note_the_button_took_over(self):
         for board, realtime in ((1, 1), (1, 0), (3, 0)):
@@ -465,6 +492,15 @@ class StopWatchPTT(unittest.TestCase):
     def test_consumer_plays_three_seconds_before_delayed_stop_ended_event(self):
         self.run_case('voice', 141)
 
+    def test_ptt_call_asks_again_when_muse_drops_the_input(self):
+        self.run_case('voice', 29)
+
+    def test_ptt_call_new_press_clears_the_ask_again_caption(self):
+        self.run_case('voice', 230)
+
+    def test_ptt_call_asks_again_mid_hold(self):
+        self.run_case('voice', 231)
+
     def test_hands_free_transcript_starts_speaking_before_audio(self):
         self.run_case('voice', 49)
 
@@ -579,6 +615,26 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario, realtime=0)
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+    def test_a_press_starts_a_handsfree_call_when_the_firmware_asks(self):
+        # muse_voice_call_handsfree() says yes: the press's call is hands-free (no holding, its release doesn't end
+        # it, no pre-roll); it says no: push-to-talk, the pre-roll first, as without the hook. A gadget locked by the
+        # time the press is decided isn't asked: push-to-talk; nor is a waking tap behind a reply, or a press from
+        # the screen (which may turn out a swipe). The talk key's press on a lit screen is hands-free.
+        for scenario in (46, 47, 48, 52, 53, 54):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+        # The input task posts a screen's talk press as a touch's, a key's not.
+        self.run_case('input', 32)
+
+    def test_the_handsfree_hook_has_no_default_with_the_hooks_on(self):
+        # The cases above link the firmware's hook from an archive member nothing else references; without it the
+        # link fails, naming it (no weak default stands in for a definition the linker left out).
+        unlinked = getattr(type(self), 'handsfree_unlinked', None)
+        if unlinked is None:
+            self.skipTest('the StopWatch call build was not made here')
+        self.assertNotEqual(unlinked.returncode, 0, 'linked without the firmware\'s hook')
+        self.assertIn('muse_voice_call_handsfree', unlinked.stdout + unlinked.stderr)
 
     def test_face_and_panel_follow_audio_not_the_open_stream(self):
         # One reply stream per Live call (mgcommands.h): open and silent between

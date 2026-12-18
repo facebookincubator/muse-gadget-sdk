@@ -142,6 +142,8 @@ enum : uint32_t {
 struct call_ev_t {
     muse_voice_call_ev_t type;
     uint32_t gen;
+    uint32_t press;   /* presses requested when it was queued (say-again only) */
+    bool local_hangup;
     char text[EV_TEXT];
 };
 
@@ -278,7 +280,7 @@ static void *big_alloc(size_t n)
 
 static void publish(void);
 
-static bool emit(muse_voice_call_ev_t type, const char *text)
+static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup = false)
 {
     if (type == MUSE_VOICE_CALL_EV_ENDED) {
 #if CONFIG_LV_USE_SNAPSHOT
@@ -289,7 +291,9 @@ static bool emit(muse_voice_call_ev_t type, const char *text)
     }
     call_ev_t ev = {};
     ev.type = type;
+    ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
+    ev.press = s_press;   /* the press the session has processed: the hold this event is about */
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
     }
@@ -303,11 +307,12 @@ static void end_unplaced(uint32_t gen)
 {
     if (s_call.state == MUSE_VC_IDLE) {
         s_call_gen = gen;
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return;
     }
     call_ev_t ev = {};
     ev.type = MUSE_VOICE_CALL_EV_ENDED;
+    ev.local_hangup = true;
     ev.gen = gen;
     strlcpy(ev.text, muse_vc_end_caption(MUSE_VC_END_LOCAL), sizeof(ev.text));
     xQueueSend(s_events, &ev, pdMS_TO_TICKS(200));
@@ -504,7 +509,7 @@ static void reply_caption(muse_vc_span_t raw, bool final)
     }
     strlcat(s_reply, text, sizeof(s_reply));
     char line[EV_TEXT];
-    muse_hatch_tail_words(s_reply, line, sizeof(line));
+    muse_chat_tail_words(s_reply, line, sizeof(line));
     if (line[0]) emit(MUSE_VOICE_CALL_EV_REPLY, line);
 }
 
@@ -560,22 +565,9 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
 }
 #endif
 
-#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-extern "C" __attribute__((weak)) bool muse_voice_call_greeting(void)
-{
-    return GREETING;
-}
-
-extern "C" __attribute__((weak)) int muse_voice_call_idle_s(void)
-{
-    return CONFIG_MUSE_REALTIME_VOICE_IDLE_S;
-}
-
-extern "C" __attribute__((weak)) int muse_voice_call_max_s(void)
-{
-    return CONFIG_MUSE_REALTIME_VOICE_MAX_S;
-}
-#endif
+/* The per-call hooks (CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS) have no defaults here: the firmware defines all three, in
+ * any of its files (a default would satisfy the link, and hooks in a file nothing else needs would be left out). Off,
+ * every call takes the settings and nothing asks for them. */
 
 /* Keeps the current call's record: its id from the start, its thread once known. */
 static void saved_put(void)
@@ -820,7 +812,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         if (!s_cleanup.active || strcmp(s_cleanup.call_id, s_call.call_id) != 0) {
             saved_clear(s_call.call_id);   /* ended, or never needed ending */
         }
-        emit(MUSE_VOICE_CALL_EV_ENDED, why);
+        emit(MUSE_VOICE_CALL_EV_ENDED, why, s_call.reason == MUSE_VC_END_LOCAL);
     }
     return true;
 }
@@ -1262,7 +1254,7 @@ static void on_line(void *ctx, const char *line, size_t len)
     case MUSE_VC_EV_USER_TEXT:
         if (before) {
             char heard[EV_TEXT];
-            muse_hatch_tail_words(decode_caption(ev.text), heard, sizeof(heard));
+            muse_chat_tail_words(decode_caption(ev.text), heard, sizeof(heard));
             if (heard[0]) emit(MUSE_VOICE_CALL_EV_HEARD, heard);
         }
         break;
@@ -1325,6 +1317,14 @@ static void on_line(void *ctx, const char *line, size_t len)
         }
         if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
             s_st |= ST_HEARD;
+        }
+        if (muse_vc_reply_gate_take_dropped(s_gate)) {
+            /* Muse dropped what the last hold said (side speech, or input a
+             * dead provider session held) and won't answer it: nothing is
+             * coming, so the voice task stops waiting and asks again. */
+            s_st &= ~ST_HEARD;
+            ESP_LOGI(TAG, "input dropped by Muse: asking the caller to say it again");
+            emit(MUSE_VOICE_CALL_EV_SAY_AGAIN, nullptr);
         }
         if (muse_vc_reply_gate_done(s_gate, &ev)) {
             s_st |= ST_REPLY_DONE;   /* this reply's own turn or response, never an older one's */
@@ -1494,12 +1494,12 @@ static bool begin_call(uint32_t gen)
     s_stop_drain_until = 0;
     s_stop_ended = false;
     if (!muse_session_call_connect()) {
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_chat_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return true;
     }
     if (s_end_gen.load() == gen || s_quit.load()) {
         /* Hung up, or quit, while the connection was made or checked: never place the call. */
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return true;
     }
     uint8_t rnd[16];
@@ -1562,7 +1562,7 @@ static bool begin_call(uint32_t gen)
         /* Quit, or hung up, while the platform kept the record: never place the call, and keep nothing of it. */
         saved_clear(id);
         muse_vc_call_lost(&s_call, now);
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return true;
     }
     char path[96];
@@ -1710,12 +1710,14 @@ static bool poll_once(void)
                 return pump_mic(now_us());
             }
         }
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
         /* The device registers on the call's connection first, so Muse takes it as the calling device; the call goes
          * on whatever the answer (muse_call_register.h). */
         if (muse_session_call_register(s_pending_gen)) {
             publish();
             return pump_mic(now_us());
         }
+#endif
         if (!begin_call(s_pending_gen)) {
             return false;
         }
@@ -1941,7 +1943,7 @@ extern "C" bool muse_voice_call_quit(int wait_ms)
 
 extern "C" bool muse_voice_call_ready(void)
 {
-    return s_inited && muse_hatch_ready();
+    return s_inited && muse_chat_ready();
 }
 
 extern "C" void muse_voice_call_start(void)
@@ -2106,12 +2108,24 @@ extern "C" size_t muse_voice_call_read_paced(int16_t *pcm, size_t frames, bool *
 
 extern "C" muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)
 {
+    return muse_voice_call_event_detail(text, cap, nullptr);
+}
+
+extern "C" muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t cap, bool *local_hangup)
+{
+    if (local_hangup) *local_hangup = false;
     call_ev_t ev;
     while (s_events && xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
+            if (ev.type == MUSE_VOICE_CALL_EV_SAY_AGAIN && ev.press != s_press_req.load()) {
+                /* The cue names a hold from before the newest press: the
+                 * caller is already saying it again, so it never shows. */
+                continue;
+            }
             if (ev.type == MUSE_VOICE_CALL_EV_ENDED) {
                 v_call = v_ptt = v_talking = false;
             }
+            if (local_hangup) *local_hangup = ev.local_hangup;
             strlcpy(text, ev.text, cap);
             return ev.type;
         }

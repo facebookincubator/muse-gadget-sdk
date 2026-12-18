@@ -66,6 +66,7 @@ before adding a feature to one.
 | Home Assistant Voice Preview Edition | `esp32s3` | `devices/sdkconfig.home-assistant-voice` | `tools/board.sh home-assistant-voice` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-lite` | `tools/board.sh seeed-respeaker-lite` |
 | Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-xvf3800` | `tools/board.sh seeed-respeaker-xvf3800` |
+| FutureProofHomes Satellite1 (experimental) | `esp32s3` | `devices/sdkconfig.satellite1` | `tools/board.sh satellite1` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c` | manual (below) |
 | Waveshare S3 1.75C, Muse Gadget (W175: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the 1.75C's, then `devices/sdkconfig.muse-waveshare-s3-175c-gadget` | `tools/muse/board.sh build s3-gadget` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175` | manual (below) |
@@ -89,6 +90,7 @@ before adding a feature to one.
 | Seeed SenseCAP Watcher | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher` | manual |
 | SenseCAP Watcher, Muse Gadget (SCW1: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the Watcher's, then `devices/sdkconfig.muse-sensecap-watcher-gadget` | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3` | manual |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-crowpanel-advance-43` | `tools/muse/board.sh build crowpanel-43` |
@@ -135,15 +137,26 @@ like most WS2812s: turn the option off in `idf.py menuconfig`, or in
 
 ## Build
 
-Every application build needs the user's SDK token (`mgst_…`, from gadgets.muse.ai >
-Account > SDK tokens). Ask for it, then set `CONFIG_GADGET_SDK_TOKEN="mgst_…"`
-in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
-building. Without it the build warns, and the gadget will stop pairing once
-Muse requires tokens. Never commit the token or print it in full. The firmware
+Every application build needs the owner's SDK token (`mgst_…`, from
+gadgets.muse.ai > Account > SDK tokens). It lives in its own file outside the
+repository, `~/.config/muse-gadgets/sdkconfig.sdk_token`, readable only by
+its owner, holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`.
+`tools/board.sh` and `tools/muse/board.sh` add it to every build when it's
+there (`MUSE_SDK_TOKEN_FRAGMENT` names another file; empty, none) and mask it
+in their output; a build by hand adds it last to `SDKCONFIG_DEFAULTS`
+(`README.md`, Build). If you don't have it, ask the person for the path to
+that file, never for the token itself: one pasted into chat stays in the
+transcript. Never put it in a build directory's `sdkconfig`, in
+`idf.py menuconfig`, in a tracked file, a commit, a log or chat. An image
+built with it holds the token: don't upload or share the image or its build
+directory. Without it the build warns, and the gadget will stop pairing once
+Muse requires tokens. Never print the token in full. The firmware
 logs no token characters, only whether it has one, its length and a SHA-256
 prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
 record and every line of a gadget's console or log through `tools/redact.py`,
-which masks secrets the same way.
+which masks secrets the same way. Scanners and scrubbers find tokens by their
+prefixes, so no code or file name starts with `mga_`, `mgr_` or `mgst_`: spell
+it out (`mg_access_`, `manager_`, `sdk_token_`; `../CONTRIBUTING.md`, Names).
 
 The opt-in `CONFIG_MUSE_POWER_TEST` image is an isolated board-load
 characterization harness, not a pairing application, and needs no SDK token or
@@ -178,8 +191,8 @@ Without a port it uses the only matching serial port, and fails if it finds
 none or more than one. If `idf.py` is not on `PATH`, it sources `export.sh`
 from `$IDF_PATH`, `~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf`.
 The Sticky's Muse and Link status profiles build in `build-reterminal-sticky/`
-and `build-reterminal-sticky-link/`. Set the SDK token in the chosen build
-directory through `idf.py -B <dir> menuconfig`.
+and `build-reterminal-sticky-link/`. The SDK token comes from its own file
+(Build, above).
 
 ### Home Assistant Voice Preview Edition
 
@@ -261,7 +274,7 @@ arguments, except on the SenseCAP Watcher: `idf.py flash` runs plain esptool,
 which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
-more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
+more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
 `partitions_muse_8mb.csv`.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
@@ -382,7 +395,7 @@ flash size and status backend.
    | `AI` | Espressif ESP-Mosaico |
    | `K0` | ALIENTEK ATK-DNESP32S3-BOX |
    | `A` | DFRobot UNIHIKER K10 |
-   | `GO/space` | M5Stack Cardputer ADV |
+   | `GO/space` | M5Stack Cardputer ADV and v1.1 |
    | `AI button` | Seeed reTerminal Sticky |
 
 Ask the user only when these come up empty or contradict each other, and say
@@ -849,6 +862,32 @@ after its own window ends the session the same way (`setup_fail_for_session()`).
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
 
+The device token refreshes when Muse refuses the access token, and every
+`CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS` of uptime. The token service
+takes a refresh token as its request arrives, and takes it once more, never
+twice: a refresh whose answer the gadget doesn't keep uses up that slack, and
+a second one in a row unpairs it (`main/app.c`,
+`ensure_access_token_ready_with_gate_held()`). So:
+- A refresh is never sent again within a call once it may have been used
+  (`vm_api.c`, `request_unused()`). Only a failure that proves it unused goes
+  again: connecting, the TLS handshake, a proxy or writing the request
+  failed, or a 408, 429 or 503.
+- With no answer kept (`VM_API_ERR_UNANSWERED`: none came, it was cut short,
+  any 5xx but a 503, a 2xx without a pair), the stored pair stays as it is,
+  nothing unpairs, and the next refresh waits out the refusal backoff (60 s,
+  doubling), even for a rejected access token.
+- The answer's pair is stored before anything else. A gadget build stores it
+  through the re-provisioning journal (`config_set_token_pair()`); others
+  write the refresh token first, and a write that fails never erases what's
+  there.
+- A planned restart (`muse_restart()`: an update, a setup, the console) waits
+  for a refresh under way, at most 8 s (`token_rotation_drain()`,
+  `muse_restart_set_drain()`). Past that it restarts anyway with the stored
+  pair whole. A restart out of a failure, a watchdog reset or a power cut
+  can't wait: there the token service's one-behind allowance is what's left
+  (`tests/test_token_rotation_restart.py`, `tests/test_link_vm_api.py`,
+  `tests/test_link_token_refusal.py`).
+
 To skip BLE Wi-Fi provisioning while you iterate, set
 `CONFIG_HOMEHUB_WIFI_SSID` and `CONFIG_HOMEHUB_WIFI_PASSWORD` in `menuconfig`.
 The device still needs to be paired once for its token.
@@ -883,10 +922,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   calling device: it reads that registration once, when it admits the call,
   to list the device's commands for the call, and its commands during the
   call go there. So where the platform owns Link's commands
-  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`),
-  the voice session opens `POST /api/gadget/control` on its connection before
+  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`,
+  built with `CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER`; off by default, as on
+  every board here, when none of it is built and calls don't register), the
+  voice session opens `POST /api/gadget/control` on its connection before
   the call and sends Link's own `link.register` (same node, commands and
-  metadata), waits up to 1.5 s from that first `link.register` for the answer
+  metadata; the platform gives it only when Link is registered with the
+  session's own server and VM, both passed to `message()`), waits up to 1.5 s from that first `link.register` for the answer
   (a connection dropped meanwhile: registered again on the next, within the
   same 1.5 s), then places the call whatever it was; it answers the
   `link.invoke` frames that come there during the call. Muse keeps the newest
@@ -919,7 +961,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
   With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
   the quiet and length limits below, for each call
-  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`).
+  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`): it defines all
+  three, in any of its files, and an image without them fails to link (no
+  defaults). It also decides whether a push-to-talk press starts its call
+  hands-free (`muse_voice_call_handsfree()`, `muse_voice.h`), defined the same
+  way, with no default.
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the
@@ -968,7 +1014,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   with captions. The audio of a reply you cut off with a press never comes
   back, and older work arriving while a newer reply is still going is
   dropped. Approvals work by voice: Muse asks in the call and you hold to
-  answer; the gadget has no approval card.
+  answer; the gadget has no approval card. When Muse drops your latest
+  hold's input unanswered (`hatch.voice.input_suppressed` for its item:
+  side speech, or committed input a lost provider session held), the call
+  goes back to READY and the caption asks you to say it again until your
+  next press, or for a few seconds (`muse_vc_reply_gate_take_dropped`);
+  hands-free calls stay silent, since suppressing side speech is normal
+  there. On any call the suppression retires that input's own caller turn,
+  never another item's or a delayed alias.
 - On boards with the full LVGL UI (the e-paper UI keeps THINKING), a call
   shows WORKING (the thinking avatar's working variant) when nothing is
   playing, the caller isn't holding or talking, and Muse still has a caller
@@ -1114,7 +1167,7 @@ Keep within the session's bounds:
 
 - Up to 3 requests at once; another is refused (its callback gets -1).
 - Send a body in pieces of at most 8 KB (4 KB on Muse boards without PSRAM
-  and the CYD, 2 KB on the Cardputer ADV, AtomS3 and AI Passport): a larger piece ends
+  and the CYD, 2 KB on the Cardputer ADV and v1.1, AtomS3 and AI Passport): a larger piece ends
   that request.
   Queued body bytes are capped at 16 KB with PSRAM and 4 KB without, and
   `noise_ctrl_req_send()` waits up to `wait_ms` for room.
@@ -1126,6 +1179,26 @@ Keep within the session's bounds:
 - The callback runs on the session task: copy what you need and return. Do
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.
+
+## Dictation into a text field
+
+`CONFIG_MUSE_DICTATION_FIELD` (off by default, under Muse in menuconfig; needs
+`CONFIG_MUSE_VOICE_SESSION`) adds `muse_dictate_begin()` and `muse_dictation_text()`
+(`components/muse/muse_chat.h`): a turn that only transcribes, for a keyboard's
+microphone key on a device with a text field. Speech streams to
+`POST /api/voice/dictation` on Muse's own session — never to the chat — and the
+cumulative transcript is read back with `muse_dictation_text()`. Nothing in
+this repository calls it; the integrating app does.
+
+The begin carries the gates every other way of talking to Muse has: it refuses
+on a locked gadget (`muse_passcode_locked()`) and while a pairing confirmation
+waits for its press (`MUSE_LINK_CONFIRM`), and locking destroys the kept
+transcript — a read while locked gets nothing and unlocking brings nothing
+back. The mic itself is the caller's (`muse_chat_turn_audio()`): a board with
+a mute switch keeps a muted mic's audio out, as the wake-word path does with
+`voice_board_muted()`, and feeds Muse nothing the user hasn't offered it.
+`tests/test_muse_dictation.py` runs the turn, the gates and the transcript
+rules on the host.
 
 ## Slow replies
 
@@ -1139,7 +1212,7 @@ reSpeaker builds, whose voice task doesn't play late replies, wait as before
 too. Streamed pieces name no request, so the late reply is known by its
 finished `message.assistant` row, whose `reply_to_message_id` names the
 request. With no turn running, that row is held until the voice task is idle
-(`muse_hatch_incoming()`), then played as a turn of its own that wakes the
+(`muse_chat_incoming()`), then played as a turn of its own that wakes the
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
@@ -3278,6 +3351,17 @@ its constants.
     gadget takes the same line in every build: bench builds confirm on it,
     release builds answer `@pair.confirm disabled` (`zephyr/AGENTS.md`, Bench
     console).
+  - Boards without the Muse UI take the same words in a dev build with
+    `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE`, which an overlay of the rig's own
+    turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
+    short press (`app_console_pair_confirm()`), answered
+    `@pair.confirm confirmed` or `@pair.confirm none` (the log says why).
+    `>crash` is a deliberate panic, for the crash-report path. It's off by
+    default and in every board profile, a product build
+    (`CONFIG_HOMEHUB_DEV_BUILD` off) can't select it, and a build with it
+    warns at configure time and boot; a build without it doesn't answer. A
+    rig's overlay is one line, `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE=y`, loaded
+    last in `SDKCONFIG_DEFAULTS`.
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and
     answers it (`--count 0 --secs N` keeps answering, `--log FILE` saves the
     console, `--now` confirms what waits now); start it, then run the Muse
@@ -3289,8 +3373,8 @@ its constants.
     board, and reopen it if the board restarts.
   - The console is the USB cable, so this asks for the same physical access
     as the button, like the console's other setup commands. Light and
-    status-screen boards have no console input: their button stays the only
-    way to confirm.
+    status-screen boards confirm with their button alone, unless a rig's dev
+    build turns on `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE` (above).
 - **With live voice calls too** (`CONFIG_MUSE_REALTIME_VOICE`, above): each
   press is routed first (`mg_voice_route()`, by the routing policy). To the
   phone over BLE, or into its queue, it's a musegadgets utterance, and no
@@ -3571,6 +3655,23 @@ For app authoring and the guide to send Muse, see
   release has the fix (then drop the file) or re-derive the edit and the hash
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
+- LVGL 9.6.0's `src/draw/lv_draw_image.c` (`lv_image_buf_get_transformed_area`)
+  transforms an image's last pixel's own corner where 9.5 took its outer
+  corner. 9.6 changed its pivot (a percentage of `w - 1`) and pixel-centre
+  sampling with it, which suit turned and shrunk images, but an image enlarged
+  without turning ends a source pixel short of its far edge and nothing under
+  its last column and row is drawn (an 8 px picture stretched over 232 px drew
+  203). `cmake/lvgl_transform_fix.cmake` compiles a copy that takes the outer
+  corner on each axis an unturned image is enlarged along, and 9.6.0's corners
+  otherwise, beside the row walks (`muse_lvgl_fixes_target` swaps both copies
+  into a target: the firmware's LVGL component and the simulator's).
+  Configure stops unless the corners match once and the copy has its pinned
+  sha256. LVGL's master still has the last-pixel corners. **On an LVGL version
+  bump**, check whether the release fixed it (then drop the edit) or re-derive
+  the edit and the hash (`tests/test_lvgl_transform_fix.py` runs it on
+  `tests/vectors/lvgl/image_area_9.6.0.c`; the simulator's
+  `muse_image_transform` draws an enlarged, a turned and a shrunk image and
+  reads the frame back).
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much
@@ -3600,7 +3701,7 @@ For app authoring and the guide to send Muse, see
   whether the release has the fix (then drop the file) or re-derive the edits
   and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
-- Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
+- The LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
   component of any other name, alone or beside it (a tree at a registered
@@ -3646,8 +3747,10 @@ For app authoring and the guide to send Muse, see
   compares the numbers; with equal numbers any other string counts as newer,
   and a device on the old `999.0.0` placeholder takes any version
   (`tests/test_version.py`).
-- BLE is shut down and its memory released once setup completes, except on
-  boards with the full UI. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
+- BLE is shut down and its memory released once setup completes (as soon as the
+  phone leaves after `auth_ok`, 1 s at most), except on boards with the full UI;
+  only then does the setup's VM session start (`noise_ctrl_hold_start()`), since
+  NimBLE and the session's TLS don't fit in internal RAM together. `CONFIG_HOMEHUB_BLE_PERSISTENT` keeps NimBLE up
   beside Wi-Fi with a basic GATT service (`main/ble_basic.c`) advertised
   slowly; it costs roughly 40 KB of internal RAM for as long as the device
   runs (`tools/coexist/sdkconfig.ble-mem` wins most of it back on the C5).
@@ -3695,7 +3798,11 @@ For app authoring and the guide to send Muse, see
   callback, the BLE host, a console, key watch or UI task) uses
   `muse_restart_soon(why)` (`tests/test_restart_stack.py`). A reboot out of a
   failure stays unmarked: `esp_restart()` where the test allows it, or
-  `muse_restart_failure_soon()` off a small stack. Each boot logs how it began (`link.main:
+  `muse_restart_failure_soon()` off a small stack. Settings' Restart and
+  About's "Last reset" are `muse_restart_soon()` and the chip's reset reason,
+  or, with `CONFIG_MUSE_SETTINGS_RESTART_HOOKS`, the firmware's own
+  `muse_settings_ui_restart()` and `muse_settings_ui_last_reset()` (in any of
+  its files: no defaults then). Each boot logs how it began (`link.main:
   boot: ...`); on the ESP-Mosaico `tools/muse/iris_bench.py boot` asks. The
   S31's `esp_restart()` comes back as an RTC watchdog reset with ESP-IDF
   master, so there `muse_restart()` ends in the ROM's system reset (the
@@ -3908,9 +4015,28 @@ Users never see the name Hatch.
   - the bug report fields
   - the setup commands (`hatch.token` and the rest) and the `"hatch"` key
     in the status JSON, which the app and older tools use
-- Some older identifiers still carry the name (`muse_hatch_*`,
-  `MUSE_HATCH_*`, `CONFIG_MUSE_HATCH`). Leave them unless you're asked to
-  rename them. Don't copy the name into new code.
+- Outside those, no name of the firmware's own carries it any more. The
+  Kconfig options `CONFIG_MUSE_HATCH` and `CONFIG_MUSE_HATCH_COMPACT_BUFFERS`
+  are now `CONFIG_MUSE_VOICE_SESSION` and
+  `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS`;
+  `components/muse/sdkconfig.rename` maps the old names, so an sdkconfig or
+  overlay that still sets them keeps working. Don't bring the name back in new
+  code.
+- A product built out of tree with `cmake/project.cmake` that calls the
+  settings, chat or Link interfaces renames its calls: they were renamed with
+  no aliases, by design (they are the firmware's own component interfaces, not
+  the app API):
+
+  | Old | New |
+  |---|---|
+  | `muse_settings_hatch_host`, `muse_settings_set_hatch_host` | `muse_settings_server_host`, `muse_settings_set_server_host` |
+  | `muse_settings_hatch_vm`, `muse_settings_set_hatch_vm` | `muse_settings_vm_id`, `muse_settings_set_vm_id` |
+  | `muse_settings_hatch_token`, `muse_settings_hatch_token_len`, `muse_settings_set_hatch_token` | `muse_settings_device_token`, `muse_settings_device_token_len`, `muse_settings_set_device_token` |
+  | `MUSE_SETTING_HATCH` | `MUSE_SETTING_SERVER` |
+  | `muse_hatch_*`, `MUSE_HATCH_*` (`muse_chat.h`, `muse_chat_priv.h`) | `muse_chat_*`, `MUSE_CHAT_*`; `muse_hatch_chat_connect`, `muse_hatch_chat_forget`: `muse_chat_connect`, `muse_chat_forget` |
+  | `muse_hatch_api_find_vm`, `muse_hatch_vm_t`, `MUSE_HATCH_API_*` | `muse_account_api_find_vm`, `muse_account_vm_t`, `MUSE_ACCOUNT_API_*` |
+  | `muse_link_hatch_linked`, `muse_link_hatch_vm`; `muse_link_ops_t`'s `hatch_linked`, `hatch_vm` | `muse_link_vm_linked`, `muse_link_vm_credentials`; `vm_linked`, `vm_credentials` |
+  | `CONFIG_MUSE_HATCH`, `CONFIG_MUSE_HATCH_COMPACT_BUFFERS` | `CONFIG_MUSE_VOICE_SESSION`, `CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS` (the old names still work in an sdkconfig and, through `sdkconfig.h`, in code) |
 
 ## Firmware behavior notes
 
@@ -3980,6 +4106,41 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   line). Boards with no battery reading or no USB sense (StickC Plus2, AI
   Passport, S3-Touch-LCD-1.28, and those without `read_power`) hide the
   setting and time out normally.
+- **Stack-Chan's body 5 V** (`board_m5stack_stackchan.c` `body_power_on()`): the
+  body's 12 LEDs run on the CoreS3's 5 V bus (the SY7088 boost on AW9523 P1_7,
+  switched onto the M-Bus 5 V by P0_1). The BSP's AW9523 driver resets the
+  expander on first use with every output low and raises only the pins of
+  the features it is asked for, so the board switches the bus on itself at
+  boot, before the PY32: the boost, a 50 ms settle, eight short pulses of
+  the switch to precharge the body, then the switch closed, with the
+  AXP2101's DCDC under-voltage power-off (REG 23H bits 4:0) held off for
+  the switch-on and put back on after (to its power-on value, not the value
+  read; bits an interrupted switch-on or another firmware left clear go
+  back first, before anything else). The hold-off, the restore, the boost
+  and the switch's close and open are read back (REG 23H, and the AW9523's
+  own output latch for each pin), since a write that reports a failure may
+  still have landed; the pulses go straight to P0 on the board's own handle
+  with a short timeout and by their writes' status (a failed edge opens at
+  once), so the driver's copy holds the switch closed only from the close.
+  Pins are otherwise written through the driver's own register writer from
+  its copy of the outputs, never the other level, and every write but the
+  switch's closing one opens the switch. A failed roll-back or restore is
+  asked again for about a second (plus the writes' own timeouts), the
+  protection first. On ON or OFF the boot goes on as before (the LEDs dark
+  on OFF, and on a battery that is low or not yet read; no body answering
+  switches the bus off again, asked again the same way); on UNKNOWN (the
+  bus not confirmed off, the AXP2101 unreadable, or the protection not
+  confirmed on) nothing that boot drives the body, but the servos are told
+  to let go (the PY32 keeps an earlier boot's servo power across a CoreS3
+  restart). The protection is read and put back before the BSP's expander
+  reset (whose error check can stop the firmware). SAFE mode tells the
+  servos to let go first (UART only), then, before its backlight, switches
+  the bus off (the boost only once the switch reads open) and puts the
+  protection back, logging what it can't reach. The motion task darkens the
+  LEDs at idle's settle whether or not torque was on.
+  `tests/test_stackchan_body_power.py` runs it
+  against fake chips and a fake of the driver, with write and read faults
+  injected and lost writes taking their timeouts.
 
 ## Tests
 

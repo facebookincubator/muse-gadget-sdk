@@ -84,7 +84,7 @@ class BleOtaTest(unittest.TestCase):
         ota = dispatch[dispatch.index('} else if (decrypted && strcmp(act, "device.ota")'):
                        dispatch.index('} else if (decrypted && strcmp(act, "unpair")')]
         self.assertLess(ota.index("a->session_generation = link_pairing_mark_provisioning_active()"),
-                        ota.index("xTaskCreate(ble_ota_task"))
+                        ota.index("helper_task_create(ble_ota_task"))
         self.assertIn("a->session_generation == 0", ota)
         self.assertIn('ble_server_send_pairing_status("error_operation_in_progress", generation)', ota)
         self.assertIn("uint32_t session_generation", (ROOT / "main/ble_server.h").read_text())

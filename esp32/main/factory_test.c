@@ -105,7 +105,7 @@ static int ft_devinfo_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 
     ESP_LOGI(TAG, "device info read, button armed");
     int rc = os_mbuf_append(ctxt->om, json, strlen(json));
-    free(json);
+    cJSON_free(json);
     return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 

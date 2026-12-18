@@ -18,7 +18,7 @@ import test from "node:test";
 
 // The browser modules, as they are (Node 22 loads them as ES modules).
 const load = (name) => import(new URL(`../${name}`, import.meta.url));
-const { DeviceSettingsSession, SETTINGS, brightnessMin, flattenStatus, parseStatus, statusRows, validateSetting } =
+const { DeviceSettingsSession, SETTINGS, brightnessMin, flattenStatus, parseStatus, settingValue, statusRows, validateSetting } =
   await load("device-settings.js");
 const { installPacedSerial } = await load("paced-serial.js");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
@@ -59,6 +59,11 @@ class Port {
     this.commands.push(command);
     if (this.onWrite) return this.onWrite(command);
     if (command === ">status") return this.status();
+    if ((command === ">wake.on" || command === ">wake.off") && "wake_word" in this.state) {
+      // The wake word's words (esp32/main/wake_word.c, muse_input.c): its state, as JSON.
+      this.state.wake_word = command === ">wake.on" && !this.wakeBroken;
+      return this.emit(`@wake {"enabled":${this.state.wake_word},"listening":false,"runner":"executorch","wakes":0,"cancels":0,"submits":0,"drops":0}\r\n`);
+    }
     const [key, raw] = command.slice(1).split("=");
     this.state.device[key] = key === "speaker" ? raw === "1" : Number(raw);
     this.emit(`\x1b[0;32mI (12) muse_ble: cmd ${key}=${raw} -> ok\x1b[0m\r\n`);
@@ -223,6 +228,56 @@ test("unplugging fails the request in flight and releases the port", async () =>
   assert.ok(port.closed);
 });
 
+// A screenless voice board with the wake word (esp32/main/wake_word.c): its
+// status has only that setting.
+const voiceBoard = () => {
+  const port = new Port();
+  port.state = { board: "Seeed reSpeaker XVF3800 with XIAO ESP32-S3", device: { fw: "test" }, wake_word: false };
+  return port;
+};
+
+test("the wake word is turned on and off with its own words, then read back", async (t) => {
+  const { port, session } = await connect(voiceBoard());
+  t.after(() => session.close());
+  assert.equal(settingValue(await session.query(), "wake_word"), false);
+  assert.equal((await session.set("wake_word", true)).wake_word, true);
+  assert.equal((await session.set("wake_word", false)).wake_word, false);
+  assert.deepEqual(port.commands, [">status", ">status", ">wake.on", ">status", ">wake.off", ">status"]);
+});
+
+test("a wake word that didn't turn on isn't reported as saved", async (t) => {
+  const port = voiceBoard();
+  port.wakeBroken = true;   // no working detector: the board keeps it off
+  const { session } = await connect(port);
+  t.after(() => session.close());
+  await assert.rejects(session.set("wake_word", true), { code: "REJECTED" });
+});
+
+test("a wake word change the board couldn't save isn't reported as saved", async (t) => {
+  const port = voiceBoard();
+  port.state.wake_word = true;
+  const { session } = await connect(port);
+  t.after(() => session.close());
+  port.onWrite = (c) => (c === ">status" ? port.status() : port.emit("@wake error: the setting couldn't be saved\r\n"));
+  await assert.rejects(session.set("wake_word", false), { code: "REJECTED" });
+});
+
+test("a board shows only the settings its status reports", () => {
+  const voice = parseStatus(`@status ${JSON.stringify(voiceBoard().state)}`);
+  assert.deepEqual(Object.keys(SETTINGS).filter((key) => settingValue(voice, key) !== undefined), ["wake_word"]);
+  const ui = parseStatus(`@status ${JSON.stringify(initial())}`);
+  assert.deepEqual(Object.keys(SETTINGS).filter((key) => settingValue(ui, key) !== undefined),
+    ["brightness", "sleep", "volume", "speaker", "mic_gain"]);
+  // A full-UI board with the wake word compiled in has both.
+  const both = parseStatus(`@status ${JSON.stringify({ ...initial(), wake_word: true })}`);
+  assert.equal(settingValue(both, "wake_word"), true);
+  // A status that isn't a boolean for it, or one with no setting at all, is refused.
+  assert.throws(() => parseStatus('@status {"board":"x","device":{},"wake_word":1}'), { code: "STATUS" });
+  assert.throws(() => parseStatus('@status {"board":"x","device":{"fw":"t"}}'), { code: "STATUS" });
+  // Only its own key counts: a "wake_word" inside "device" isn't the setting.
+  assert.equal(settingValue({ device: { wake_word: true } }, "wake_word"), undefined);
+});
+
 test("a board without the console times out, closes the port and changes nothing", async () => {
   const port = new Port();
   port.onWrite = () => {};
@@ -230,6 +285,61 @@ test("a board without the console times out, closes the port and changes nothing
   await assert.rejects(session.connect({ readyTimeout: 20 }), { code: "CONNECT_TIMEOUT" });
   assert.ok(port.closed);
   assert.deepEqual(port.commands, [">status"]);
+});
+
+// A clock whose timers fire a millisecond before the time they were set for, as a busy runner's can: each timer
+// longer than 1 ms moves Date.now() on by its delay less 1 ms (a 1 ms one by 1 ms), then fires on the next turn of
+// the event loop.
+async function withEarlyTimers(fn) {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  let now = realNow();
+  Date.now = () => now;
+  globalThis.setTimeout = (callback, ms = 0, ...args) =>
+    realSetTimeout(() => { now += ms > 1 ? ms - 1 : 1; callback(...args); }, 0);
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+  }
+}
+
+test("a timer that fires early never sends another status query", async () => {
+  await withEarlyTimers(async () => {
+    const port = new Port();
+    port.onWrite = () => {};
+    const session = new DeviceSettingsSession(port);
+    await assert.rejects(session.connect({ readyTimeout: 20 }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(port.commands, [">status"]);
+  });
+});
+
+test("status goes once per 2.5 s of the wait, and a board that answers a later one connects", async () => {
+  await withEarlyTimers(async () => {
+    const silent = new Port();
+    silent.onWrite = () => {};
+    await assert.rejects(new DeviceSettingsSession(silent).connect({ readyTimeout: 6000 }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(silent.commands, [">status", ">status", ">status"]);
+    // Opening restarted this one: it answers only the second query.
+    const restarted = new Port();
+    restarted.onWrite = (command) => (restarted.commands.length >= 2 ? restarted.status() : undefined);
+    const session = new DeviceSettingsSession(restarted);
+    const status = await session.connect({ readyTimeout: 6000 });
+    assert.equal(status.board, restarted.state.board);
+    assert.deepEqual(restarted.commands, [">status", ">status"]);
+    await session.close();
+  });
+});
+
+test("a wait that isn't a positive number sends one query and gives up", { timeout: 5000 }, async () => {
+  for (const readyTimeout of [NaN, 0, -1]) {
+    const port = new Port();
+    port.onWrite = () => {};
+    const session = new DeviceSettingsSession(port);
+    await assert.rejects(session.connect({ readyTimeout }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(port.commands, [">status"], String(readyTimeout));
+  }
 });
 
 test("bad status lines are rejected", () => {
@@ -396,7 +506,7 @@ test("any key named for a secret, at any depth, shows only whether one is set", 
 test("the card loads every stored value without rounding, and draws device text as text", () => {
   // A coarser step would snap a stored value (mic_gain 32 on a 3 dB step) into
   // an edit the next save writes back.
-  for (const key of Object.keys(SETTINGS).filter((k) => k !== "speaker")) {
+  for (const key of Object.keys(SETTINGS).filter((k) => !SETTINGS[k].boolean)) {
     const input = html.match(new RegExp(`<input id="set-${key}"[^>]*>`))?.[0];
     assert.ok(input, key);
     assert.match(input, /\bstep="1"/, key);
@@ -404,6 +514,7 @@ test("the card loads every stored value without rounding, and draws device text 
     assert.match(input, new RegExp(`\\bmax="${SETTINGS[key].max}"`), key);
   }
   assert.match(html, /<input id="set-speaker" type="checkbox">/);
+  assert.match(html, /<input id="set-wake_word" type="checkbox">/);
   const script = page.slice(page.indexOf("// Device settings:"));
   assert.ok(script.length > 1000);
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|console\./);

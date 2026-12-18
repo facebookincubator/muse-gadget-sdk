@@ -59,6 +59,7 @@ typedef enum {
     MUSE_VOICE_CALL_EV_RESUME,
     MUSE_VOICE_CALL_EV_ENDED,     /* text: why. Nothing more comes for this call */
     MUSE_VOICE_CALL_EV_REPLY_START, /* hands-free pose cue, before speaker-timed words */
+    MUSE_VOICE_CALL_EV_SAY_AGAIN, /* push-to-talk: Muse dropped the last hold's input unanswered */
 } muse_voice_call_ev_t;
 
 /* Set up, on Wi-Fi and with the session started: a tap can start a call. */
@@ -103,6 +104,9 @@ size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushed);
 size_t muse_voice_call_read_paced(int16_t *pcm, size_t frames, bool *flushed);
 /* Non-blocking; events of earlier calls are dropped. */
 muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap);
+/* As above, with an optional flag indicating that this event ends a call
+ * at the gadget's request. Other end reasons keep their diagnostic text. */
+muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t cap, bool *local_hangup);
 
 /*
  * A push-to-talk call's state for the screen, read without locking (each
@@ -120,9 +124,11 @@ typedef struct {
     bool capture;      /* muse_voice_call_audio takes audio right now */
     bool sending;      /* held audio, or the quiet tail after it, still going up */
     bool hold;         /* Muse holds the input (switching it) */
-    bool heard;        /* Muse's VAD heard speech start since the last press. With
-                        * sending false and heard false, Muse most likely heard
-                        * nothing (a VAD can lag; a later event still counts) */
+    bool heard;        /* Muse's VAD heard speech start since the last press, and
+                        * Muse hasn't dropped that input since (a drop clears it
+                        * with the say-again cue). With sending false and heard
+                        * false, Muse most likely heard nothing (a VAD can lag; a
+                        * later event still counts) */
     bool reply_open;   /* Muse is answering speech from the last hold: its audio plays */
     bool reply_audio;  /* audible reply audio has been queued since the last press */
     bool reply_done;   /* Muse finished that reply (response.done or turn_settled) */

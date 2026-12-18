@@ -28,7 +28,7 @@ The authenticated Muse identity and canonical still feed avatar sync and its pri
 
 `CONFIG_MUSE_AVATAR_ANIMATIONS` feeds bounded clip packs through the shared TinyH264 software decoder and scalar RGB565 conversion into the home canvas. This extends the S3 playback path already in `main` to P4, where home-avatar clip playback was not enabled. It reuses the source-built decoder rather than introducing a new codec or relying on a P4 hardware decoder. The decoder archive/linker mapping is namespaced to coexist with the P4 BSP's dependency.
 
-Idle clips must loop, and absent or invalid mode clips retain the personal still fallback. Voice states and screen sleep suspend decoding; wake resumes the saved pack. Conversion of phone MP4 assets into the supported constrained-baseline stream remains necessary. No camera view, video network listener, anatomical rig or per-frame alpha is added. See [avatar sources and animation constraints](avatar-sources.md).
+Idle clips must loop, and absent or invalid mode clips retain the personal still fallback. Voice states and screen sleep suspend decoding; wake resumes the saved pack. With the opt-in `CONFIG_MUSE_AVATAR_CALL_PLAYBACK`, a voice call's listening and speaking keep the idle clip playing at a paced rate instead (see [avatar sources](avatar-sources.md)); voice notes still suspend it. Conversion of phone MP4 assets into the supported constrained-baseline stream remains necessary. No camera view, video network listener, anatomical rig or per-frame alpha is added. See [avatar sources and animation constraints](avatar-sources.md).
 
 ### Pixel compiler and common renderer
 

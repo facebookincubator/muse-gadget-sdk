@@ -384,10 +384,21 @@ class WakeWordFirmwareContract(unittest.TestCase):
             self.assertNotIn(name, noise)
             self.assertNotIn(name, app)
         # Every call from the Link side sets it off (wakeword.disable, an owner change).
+        # main/wake_word.c is the screenless boards' glue (as muse_wakeword_glue.c is
+        # the full UI's): it defines the setter, and its one call that can turn
+        # listening on is the USB console's wake.on, as on the full UI.
         main_calls = [line.strip() for path in (ROOT / 'main').glob('*.c*')
+                      if path.name != 'wake_word.c'
                       for line in path.read_text().splitlines()
                       if 'muse_wakeword_set_enabled(' in line]
         self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
+        glue = (ROOT / 'main/wake_word.c').read_text()
+        calls = [line.strip() for line in glue.splitlines() if 'set_enabled(' in line]
+        self.assertEqual(calls, ['static bool set_enabled(bool on) {',
+                                 'void muse_wakeword_set_enabled(bool on) {',
+                                 '(void)set_enabled(on);',
+                                 'return set_enabled(false);',   # wake_word_disable(): wakeword.disable
+                                 'if (line[4] == \'.\' && !set_enabled(!strcmp(line, "wake.on"))) {'])
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()

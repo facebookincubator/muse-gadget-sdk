@@ -64,7 +64,10 @@ menu "ESP32 Device SDK"
             app inside the encrypted pairing session and includes it when it
             refreshes its device token. A token set over serial
             (">sdk_token=mgst_..." on the console, as the web flasher does)
-            is stored in NVS and takes precedence over this one.
+            is stored in NVS and takes precedence over this one. Put it in
+            ~/.config/muse-gadgets/sdkconfig.sdk_token (README.md, Build),
+            not here: tools/board.sh and tools/muse/board.sh replace this
+            value with that file's.
 
     config GADGET_SDK_TOKEN_WARN
         bool "Warn on every build when no SDK token is set"
@@ -587,6 +590,26 @@ menu "ESP32 Device SDK"
             authorization headers, signed URL query parameters, private keys,
             or arbitrary response bodies.
 
+    config HOMEHUB_PAIR_CONFIRM_CONSOLE
+        bool "Test rigs: confirm a Link setup from the serial console"
+        depends on HOMEHUB_DEV_BUILD && !MUSE_ENABLED && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            For automated setup tests on boards without the Muse UI. The
+            console line >pair.confirm does what the setup button's short
+            press does while a Link setup waits for it: the same pairing
+            confirm, with the press taken as now, so it confirms only a
+            prompt already showing. The board prints "@pair.pending" when a
+            confirmation starts waiting and answers "@pair.confirm confirmed",
+            or "@pair.confirm none" when nothing was confirmed (the log says
+            why), as boards with the Muse UI do (tools/mg_confirm.py,
+            mg_ble_client.py setup --confirm-serial). ">crash" is a
+            deliberate panic, as the Muse console's crash word, for the
+            crash-report path. Off by default and in every board profile; a
+            product build (HOMEHUB_DEV_BUILD off) can't select it, and a
+            build with it warns at configure time and logs a test-rig
+            warning at boot. Turn it on only in a test rig's own overlay.
+
     config HOMEHUB_DEVICE_KEY_AUTH
         bool "Device-key authentication (VM-issued keys)"
         default n
@@ -742,6 +765,7 @@ menu "ESP32 Device SDK"
             Seeed reSpeaker Lite shows it on a single RGB LED.
             The Seeed reSpeaker XVF3800 shows it on its 12-LED ring, set
             through I2C by the XVF3800 itself.
+            The FutureProofHomes Satellite1 shows it on its 24-LED ring.
             The reTerminal E1001, E1002 and E1003 show a still status screen on
             their e-paper instead (black and white on the E1001 and E1003,
             six colours on the E1002).
@@ -820,6 +844,10 @@ menu "ESP32 Device SDK"
                 The reSpeaker XVF3800 drives its own 12-LED WS2812 ring; the
                 ESP32-S3 sets the effect, colour and brightness over I2C
                 instead of driving the LEDs directly.
+
+        config HOMEHUB_LED_BACKEND_SATELLITE1
+            bool "FutureProofHomes Satellite1 24-LED ring over RMT (experimental)"
+            depends on IDF_TARGET_ESP32S3
 
         config HOMEHUB_LED_BACKEND_MUSE
             bool "Muse display"
@@ -907,6 +935,7 @@ menu "ESP32 Device SDK"
         depends on HOMEHUB_VOICE
         default HOMEHUB_VOICE_BOARD_VOICE_PE if HOMEHUB_LED_BACKEND_VOICE_RING
         default HOMEHUB_VOICE_BOARD_RESPEAKER_LITE if HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+        default HOMEHUB_VOICE_BOARD_SATELLITE1 if HOMEHUB_LED_BACKEND_SATELLITE1
         default HOMEHUB_VOICE_BOARD_UNSPECIFIED
         help
             Select the exact voice hardware. The Voice PE and reSpeaker Lite
@@ -930,11 +959,39 @@ menu "ESP32 Device SDK"
             bool "Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental)"
             depends on IDF_TARGET_ESP32S3
 
+        config HOMEHUB_VOICE_BOARD_SATELLITE1
+            bool "FutureProofHomes Satellite1 (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config HOMEHUB_VOICE_BOARD_WAVESHARE_154G
             bool "Waveshare ESP32-S3-ePaper-1.54G"
             depends on IDF_TARGET_ESP32S3
 
     endchoice
+
+    config HOMEHUB_WAKE_SPEECH_RMS
+        int "Wake word: speech level (RMS) on this board's mic"
+        depends on MUSE_WAKEWORD_ENABLE && !MUSE_ENABLED
+        range 16 4096
+        default 512
+        help
+            After "Hey Muse", a chunk of mic audio at or above this RMS
+            counts as speech: it starts the note, and the note ends once
+            the level stays below it for the end-of-speech silence. 512 is
+            the SDK's default (MUSE_WAKEWORD_ENERGY_RMS_DEFAULT, about
+            -36 dBFS). Boards whose processed mic channel is quieter set a
+            lower value in their overlay; too high and every wake is
+            dropped as "no speech followed".
+
+    config SATELLITE1_MIC_SLOT_RIGHT
+        bool "Satellite1: read the microphone from the right I2S slot"
+        depends on HOMEHUB_VOICE_BOARD_SATELLITE1
+        default n
+        help
+            The Satellite1's XMOS sends 48 kHz stereo, with its processed
+            voice channel in the left slot (verified on one unit). Flip this
+            only if a unit's turns come back unintelligible and its XMOS
+            firmware puts that channel in the right slot.
 
     config HOMEHUB_SENSECAP_SENSORS
         bool "SenseCAP Indicator air sensors (sensors.read)"

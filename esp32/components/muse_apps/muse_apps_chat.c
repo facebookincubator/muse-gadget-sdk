@@ -46,26 +46,54 @@
  * History: {"ok": true, "result": {"chat_events": [{"role", "display_text",
  * "event_name", "message_id"}, ...]}}. The parser streams: it keeps only the
  * fields the app needs, so a line longer than a frame (the subscription's
- * opening approvals.snapshot, 17 KB or more) passes through unbuffered. */
+ * opening approvals.snapshot, 17 KB or more) passes through unbuffered.
+ *
+ * A reply's text is protocols/test-vectors/reply-text-v1.json's, as the other
+ * readers have it: display_text when it's a string; else, on a final, its
+ * transcript: a transcript string, or the message's own row's non-commentary
+ * text blocks, a line each (the last own row, should it have two; with the
+ * payload naming the message after its transcript, its last assistant row);
+ * content (or text) only when the transcript has no row for the message. An
+ * empty display_text or transcript empties the reply on purpose. Once a reply
+ * is done with text, or emptied on purpose, a live done after it changes
+ * nothing: only its row does. */
 
 #define CHAT_MESSAGES 8         /* limits.chat_messages */
 #define CHAT_TEXT_BYTES 4096    /* limits.chat_text_bytes */
+#define CHAT_KEY_BYTES 72       /* a message's key: its id, cut */
+#define CHAT_ROW_PREFIX "assistant-msg-"   /* MUSE_CHAT_ROW_PREFIX in components/muse/muse_chat_priv.h */
 
 /* What one event or history entry says, as far as the app cares. */
 typedef struct {
     char event[32];             /* "event", or "event_name" */
     char type[16];
     char role[16];
-    char id[72];                /* "message_id", else "id" */
+    char id[72 + 14];           /* "message_id", else "id": a key's 71 bytes after "assistant-msg-" too */
     char activity[24];          /* "activity_code" */
     char status[24];
     uint64_t seq;
     int ready;                  /* "display_text_ready": -1 when absent */
     bool id_is_message_id;
-    int text_rank;              /* 0 none, 1 "text", 2 "content", 3 "display_text" */
+    int text_rank;              /* 0 none, 1 "text", 2 "content", 3 "display_text" (or the transcript's) */
     bool text_cut;
     size_t text_len;
+    /* The transcript: tr_text is its string, or the last own row's reply text, when tr_set; or, read before the
+     * payload named its message (tr_late), the last assistant row's, its own if tr_late_id names the message. */
+    bool tr_set, tr_cut, tr_late;
+    size_t tr_len;
+    char tr_late_id[72 + 14];
+    /* The transcript row being read: its role, id and reply text so far (trow_list: its content is a list). */
+    char trow_role[16];
+    char trow_id[72 + 14];
+    bool trow_list, trow_cut;
+    size_t trow_len;
+    /* The row's content block being read: its type and recipient, and where its text went in trow_text. */
+    char blk_type[16], blk_to[16];
+    bool blk_text, blk_cut;     /* blk_cut: trow_cut before it */
+    size_t blk_from, blk_at;    /* trow_len before it, and where its text starts (after a line break) */
     char text[CHAT_TEXT_BYTES + 1];
+    char tr_text[CHAT_TEXT_BYTES + 1];
+    char trow_text[CHAT_TEXT_BYTES + 1];
 } chat_row_t;
 
 typedef void (*chat_row_fn)(void *ctx, const chat_row_t *row);
@@ -73,7 +101,8 @@ typedef void (*chat_row_fn)(void *ctx, const chat_row_t *row);
 enum {
     K_NONE, K_EVENT, K_TYPE, K_SEQ, K_PAYLOAD, K_ROLE, K_MESSAGE_ID, K_ID,
     K_TEXT, K_CONTENT, K_DISPLAY_TEXT,   /* in rank order */
-    K_ACTIVITY, K_STATUS, K_READY, K_CHAT_EVENTS,
+    K_ACTIVITY, K_STATUS, K_READY, K_CHAT_EVENTS, K_TRANSCRIPT,
+    K_TR_MESSAGES, K_TR_ROLE, K_TR_ID, K_TR_CONTENT, K_TR_TYPE, K_TR_TO, K_TR_TEXT,   /* in a transcript */
 };
 
 typedef struct {
@@ -84,6 +113,7 @@ typedef struct {
     int depth;                  /* containers open */
     uint64_t arrays;            /* bit d: the container at depth d (< 64) is an array */
     int record, payload, list;  /* depths of the record, its payload, and chat_events; 0 none */
+    int tr, tr_msgs, tr_row, tr_content, tr_block;   /* a transcript object, its messages, a row, its content, a block */
     bool want_key;              /* the next string is a key */
     int key;                    /* the key whose value comes next */
     bool in_str, str_key;
@@ -93,6 +123,7 @@ typedef struct {
     size_t key_len;
     bool key_long;
     char *dst;                  /* where a wanted string goes, or NULL */
+    int dst_key;                /* the key it's for */
     size_t dst_cap, dst_len;
     bool dst_cut;
     bool in_scalar;
@@ -138,11 +169,25 @@ static int key_id(const chat_parser_t *p)
     } fields[] = {
         {"role", K_ROLE}, {"message_id", K_MESSAGE_ID}, {"id", K_ID}, {"text", K_TEXT},
         {"content", K_CONTENT}, {"display_text", K_DISPLAY_TEXT}, {"activity_code", K_ACTIVITY},
-        {"status", K_STATUS}, {"display_text_ready", K_READY},
+        {"status", K_STATUS}, {"display_text_ready", K_READY}, {"transcript", K_TRANSCRIPT},
     };
     const char *k = p->keybuf;
     if (!p->record) {
         return !p->lines && !strcmp(k, "chat_events") ? K_CHAT_EVENTS : K_NONE;
+    }
+    if (p->tr) {   /* in a transcript: its rows and their content blocks */
+        if (p->depth == p->tr) {
+            return !strcmp(k, "messages") ? K_TR_MESSAGES : K_NONE;
+        }
+        if (p->depth == p->tr_row) {
+            return !strcmp(k, "role") ? K_TR_ROLE : !strcmp(k, "id") ? K_TR_ID : !strcmp(k, "content") ? K_TR_CONTENT
+                                                                                                         : K_NONE;
+        }
+        if (p->depth == p->tr_block) {
+            return !strcmp(k, "type") ? K_TR_TYPE : !strcmp(k, "recipient") ? K_TR_TO : !strcmp(k, "text") ? K_TR_TEXT
+                                                                                                            : K_NONE;
+        }
+        return K_NONE;
     }
     bool rec = p->depth == p->record;
     if (rec) {
@@ -170,6 +215,7 @@ static void string_start(chat_parser_t *p)
     p->str_key = p->want_key && top_is_object(p);
     p->want_key = false;
     p->dst = NULL;
+    p->dst_key = p->key;
     p->dst_len = 0;
     p->dst_cut = false;
     if (p->str_key) {
@@ -205,6 +251,27 @@ static void string_start(chat_parser_t *p)
             p->dst = r->text;
             p->dst_cap = CHAT_TEXT_BYTES;
         }
+        break;
+    case K_TRANSCRIPT:   /* a transcript string: the reply's text as it is */
+        p->dst = r->tr_text;
+        p->dst_cap = CHAT_TEXT_BYTES;
+        break;
+    case K_TR_ROLE: p->dst = r->trow_role; p->dst_cap = sizeof(r->trow_role) - 1; break;
+    case K_TR_ID: p->dst = r->trow_id; p->dst_cap = sizeof(r->trow_id) - 1; break;
+    case K_TR_TYPE: p->dst = r->blk_type; p->dst_cap = sizeof(r->blk_type) - 1; break;
+    case K_TR_TO: p->dst = r->blk_to; p->dst_cap = sizeof(r->blk_to) - 1; break;
+    case K_TR_TEXT:   /* a block's text, after the row's text so far on a line of its own */
+        if (r->blk_text) {
+            r->trow_len = r->blk_from;   /* a second text: in place of the first */
+            r->trow_cut = r->blk_cut;
+        }
+        r->blk_text = true;
+        r->blk_at = r->trow_len;
+        if (r->blk_at && r->blk_at < CHAT_TEXT_BYTES) {
+            r->trow_text[r->blk_at++] = '\n';   /* no room left for any of its text after it: it's cut */
+        }
+        p->dst = r->trow_text + r->blk_at;
+        p->dst_cap = CHAT_TEXT_BYTES - r->blk_at;
         break;
     default: break;
     }
@@ -278,9 +345,20 @@ static void string_end(chat_parser_t *p)
             p->dst_len = utf8_whole(p->dst, p->dst_len);
         }
         p->dst[p->dst_len] = '\0';
-        if (p->dst == p->row->text) {
-            p->row->text_len = p->dst_len;
-            p->row->text_cut = p->dst_cut;
+        chat_row_t *r = p->row;
+        if (p->dst == r->text) {
+            r->text_len = p->dst_len;
+            r->text_cut = p->dst_cut;
+        } else if (p->dst_key == K_TRANSCRIPT) {
+            r->tr_set = true;
+            r->tr_len = p->dst_len;
+            r->tr_cut = p->dst_cut;
+        } else if (p->dst_key == K_TR_TEXT) {
+            r->trow_len = p->dst_len ? r->blk_at + p->dst_len : r->blk_from;   /* an empty block adds nothing */
+            r->trow_cut |= p->dst_cut;
+            r->trow_text[r->trow_len] = '\0';
+        } else if (p->dst_cut && (p->dst_key == K_TR_TYPE || p->dst_key == K_TR_TO || p->dst_key == K_TR_ROLE)) {
+            p->dst[0] = '\0';   /* cut short: none of the names it's matched against */
         }
         p->dst = NULL;
     }
@@ -392,6 +470,92 @@ static void open_container(chat_parser_t *p, bool array)
     } else if (p->record && key == K_PAYLOAD && p->depth == p->record + 1) {
         p->payload = p->depth;
     }
+    chat_row_t *r = p->row;
+    if (!p->record) {
+        return;
+    }
+    if (key == K_TRANSCRIPT && !array && !p->tr) {
+        p->tr = p->depth;
+        r->tr_set = r->tr_late = false;   /* the last transcript counts */
+    } else if (key == K_TR_MESSAGES && array && p->depth == p->tr + 1) {
+        p->tr_msgs = p->depth;
+    } else if (p->tr_msgs && !array && p->depth == p->tr_msgs + 1) {
+        p->tr_row = p->depth;
+        r->trow_role[0] = r->trow_id[0] = '\0';
+        r->trow_list = r->trow_cut = false;
+        r->trow_len = 0;
+        r->trow_text[0] = '\0';
+    } else if (key == K_TR_CONTENT && array && p->tr_row && p->depth == p->tr_row + 1) {
+        p->tr_content = p->depth;
+        r->trow_list = true;   /* the last content list counts */
+        r->trow_cut = false;
+        r->trow_len = 0;
+        r->trow_text[0] = '\0';
+    } else if (p->tr_content && !array && p->depth == p->tr_content + 1) {
+        p->tr_block = p->depth;
+        r->blk_type[0] = r->blk_to[0] = '\0';
+        r->blk_text = false;
+        r->blk_from = r->trow_len;
+        r->blk_cut = r->trow_cut;
+    }
+}
+
+/* "commentary", in any case. */
+static bool is_commentary(const char *s)
+{
+    static const char want[] = "commentary";
+    for (size_t i = 0; i < sizeof(want); i++) {
+        char c = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] - 'A' + 'a') : s[i];
+        if (c != want[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A message's key, whichever form names it: Muse's row names a reply "assistant-msg-<id>" (the canonical form) where
+ * its live events name it <id>, as the other readers key it (muse_chat_message_key), cut as a key is. False for the
+ * prefix alone, which names none. */
+static bool chat_key(const char *raw, char out[CHAT_KEY_BYTES])
+{
+    if (!strncmp(raw, CHAT_ROW_PREFIX, sizeof(CHAT_ROW_PREFIX) - 1)) {
+        raw += sizeof(CHAT_ROW_PREFIX) - 1;
+        if (!raw[0]) {
+            out[0] = '\0';
+            return false;
+        }
+    }
+    size_t n = 0;
+    while (n < CHAT_KEY_BYTES - 1 && raw[n]) {
+        n++;
+    }
+    memcpy(out, raw, n);
+    out[n] = '\0';
+    return true;
+}
+
+/* A transcript row is read: the message's own row (either form of its id names it), even one with no reply text,
+ * gives the transcript's text, so another message's is never read in its place. */
+static void transcript_row(chat_row_t *r)
+{
+    char own[CHAT_KEY_BYTES], key[CHAT_KEY_BYTES];
+    if (strcmp(r->trow_role, "assistant") || !chat_key(r->trow_id, key)) {
+        return;
+    }
+    bool late = !chat_key(r->id, own) || !own[0];   /* the payload hasn't named its message yet */
+    if (!late && strcmp(key, own)) {
+        return;
+    }
+    r->tr_set = !late && r->trow_list;   /* an own row whose content isn't a list says nothing */
+    r->tr_late = late && r->trow_list;
+    if (late) {
+        memcpy(r->tr_late_id, r->trow_id, sizeof(r->tr_late_id));
+    }
+    if (r->tr_set || r->tr_late) {
+        memcpy(r->tr_text, r->trow_text, r->trow_len + 1);
+        r->tr_len = r->trow_len;
+        r->tr_cut = r->trow_cut;
+    }
 }
 
 static void close_container(chat_parser_t *p)
@@ -399,10 +563,39 @@ static void close_container(chat_parser_t *p)
     if (p->depth <= 0) {
         return;
     }
-    if (p->record && p->depth == p->record) {
+    chat_row_t *r = p->row;
+    if (p->tr_block && p->depth == p->tr_block) {
+        p->tr_block = 0;
+        if (strcmp(r->blk_type, "text") || !r->blk_text || is_commentary(r->blk_to)) {
+            r->trow_len = r->blk_from;   /* not reply text: none of it */
+            r->trow_cut = r->blk_cut;
+            r->trow_text[r->trow_len] = '\0';
+        }
+    } else if (p->tr_content && p->depth == p->tr_content) {
+        p->tr_content = 0;
+    } else if (p->tr_row && p->depth == p->tr_row) {
+        p->tr_row = 0;
+        transcript_row(r);
+    } else if (p->tr_msgs && p->depth == p->tr_msgs) {
+        p->tr_msgs = 0;
+    } else if (p->tr && p->depth == p->tr) {
+        p->tr = 0;
+    } else if (p->record && p->depth == p->record) {
         p->record = p->payload = 0;
+        /* No display_text: on a final, the transcript says; content stands in only when it has no row for it. */
+        bool final = !strcmp(r->event, "message.assistant") || !strcmp(r->event, "delta.message_done");
+        char own[CHAT_KEY_BYTES], key[CHAT_KEY_BYTES];
+        if (r->tr_late && !r->tr_set && chat_key(r->id, own) && own[0] && chat_key(r->tr_late_id, key)) {
+            r->tr_set = !strcmp(own, key);   /* read before its message was named: its own row if the ids agree */
+        }
+        if (final && r->tr_set && r->text_rank < K_DISPLAY_TEXT - K_TEXT + 1) {
+            memcpy(r->text, r->tr_text, r->tr_len + 1);
+            r->text_len = r->tr_len;
+            r->text_cut = r->tr_cut;
+            r->text_rank = K_DISPLAY_TEXT - K_TEXT + 1;
+        }
         if (p->fn) {
-            p->fn(p->ctx, p->row);
+            p->fn(p->ctx, r);
         }
     } else if (p->payload && p->depth == p->payload) {
         p->payload = 0;
@@ -604,9 +797,11 @@ static size_t chat_clean(const char *in, size_t n, char *out)
 /* The messages kept for the app, and what it's told about them. */
 typedef struct {
     int32_t id;                 /* 0: free */
-    char key[72];               /* the VM's message_id, or "" */
+    char key[CHAT_KEY_BYTES];   /* the VM's message_id, or "" */
     int role;                   /* GADGET_ROLE_ */
     bool done, cut;
+    bool persisted;             /* its ready row came: a live done after it doesn't change its text */
+    bool withdrawn;             /* emptied on purpose: only its row gives it text again */
     bool told_text;             /* a CHAT_TEXT is out that the app hasn't read the text since */
     bool dirty;                 /* clean is out of date */
     bool history;               /* from GET /chat/history */
@@ -625,7 +820,11 @@ typedef struct {
     int count;
     int32_t next_id;
     int busy;                   /* -1 until a status says */
-    uint64_t last_seq;
+    /* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+     * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+    uint64_t last_seq, last_user_seq, last_reply_seq;
+    char gone[2][72];           /* replies emptied by their row before any of them was kept: their live events too */
+    unsigned ngone;
     uint32_t conn;
     chat_post_fn post;
     void *post_ctx;
@@ -639,7 +838,9 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
     }
     s->next_id = next_id > 0 ? next_id : 1;
     s->busy = -1;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
+    memset(s->gone, 0, sizeof(s->gone));
+    s->ngone = 0;
     s->conn = 0;
     s->post = post;
     s->post_ctx = ctx;
@@ -649,7 +850,7 @@ static void chat_store_init(chat_store_t *s, int32_t next_id, chat_post_fn post,
 static void chat_store_connected(chat_store_t *s)
 {
     s->conn++;
-    s->last_seq = 0;
+    s->last_seq = s->last_user_seq = s->last_reply_seq = 0;
 }
 
 static bool tell(chat_store_t *s, int what, int value)
@@ -741,7 +942,7 @@ static chat_msg_t *chat_add(chat_store_t *s, int pos, int role, const char *key,
     s->next_id = s->next_id >= 0x7FFFFFF0 ? 1 : s->next_id + 1;
     snprintf(m->key, sizeof(m->key), "%s", key);
     m->role = role;
-    m->done = m->cut = m->told_text = false;
+    m->done = m->cut = m->told_text = m->persisted = m->withdrawn = false;
     m->dirty = true;
     m->history = history;
     m->conn = s->conn;
@@ -832,11 +1033,13 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         if (strcmp(r->type, "event")) {
             return;
         }
+        uint64_t *last = !strcmp(r->event, "message.user") ? &s->last_user_seq
+                         : !strcmp(r->event, "message.assistant") ? &s->last_reply_seq : &s->last_seq;
         if (r->seq) {
-            if (r->seq <= s->last_seq) {
+            if (r->seq <= *last) {
                 return;   /* seen already */
             }
-            s->last_seq = r->seq;
+            *last = r->seq;
         }
     }
     const char *ev = r->event;
@@ -859,14 +1062,18 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
     if (history && !user && !final) {
         return;
     }
-    chat_msg_t *m = r->id[0] ? chat_by_key(s, r->id) : user ? NULL : chat_last_open(s);
+    char id[CHAT_KEY_BYTES];   /* one message whichever form names it */
+    if (!chat_key(r->id, id)) {
+        return;
+    }
+    chat_msg_t *m = id[0] ? chat_by_key(s, id) : user ? NULL : chat_last_open(s);
     int pos = history ? history_pos(s) : s->count;
     if (user) {
         if (!m) {
             if (!chat_visible(r->text, r->text_len)) {
                 return;   /* nothing a gadget can show (a bare attachment) */
             }
-            m = chat_add(s, pos, GADGET_ROLE_USER, r->id, history);
+            m = chat_add(s, pos, GADGET_ROLE_USER, id, history);
             if (!m) {
                 return;
             }
@@ -879,11 +1086,23 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
+    bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
+    bool row = final && !done_ev && ready;   /* the message's own row, not a live event */
+    bool emptied = (row || done_ev) && r->text_rank == 3 && !r->text_len;   /* its display_text or transcript empty */
+    if (!m && id[0]) {
+        bool gone = !strcmp(id, s->gone[0]) || !strcmp(id, s->gone[1]);
+        if (emptied && !gone) {
+            snprintf(s->gone[s->ngone++ % 2], sizeof(s->gone[0]), "%s", id);
+        }
+        if (emptied || (gone && !row)) {
+            return;   /* its live events after its emptied row don't bring it back; only a row with text does */
+        }
+    }
     if (!m) {
         if ((final || append) && !r->text_len) {
             return;
         }
-        m = chat_add(s, pos, GADGET_ROLE_MUSE, r->id, history);
+        m = chat_add(s, pos, GADGET_ROLE_MUSE, id, history);
         if (!m) {
             return;
         }
@@ -898,8 +1117,24 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
-    bool changed = r->text_len && chat_set_text(m, r->text, r->text_len, r->text_cut);
-    bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
+    if (!ready && m->done) {
+        return;   /* once done, only a ready row changes it, whichever form names it */
+    }
+    if (done_ev && m->done && (m->raw_len || m->withdrawn)) {
+        return;   /* done with text, or emptied on purpose: a live done after it is a stale copy */
+    }
+    /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. The row
+     * outranks a live done coming after it, which may carry what streamed. */
+    bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&
+                   chat_set_text(m, r->text, r->text_len, r->text_cut);
+    if (row && (r->text_len || emptied)) {
+        m->persisted = true;   /* a row with text, or emptied on purpose: one with none at all leaves it as it was */
+    }
+    if (emptied && !(done_ev && m->persisted)) {
+        m->withdrawn = true;
+    } else if (row && r->text_len) {
+        m->withdrawn = false;
+    }
     if (ready && (!m->done || changed)) {
         m->done = true;
         tell(s, GADGET_CHAT_DONE, m->id);

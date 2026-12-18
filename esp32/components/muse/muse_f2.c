@@ -25,6 +25,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_private/esp_clk.h"
+#include "mbedtls/platform_util.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -156,7 +157,7 @@ static void nvs_walk(int *entries, int *errors)
         e = nvs_entry_next(&it);
     }
     nvs_release_iterator(it);
-    memset(buf, 0, BUF_LEN);
+    mbedtls_platform_zeroize(buf, BUF_LEN);   /* NVS's values: tokens, Wi-Fi passwords */
     free(buf);
 }
 

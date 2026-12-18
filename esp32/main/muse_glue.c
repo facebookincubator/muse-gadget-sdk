@@ -204,7 +204,7 @@ static bool load_creds(void) {
     }
     portEXIT_CRITICAL(&s_lock);
     if (saved) { network_proxy_wipe(saved, sizeof(s_saved)); free(saved); }
-    memset(pass, 0, sizeof(pass));
+    network_proxy_wipe(pass, sizeof(pass));
     s_linked = config_is_provisioned();
     return changed;
 }
@@ -482,11 +482,11 @@ static bool op_ble_started(void) {
     return ble_server_is_started();
 }
 
-static bool op_hatch_linked(void) {
+static bool op_vm_linked(void) {
     return s_linked;
 }
 
-static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
+static bool op_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                         char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth) {
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // BLE only: its one caller, the Muse session's VM lookup, never runs (no
@@ -496,7 +496,7 @@ static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
     *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };   // set even on failure (muse_link.h)
     return false;
 #else
-    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
+    return s_linked && app_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
                                                 host, host_cap, auth);
 #endif
 }
@@ -546,7 +546,7 @@ static const muse_link_ops_t s_ops = {
     .wifi_scan_results = op_wifi_scan_results,
     .ble_apply = op_ble_apply,
     .ble_started = op_ble_started,
-    .hatch_linked = op_hatch_linked,
+    .vm_linked = op_vm_linked,
     .token_stored = config_is_provisioned,   // the device token Link setup stored (else "Not set up")
     .set_up_or_unreadable = config_set_up_or_unreadable,
     .setup_gate_take = app_setup_gate_take,
@@ -555,7 +555,7 @@ static const muse_link_ops_t s_ops = {
     .sdk_token_set = op_sdk_token_set,
     .sdk_token_changed = op_sdk_token_changed,
     .sdk_token_fp = op_sdk_token_fp,
-    .hatch_vm = op_hatch_vm,
+    .vm_credentials = op_vm_credentials,
     .talk_press = op_talk_press,
     .confirm_dismiss = app_dismiss_pairing_prompt,
     .reset_setup = op_reset_setup,
@@ -635,7 +635,7 @@ static bool save_saved(uint32_t pending, int64_t *next_try) {
         // Link's boot scan may have seen it where Muse's list hadn't.
         app_wifi_set_credentials(ssid, pass, hidden && !wifi_mgr_cached_scan_has(ssid));
     }
-    memset(pass, 0, sizeof(pass));
+    network_proxy_wipe(pass, sizeof(pass));
     if (n_gone) {
         wifi_ap_record_t ap;
         bool on = wifi_mgr_is_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;

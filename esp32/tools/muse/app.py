@@ -20,10 +20,12 @@
     python3 tools/muse/app.py [--port PORT] --vm PATH      run an app from the VM, over Noise, as
                                                            app.run does: its folder
                                                            (workspace/gadgets/apps/clock) or a .wasm file
-    python3 tools/muse/app.py [--port PORT] --put PATH APP write APP to PATH on the VM through the board,
-                                                           in an app's folder (workspace/gadgets/apps/NAME);
-                                                           a PATH not ending in .wasm is that folder, and
-                                                           APP goes in as PATH/app.wasm
+    python3 tools/muse/app.py [--port PORT] --put PATH FILE write FILE to PATH on the VM through the board,
+                                                           in an app's folder (workspace/gadgets/apps/NAME):
+                                                           an app (a .wasm file or its folder) goes in as
+                                                           PATH/app.wasm unless PATH ends in .wasm; any other
+                                                           file (a sound, an image) goes in under its own name
+                                                           when PATH is the app's folder, else at PATH
     python3 tools/muse/app.py [--port PORT] --install PATH [--id ID] [--name NAME] [--icon GLYPH] [--color COLOUR]
                                                            install an app from the VM, as app.install does:
                                                            what isn't given comes from its manifest
@@ -98,6 +100,11 @@ def send(board, data, put=None, install=None, file=None):
     """Uploads data; then runs it, or with put writes it to that path on the VM, or with
     install ("[ID[:ICON:COLOR]] [NAME]") installs it, or with file keeps it as that file
     on the gadget."""
+    # Each name ends up in one console line: refuse a line break in it before anything is uploaded (the board
+    # would take what follows it as a command of its own; Board.write_line refuses it too, but only at the end).
+    for name in (put, install, file):
+        if name and ("\r" in name or "\n" in name):
+            raise BoardError("%r has a line break, which the console would take as two commands" % name)
     text = base64.b64encode(data).decode()
     f = command(board, "app.begin")
     if not f.get("ok"):
@@ -125,6 +132,21 @@ def send(board, data, put=None, install=None, file=None):
         return answer(board, 30)
     board.write_line("app=" + pieces[-1])
     return answer(board, 30)
+
+
+APPS_DIR = "workspace/gadgets/apps/"
+
+
+def put_path(path, local):
+    """Where --put writes local: an app (a .wasm file or an app's folder) as PATH/app.wasm unless PATH names the
+    .wasm; any other file under its own name in PATH when PATH is an app's folder (workspace/gadgets/apps/NAME),
+    else at PATH as given."""
+    if os.path.isdir(local) or local.endswith(".wasm"):
+        return path if path.endswith(".wasm") else path.rstrip("/") + "/app.wasm"
+    rest = path[len(APPS_DIR):] if path.startswith(APPS_DIR) else None
+    if path.endswith("/") or (rest is not None and "/" not in rest.rstrip("/")):
+        return path.rstrip("/") + "/" + os.path.basename(local)
+    return path
 
 
 def fetch_api(board, out=None, lvgl=False):
@@ -192,7 +214,8 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--vm", metavar="PATH", help="an app's folder or a .wasm file on the VM, as app.run takes it")
     ap.add_argument("--put", metavar="PATH",
-                    help="write APP to PATH on the VM, in an app's folder (workspace/gadgets/apps/NAME), instead of running it")
+                    help="write APP (or any file: a sound, an image) to PATH on the VM, in an app's folder "
+                         "(workspace/gadgets/apps/NAME), instead of running it")
     ap.add_argument("--install", metavar="PATH", help="install an app from the VM (its folder or a .wasm file)")
     ap.add_argument("--install-file", metavar="APP", help="install an app from this machine, over USB")
     ap.add_argument("--id", help="with --install or --install-file: its id (else its manifest's name)")
@@ -216,7 +239,7 @@ def main():
     ap.add_argument("--lvgl-api", action="store_true", help="fetch LVGL's own API (lvgl.capabilities.json)")
     ap.add_argument("--out", metavar="FILE", help="with --api or --lvgl-api: write the joined parts here")
     ap.add_argument("--event", metavar="TYPE,A,B", help="hand the app an input event")
-    ap.add_argument("app", nargs="?", metavar="APP", help="a .wasm file or an app's folder")
+    ap.add_argument("app", nargs="?", metavar="APP", help="a .wasm file or an app's folder (with --put, any file)")
     args = ap.parse_args()
     actions = [bool(args.app and not args.put), bool(args.vm), bool(args.put), args.stop, args.status, args.logs,
                args.api, args.lvgl_api, bool(args.event), bool(args.install), bool(args.install_file), bool(args.run),
@@ -283,9 +306,7 @@ def main():
             elif args.file_remove:
                 f = command(board, "files.remove=" + word(args.file_remove, 96), 10)
             else:
-                put = args.put
-                if put and not put.endswith(".wasm"):
-                    put = put.rstrip("/") + "/app.wasm"
+                put = put_path(args.put, args.app) if args.put else None
                 with open(app_file(args.app), "rb") as fh:
                     f = send(board, fh.read(), put)
     except (BoardError, OSError) as e:

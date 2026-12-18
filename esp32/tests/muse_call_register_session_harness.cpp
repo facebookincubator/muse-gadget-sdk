@@ -38,6 +38,7 @@
 #include "muse_options.h"
 
 #define CONFIG_MUSE_REALTIME_VOICE 1
+#define CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER 1
 #define CONFIG_MUSE_RESEND_NOTES 0
 #define MALLOC_CAP_SPIRAM 0
 #define MALLOC_CAP_8BIT 0
@@ -166,6 +167,7 @@ struct conn_t {
 static conn_t s_conn;
 static bool s_connected;
 static struct { char vm_id[48]; } s_vm = { "vm-test" };
+static char s_host[64] = "muse.example.test";   /* the session's server */
 
 static bool flush_outbound(conn_t *, bool *wrote = nullptr)
 {
@@ -190,7 +192,7 @@ struct turn_t {
 static turn_t s_turn;
 enum mark_t { M_ACK };
 static void mark(mark_t) {}
-static void emit(muse_hatch_ev_t, const char *) {}
+static void emit(muse_chat_ev_t, const char *) {}
 static int s_fails;
 static void turn_fail(const char *) { s_fails++; }
 static bool s_option_sending;
@@ -208,7 +210,7 @@ static bool muse_voice_call_busy() { return s_busy; }
 static void muse_voice_call_disconnected() {}
 static void muse_voice_call_data(int64_t, const uint8_t *, size_t) {}
 static void muse_voice_call_stream_end(int64_t, bool, int) {}
-static size_t muse_settings_hatch_token_len() { return 0; }
+static size_t muse_settings_device_token_len() { return 0; }
 static void on_event(cJSON *) {}
 static void on_dictation_line(cJSON *) {}
 static void on_dictation_end(bool) {}
@@ -248,6 +250,16 @@ static bool ensure_connected()
 #include "session_head.inc"   /* constants, kind_t, stream_t */
 
 static void tts_end(stream_t *, bool) {}
+/* The ack's ids (the session's take_ack also judges the replies held before it, which this harness has none of). */
+static void take_ack(cJSON *obj)
+{
+    const char *keys[] = { "message_id", "reply_to_message_id" };
+    for (int k = 0; k < 2; k++) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(obj, keys[k]));
+        if (id) strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
+    }
+    s_turn.acked = true;
+}
 
 #include "session.inc"        /* the streams, open_stream(), disconnect(), dispatch, on_chat_ack(), cr_*, register */
 
@@ -284,9 +296,9 @@ static struct {
     std::deque<std::string> later;
 } P;
 
-static char *p_message(const char *vm_id, char id[MUSE_CR_ID_MAX])
+static char *p_message(const char *host, const char *vm_id, char id[MUSE_CR_ID_MAX])
 {
-    CHECK(!strcmp(vm_id, "vm-test"));
+    CHECK(!strcmp(host, "muse.example.test") && !strcmp(vm_id, "vm-test"));   /* the session's server and VM */
     snprintf(id, MUSE_CR_ID_MAX, "reg-%d", ++P.registers);
     std::string json = std::string("{\"type\":\"req\",\"id\":\"") + id +
                        "\",\"method\":\"link.register\",\"params\":{\"node_id\":\"gadget-abc123\","
@@ -462,7 +474,7 @@ static void run(int64_t ms, int64_t step = 10)
 static void setup()
 {
     for (auto &s : s_streams) {
-        s.line = static_cast<char *>(malloc(NDJSON_LINE_MAX));   /* as muse_hatch_start() does, once */
+        s.line = static_cast<char *>(malloc(NDJSON_LINE_MAX));   /* as muse_chat_start() does, once */
         s.cap = NDJSON_LINE_MAX;
     }
     muse_call_register_set_platform(&s_platform);

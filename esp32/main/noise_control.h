@@ -101,6 +101,14 @@ bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
 
 void noise_ctrl_disconnect(void);
 
+// A setup that stops BLE starts its VM session once BLE is down (app.c, shutdown_ble_task): the BLE stack and the
+// session's TLS, WebSocket and Noise buffers don't fit in internal RAM together. After noise_ctrl_hold_start(),
+// noise_ctrl_connect() only records the session (no task, stack or TLS yet); noise_ctrl_release_start() starts it,
+// and a held start nobody lets go starts by itself NOISE_CTRL_START_HOLD_MAX_MS after its connect.
+#define NOISE_CTRL_START_HOLD_MAX_MS 3000
+void noise_ctrl_hold_start(void);
+void noise_ctrl_release_start(void);
+
 // noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
 // noise_ctrl_reconnect() then has nothing to start.
 void noise_ctrl_forget(void);
@@ -210,7 +218,7 @@ void noise_ctrl_user_action(void);
 // affects the control session. Up to 3 run at once; queued body bytes are
 // capped (4 KB without PSRAM, 16 KB with it), and one send of more than 8 KB
 // (4 KB on Muse boards without PSRAM and the CYD, 2 KB on the Cardputer ADV
-// and AI Passport) can't be framed and ends that request. Each response frame
+// and v1.1 and AI Passport) can't be framed and ends that request. Each response frame
 // has to fit the session's inbound buffer (12 KB, 17 KB on Muse boards without
 // PSRAM and the CYD): a larger one ends the whole session, which reconnects,
 // and the request with NOISE_CTRL_REQ_TOO_LARGE. Ask for responses that stay

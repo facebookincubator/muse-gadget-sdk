@@ -20,7 +20,7 @@
     python3 tools/muse/chat.py [--port PORT] --status       the board's state, as JSON
 
 The board posts the text to your Muse as a typed turn and streams the reply
-back over its console (muse_hatch_text_turn in components/muse/muse_chat.h),
+back over its console (muse_chat_text_turn in components/muse/muse_chat.h),
 so this machine needs no token or network setup. Boards with PSRAM (s3,
 s3-18, s3-216, s3-206, aipi, sticks3, stopwatch, cores3, watcher, plus2, jc3248w535, lcd7, rorolee) can
 do it; the C6 can't. The Watcher needs firmware with MUSE_CONSOLE_UART, and its
@@ -71,7 +71,7 @@ def pick_port():
 
 
 def escape(data):
-    """A message's bytes as one console line's worth: muse_hatch_unescape undoes it."""
+    """A message's bytes as one console line's worth: muse_chat_unescape undoes it."""
     return data.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r").replace(b"\t", b"\\t")
 
 

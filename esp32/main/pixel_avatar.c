@@ -31,6 +31,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/base64.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -218,15 +219,15 @@ static owner_result_t owner_key_read(uint8_t out[32]) {
 #endif
         ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);
     }
-    if(ok) {muse_settings_hatch_host(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
-    if(ok) {muse_settings_hatch_vm(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
-    if(ok) {muse_settings_hatch_token(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_server_host(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_vm_id(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
+    if(ok) {muse_settings_device_token(value);ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);}
     if(ok) {
         value[0]=0;config_get_str("avatar_vm",value,OWNER_TEXT_MAX);
         ok=!mbedtls_md_update(&md,(const uint8_t *)value,strlen(value)+1);
     }
     if(ok)ok=!mbedtls_md_finish(&md,out);
-    memset(value,0,OWNER_TEXT_MAX);heap_caps_free(value);mbedtls_md_free(&md);
+    mbedtls_platform_zeroize(value,OWNER_TEXT_MAX);heap_caps_free(value);mbedtls_md_free(&md);
     /* The worker also rejects an epoch change, so even a journal that opened
      * and closed entirely within this probe cannot publish its old snapshot. */
     return ok && owner_journals_closed()?OWNER_VALID:OWNER_UNAVAILABLE;
@@ -266,12 +267,14 @@ const muse_pixel_avatar_t *muse_pixel_avatar_acquire(void) {
     if(model)model->refs++;
     portEXIT_CRITICAL(&s_guard);return model?&model->view:NULL;
 }
-static model_t *new_model(uint8_t *bytes,size_t size,const uint8_t owner[32]) {
-    muse_pixel_pack_t parsed;
-    if(!muse_pixel_pack_parse(bytes,size,&parsed))return NULL;
+/* The pack is parsed straight into its PSRAM model (about 1.1 KB: never on the console's or worker's stack).
+ * *invalid: the bytes aren't a pack, as against no memory for the model. */
+static model_t *new_model(uint8_t *bytes,size_t size,const uint8_t owner[32],bool *invalid) {
+    *invalid=false;
     model_t *model=heap_caps_calloc(1,sizeof(*model),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!model)return NULL;
-    model->view.pack=parsed;model->view.revision=atomic_fetch_add(&s_revision,1)+1;model->refs=1;memcpy(model->owner,owner,32);return model;
+    if(!muse_pixel_pack_parse(bytes,size,&model->view.pack)) {*invalid=true;heap_caps_free(model);return NULL;}
+    model->view.revision=atomic_fetch_add(&s_revision,1)+1;model->refs=1;memcpy(model->owner,owner,32);return model;
 }
 static void put32(uint8_t *p,uint32_t v) {for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
 static uint32_t get32(const uint8_t *p) {return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
@@ -334,8 +337,9 @@ static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
         read=!io && got==size && extra==EOF && get32(header+44)==muse_pixel_pack_crc(bytes,size);
     }
     clip_back(aside);
-    muse_pixel_pack_t pack;bool valid=read && muse_pixel_pack_parse(bytes,size,&pack);
-    fclose(f);files_done();model_t *model=valid?new_model(bytes,size,owner):NULL;
+    fclose(f);files_done();
+    bool invalid=false;model_t *model=read?new_model(bytes,size,owner,&invalid):NULL;
+    bool valid=read && !invalid;
     *absent=!io && (!ok || (bytes && !valid));
     if(*absent) {
         say_no_pack(!header_ok?"a damaged file (its header)":memcmp(header+8,owner,32)?
@@ -749,12 +753,11 @@ static bool begin(size_t size,const uint8_t source[32]) {
     return ok;
 }
 static bool commit(void) {
-    upload_lock();muse_pixel_pack_t pack;
+    upload_lock();
     if(s_upload && esp_timer_get_time()>s_upload_deadline)upload_release();   /* expired: whatever polled or not */
-    bool ok=s_upload && s_upload_offset==s_upload_size && current_upload() && !busy() &&
-        muse_pixel_pack_parse(s_upload,s_upload_size,&pack) && !memcmp(pack.source_key,s_upload_identity,32);
-    model_t *model=ok?new_model(s_upload,s_upload_size,s_upload_owner):NULL;
-    ok=model && cache_lock();
+    bool ok=s_upload && s_upload_offset==s_upload_size && current_upload() && !busy();
+    bool invalid=false;model_t *model=ok?new_model(s_upload,s_upload_size,s_upload_owner,&invalid):NULL;
+    ok=model && !memcmp(model->view.pack.source_key,s_upload_identity,32) && cache_lock();
     if(ok) {
         ok=cache_save_locked(s_upload,s_upload_size,s_upload_owner,s_upload_epoch);
         if(ok) {

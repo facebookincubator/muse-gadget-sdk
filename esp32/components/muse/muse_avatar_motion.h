@@ -29,6 +29,9 @@ bool muse_avatar_motion_yield(bool yield);
  * otherwise yields only then, so a clip isn't stopped for what still
  * wouldn't fit. */
 bool muse_avatar_motion_frees(size_t need);
+/* Whether the clip worker is running: holding its stack and the decoder's
+ * small blocks in main SRAM, which a yield gives back. */
+bool muse_avatar_motion_playing(void);
 /* While a yield holds playback off: let go of the frame it kept on screen
  * (the still shows until playback resumes), for a caller whose attempt that
  * frame leaves short of room. True if there was one. */

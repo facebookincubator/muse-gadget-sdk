@@ -62,6 +62,7 @@ FUNCTIONS = (
     "static bool setup_unpair_keeping_network(",
     "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
+    "static void setup_committed(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -73,6 +74,7 @@ FUNCTIONS = (
     "static bool setups_own_credentials(",
     "static void handle_device_token_revoked_unlocked(",
     "static void note_device_token_refused_unlocked(",
+    "static void note_device_token_refresh_unanswered_unlocked(",
     "static void defer_unpair_after_revocation(",
     "static bool mint_and_store_device_tokens_unlocked(",
     "static bool accept_pairing_credentials(",
@@ -145,7 +147,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
 
         defines = "\n".join(m.group(0) for m in re.finditer(
             r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|VM_WAKE_\w+|WIFI_CONNECT_TIMEOUT_MS|"
-            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
+            r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|SETUP_STOPS_BLE|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} setup_reset_scope_t;$", app, re.MULTILINE

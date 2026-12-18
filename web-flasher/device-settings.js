@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Reads a Muse board's settings over its USB console and changes five of
-// them, for the "Device settings" card. It speaks the console's existing
+// Reads a Muse board's settings over its USB console and changes the ones
+// below, for the "Device settings" card. It speaks the console's existing
 // commands (esp32/components/muse/muse_input.c, muse_ble.c): ">status"
-// answers "@status {json}", and ">key=value" logs "cmd key=value -> ok".
-// Only boards with the full Muse UI have that console.
+// answers "@status {json}", ">key=value" logs "cmd key=value -> ok", and
+// ">wake.on" / ">wake.off" answer "@wake {json}". Boards with the full Muse
+// UI have that console; the screenless voice boards with a wake word answer
+// ">status" and the wake words only (esp32/main/wake_word.c).
 //
-// It sends nothing but ">status" and the five settings below, each checked
-// here first: never Wi-Fi, pairing or token commands (the SDK token goes
-// through sdk-token.js).
+// It sends nothing but ">status" and the settings below, each checked here
+// first: never Wi-Fi, pairing or token commands (the SDK token goes through
+// sdk-token.js).
 
 import { SECRET_KEY_PATTERN } from "./flasher-core.js";
 import { LocalizedError, hasString, t } from "./i18n.js";
@@ -34,13 +36,24 @@ export class DeviceSettingsError extends LocalizedError {
 }
 
 // The firmware's own ranges (muse_ble.c run_command(); MUSE_MIC_GAIN_MAX).
+// A board shows the settings its status reports: the full UI's five in
+// "device", and "wake_word" beside it where the board has a wake word
+// (changed with its own console words, not "key=value").
 export const SETTINGS = Object.freeze({
   brightness: Object.freeze({ min: 10, max: 100 }),
   sleep: Object.freeze({ min: 0, max: 3600 }),
   volume: Object.freeze({ min: 0, max: 100 }),
   speaker: Object.freeze({ boolean: true }),
   mic_gain: Object.freeze({ min: 0, max: 36 }),
+  wake_word: Object.freeze({ boolean: true, top: true, on: "wake.on", off: "wake.off" }),
 });
+
+// The setting's value in a status, or undefined when the board doesn't have it.
+export function settingValue(status, key) {
+  if (!Object.hasOwn(SETTINGS, key)) return undefined;
+  const from = SETTINGS[key].top ? status : status?.device;
+  return from && Object.hasOwn(from, key) ? from[key] : undefined;
+}
 
 // The lowest brightness the gadget takes: its own floor when its status
 // reports one (brightness_min, 1-100: CONFIG_MUSE_BRIGHTNESS_FLOOR), else 10.
@@ -75,13 +88,18 @@ export function parseStatus(line) {
   if (typeof status?.board !== "string" || !status.device || typeof status.device !== "object") {
     throw new DeviceSettingsError("STATUS");
   }
+  let settings = 0;
   for (const key of Object.keys(SETTINGS)) {
+    const value = settingValue(status, key);
+    if (value === undefined) continue;
     try {
-      validateSetting(key, status.device[key], status);
+      validateSetting(key, value, status);
     } catch {
       throw new DeviceSettingsError("STATUS");
     }
+    settings++;
   }
+  if (!settings) throw new DeviceSettingsError("STATUS");
   return status;
 }
 
@@ -156,7 +174,10 @@ export class DeviceSettingsSession {
   }
 
   // Opens the port and reads the status. Opening can restart the gadget, so
-  // ">status" goes again until it answers, for up to `readyTimeout` ms.
+  // ">status" goes again until it answers, for up to `readyTimeout` ms: once
+  // for each 2.5 s of it, the last taking what's left. How many is fixed up
+  // front, not by what the clock reads when a timer fires (one can fire a
+  // little early, which would send another query in the last millisecond).
   async connect({ readyTimeout = 18000 } = {}) {
     try {
       this.opening = this.port.open({ baudRate: 115200 });
@@ -179,13 +200,16 @@ export class DeviceSettingsSession {
       this.online = true;
       this.reading = this.readLoop();
       const deadline = Date.now() + readyTimeout;
-      do {
+      // (one query for a wait that isn't a positive number)
+      const queries = readyTimeout > 0 && Number.isFinite(readyTimeout) ? Math.ceil(readyTimeout / 2500) : 1;
+      for (let n = 1; n <= queries; n++) {
         try {
-          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now())));
+          return await this.query(Math.min(2500, Math.max(1, deadline - Date.now() || 1)));
         } catch (error) {
           if (error.code !== "TIMEOUT" || !this.online) throw error;
         }
-      } while (Date.now() < deadline);
+        if (Date.now() >= deadline) break;   // (a late clock ends the wait sooner; nothing makes it send more)
+      }
       throw new DeviceSettingsError("CONNECT_TIMEOUT");
     } catch (error) {
       await this.close().catch(() => {});
@@ -273,21 +297,38 @@ export class DeviceSettingsSession {
   // Changes one setting, then reads the status back to check it took.
   set(key, value) {
     const wire = validateSetting(key, value, this.status);
+    const rule = SETTINGS[key];
     return this.enqueue(async () => {
-      const command = `${key}=${wire}`;
-      const prefix = `cmd ${command} -> `;
-      // The console answers a setting only in its INFO log line; a quieter log
-      // level times out here, never reports a false success.
-      await this.request(command, (line) => {
-        const at = line.indexOf(prefix);
-        if (at < 0) return null;
-        if (line.slice(at + prefix.length).trim() !== "ok") {
-          throw new DeviceSettingsError("REJECTED");
-        }
-        return true;
-      });
+      if (rule.on) {
+        // The wake word's own words, answered with its state.
+        await this.request(value ? rule.on : rule.off, (line) => {
+          const at = line.indexOf("@wake ");
+          if (at < 0) return null;
+          let wake;
+          try {
+            wake = JSON.parse(line.slice(at + 6));
+          } catch {
+            wake = null;
+          }
+          if (wake?.enabled !== value) throw new DeviceSettingsError("REJECTED");
+          return true;
+        });
+      } else {
+        const command = `${key}=${wire}`;
+        const prefix = `cmd ${command} -> `;
+        // The console answers a setting only in its INFO log line; a quieter log
+        // level times out here, never reports a false success.
+        await this.request(command, (line) => {
+          const at = line.indexOf(prefix);
+          if (at < 0) return null;
+          if (line.slice(at + prefix.length).trim() !== "ok") {
+            throw new DeviceSettingsError("REJECTED");
+          }
+          return true;
+        });
+      }
       const status = (this.status = await this.request("status", parseStatus));
-      if (status.device[key] !== value) {
+      if (settingValue(status, key) !== value) {
         throw new DeviceSettingsError("READBACK");
       }
       return status;

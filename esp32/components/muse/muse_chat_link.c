@@ -15,7 +15,7 @@
  */
 
 /*
- * Muse chat turns on boards without PSRAM (CONFIG_MUSE_HATCH=n). There's no room
+ * Muse chat turns on boards without PSRAM (CONFIG_MUSE_VOICE_SESSION=n). There's no room
  * for a second TLS and Noise connection or for MP3 decoding, so turns ride
  * Home Link's own session (muse_link_req_*) and replies are text only:
  * A live POST /chat/subscribe receives NDJSON replies while POST /chat/stream
@@ -86,6 +86,7 @@ typedef struct {
     char event[24];
     char msg[80];
     char reply_to[80];
+    char after[80];     /* a reply naming no request: the user row it followed (its stream's, at its start) */
     char text[TEXT_MAX];
 } row_t;
 
@@ -95,7 +96,7 @@ typedef enum { T_IDLE, T_TALKING, T_ACK, T_REPLY } phase_t;
 
 typedef struct {
     char text[EV_TEXT];
-    muse_hatch_ev_t type;
+    muse_chat_ev_t type;
 } ev_t;
 
 static SemaphoreHandle_t s_rx_lock;
@@ -148,10 +149,58 @@ static void ids_remove(char (*ids)[80], unsigned n, const char *id)
 #define id_in(ids, id) ids_in((ids), sizeof(ids) / sizeof((ids)[0]), (id))
 #define id_add(ids, id) ids_add((ids), sizeof(ids) / sizeof((ids)[0]), (id))
 #define id_remove(ids, id) ids_remove((ids), sizeof(ids) / sizeof((ids)[0]), (id))
-static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
+/* Rows are numbered in the chat's order, apart from live events, and Muse's row keeps the number
+ * it took when it started, so a newer user row can come first: each of the three keeps its own. */
+static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
+/* The newest user row (any, before the ACK names it): a reply naming no request after another message's row may
+ * be its answer. */
+static char s_user_row[80];
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
+/* The last replies naming no request taken for another message's: so are their pieces. */
+static char s_declined[4][80];
+static unsigned s_declines;
+/* The last reply rows that named a request, as many as are shown: a later event of the same message naming none
+ * names it too. */
+static struct {
+    char msg[80], reply_to[80];
+} s_named[LINK_IDS];
+static unsigned s_nameds;
+/* Streams a newer one replaced, with the request each named and the user row each followed: their later pieces keep
+ * them, and the ACK judges the ones naming no request too. */
+static struct {
+    char msg[80], after[80], reply_to[80];
+} s_displaced[2];
+static unsigned s_displaces;
+
+static bool declined(const char *msg)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!strcmp(msg, s_declined[i])) return true;
+    }
+    return false;
+}
+
+/* The last replies taken for the note, as many as are shown: a later row of one naming no request is still ours (its
+ * withdrawal too). */
+static char s_owned[LINK_IDS][80];
+
+static bool owned(const char *msg)
+{
+    return msg[0] && id_in(s_owned, msg);
+}
+
+static bool own(const char *msg)
+{
+    if (msg[0]) id_add(s_owned, msg);
+    return true;
+}
+
+static void decline(const char *msg)
+{
+    strlcpy(s_declined[s_declines++ % 4], msg, sizeof(s_declined[0]));
+}
 
 /* Voice task only. */
 static struct {
@@ -553,19 +602,32 @@ static bool parse_event(const char *data, size_t len)
     return !payload.p || parse_row(&payload, &s_row, NULL);
 }
 
+static bool ours(const char *msg)
+{
+    return !strcmp(msg, s_note_id) || !strcmp(msg, s_parent_id);
+}
+
 static bool related(const row_t *row)
 {
     if (!strcmp(row->event, "message.user")) {
-        return !s_note_id[0] || !strcmp(row->msg, s_note_id) || !strcmp(row->msg, s_parent_id);
+        return !s_note_id[0] || ours(row->msg);
     }
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
+        if (owned(row->msg)) return true;
+        /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
+        if (declined(row->msg)) return false;
+        if (row->after[0] && !ours(row->after)) {
+            decline(row->msg);
+            return false;
+        }
         /* After overflow, parentless events must match a correlated delta. */
-        return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
+        bool ok = !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
+        return ok && own(row->msg);
     }
-    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return true;
+    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return own(row->msg);
     muse_chat_reject(&s_rejected, row->msg);
     return false;
 }
@@ -583,10 +645,35 @@ static void text_append(char *out, size_t cap, const char *text)
 }
 
 /* Called with the receive lock held; never waits on the voice task. */
+/* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
+ * whatever it showed of it. */
+static void take_back(const char *msg)
+{
+    id_remove(s_queued, msg);   /* taken back: not shown any more */
+    for (unsigned i = 0; i < s_pending_count; i++) {
+        if (!strcmp(s_pending[i].msg, msg)) {
+            bool fresh = s_pending[i].fresh;
+            memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+            s_pending_count--;
+            if (fresh) return;   /* never shown: nothing for the voice task to take back */
+            break;
+        }
+    }
+    for (unsigned i = 0; i < s_retract_count; i++) {
+        if (!strcmp(s_retract[i], msg)) return;
+    }
+    if (s_retract_count == LINK_IDS) {
+        memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
+        s_retract_count--;
+    }
+    strlcpy(s_retract[s_retract_count++], msg, sizeof(s_retract[0]));
+}
+
 static void subscription_event(void)
 {
-    uint64_t *last = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "message.user") ? &s_last_row_seq
-                                                                                                     : &s_last_seq;
+    bool full = !strcmp(s_row.event, "message.assistant");
+    bool user = !strcmp(s_row.event, "message.user");
+    uint64_t *last = user ? &s_last_user_seq : full ? &s_last_reply_seq : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
@@ -599,17 +686,54 @@ static void subscription_event(void)
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
-    bool full = !strcmp(s_row.event, "message.assistant");
-    bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
-    if (!related(&s_row)) return;
+    if (user) {
+        strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+    } else {
+        /* A stream's pieces carry its start's request, and one naming none is judged (against the ACK, when it
+         * comes) by the user row before its start. */
+        bool streaming = !strcmp(s_row.msg, s_delta.msg);
+        if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
+        for (unsigned i = 0; !s_row.reply_to[0] && i < LINK_IDS; i++) {   /* the request its row named, a textless one too */
+            if (!strcmp(s_row.msg, s_named[i].msg)) strlcpy(s_row.reply_to, s_named[i].reply_to, sizeof(s_row.reply_to));
+        }
+        if (!strcmp(s_row.event, "message.assistant") && s_row.reply_to[0]) {
+            bool known = false;
+            for (unsigned i = 0; i < LINK_IDS; i++) known |= !strcmp(s_row.msg, s_named[i].msg);
+            if (!known) {
+                unsigned n = s_nameds++ % LINK_IDS;
+                strlcpy(s_named[n].msg, s_row.msg, sizeof(s_named[n].msg));
+                strlcpy(s_named[n].reply_to, s_row.reply_to, sizeof(s_named[n].reply_to));
+            }
+        }
+        const char *after = streaming ? s_delta.after : s_user_row;
+        for (int i = 0; !streaming && s_row.msg[0] && i < 2; i++) {
+            if (!strcmp(s_row.msg, s_displaced[i].msg)) {   /* a stream a newer one replaced */
+                after = s_displaced[i].after;
+                if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_displaced[i].reply_to, sizeof(s_row.reply_to));
+            }
+        }
+        strlcpy(s_row.after, after, sizeof(s_row.after));
+    }
+    if (!related(&s_row)) {
+        /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
+        return;
+    }
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
      * streaming). */
     if ((start || append) && (id_in(s_gone, s_row.msg) || id_in(s_queued, s_row.msg))) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
+            if (s_delta.msg[0]) {
+                unsigned d = s_displaces++ % 2;
+                strlcpy(s_displaced[d].msg, s_delta.msg, sizeof(s_displaced[d].msg));
+                strlcpy(s_displaced[d].after, s_delta.after, sizeof(s_displaced[d].after));
+                strlcpy(s_displaced[d].reply_to, s_delta.reply_to, sizeof(s_displaced[d].reply_to));
+            }
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
+            strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
         if (append && !s_delta.emptied) {   /* not after its row emptied it */
@@ -642,25 +766,7 @@ static void subscription_event(void)
     if (!s_row.text[0]) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
-        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
-        id_remove(s_queued, s_row.msg);   /* taken back: not shown any more */
-        for (unsigned i = 0; i < s_pending_count; i++) {
-            if (!strcmp(s_pending[i].msg, s_row.msg)) {
-                bool fresh = s_pending[i].fresh;
-                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
-                s_pending_count--;
-                if (fresh) return;   /* never shown: nothing for the voice task to take back */
-                break;
-            }
-        }
-        for (unsigned i = 0; i < s_retract_count; i++) {
-            if (!strcmp(s_retract[i], s_row.msg)) return;
-        }
-        if (s_retract_count == LINK_IDS) {
-            memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
-            s_retract_count--;
-        }
-        strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        if (s_row.emptied && !user && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
         return;
     }
     s_row.fresh = !user && !id_in(s_queued, s_row.msg);
@@ -747,9 +853,14 @@ static void rx_clear(rx_t *rx)
         rx->body = NULL;
         s_skipped_big = false;
         s_pending_count = 0;
-        s_last_seq = s_last_row_seq = 0;
+        s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
+        s_user_row[0] = 0;
         s_note_id[0] = s_parent_id[0] = 0;
+        memset(s_declined, 0, sizeof(s_declined));
+        memset(s_owned, 0, sizeof(s_owned));
+        memset(s_named, 0, sizeof(s_named));
+        memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
@@ -827,7 +938,7 @@ static bool received(int slot)
     return done;
 }
 
-static void emit(muse_hatch_ev_t type, const char *text)
+static void emit(muse_chat_ev_t type, const char *text)
 {
     ev_t ev = { .type = type };
     strlcpy(ev.text, text ? text : "", sizeof(ev.text));
@@ -850,7 +961,7 @@ static void fail(const char *why)
     ESP_LOGW(TAG, "turn failed: %s", why);
     end_turn();
     strlcpy(s_turn.error, why, sizeof(s_turn.error));
-    emit(MUSE_HATCH_EV_ERROR, why);
+    emit(MUSE_CHAT_EV_ERROR, why);
 }
 
 /* ---- The note ---- */
@@ -858,10 +969,10 @@ static void fail(const char *why)
 /* Sends the staged PCM as one body chunk; whole chunks are a multiple of 3 bytes, so only the last pads. */
 static bool send_stage(bool last)
 {
-    size_t n = muse_hatch_base64(s_turn.stage, s_turn.stage_len, (char *)s_turn.chunk);
+    size_t n = muse_chat_base64(s_turn.stage, s_turn.stage_len, (char *)s_turn.chunk);
     if (last) {
-        memcpy(s_turn.chunk + n, MUSE_HATCH_NOTE_TAIL, sizeof(MUSE_HATCH_NOTE_TAIL) - 1);
-        n += sizeof(MUSE_HATCH_NOTE_TAIL) - 1;
+        memcpy(s_turn.chunk + n, MUSE_CHAT_NOTE_TAIL, sizeof(MUSE_CHAT_NOTE_TAIL) - 1);
+        n += sizeof(MUSE_CHAT_NOTE_TAIL) - 1;
     }
     s_turn.stage_len = 0;
     return muse_link_req_send(s_stream[RX_NOTE], s_turn.chunk, n, last, SEND_WAIT_MS);
@@ -893,6 +1004,12 @@ static void on_ack(void)
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     strlcpy(s_note_id, s_turn.note_id, sizeof(s_note_id));
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
+    for (int i = 0; i < 2; i++) {   /* first: a finished row of one is judged by its decline too */
+        if (s_displaced[i].msg[0] && !s_displaced[i].reply_to[0] && s_displaced[i].after[0] &&
+            !ours(s_displaced[i].after)) {
+            decline(s_displaced[i].msg);
+        }
+    }
     unsigned kept = 0;
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (related(&s_pending[i])) {
@@ -905,7 +1022,7 @@ static void on_ack(void)
     if (!related(&s_delta)) memset(&s_delta, 0, sizeof(s_delta));
     xSemaphoreGive(s_rx_lock);
     s_turn.phase = T_REPLY;
-    emit(MUSE_HATCH_EV_SENT, NULL);
+    emit(MUSE_CHAT_EV_SENT, NULL);
 }
 
 static size_t read_at(int64_t now);
@@ -976,7 +1093,7 @@ static void retract(const char *msg)
                  (unsigned)(s_turn.seen_to[k] - s_turn.seen_from[k]));
         forget_seen(k);
         s_turn.shown[0] = '\0';
-        if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
+        if (!s_turn.text[0]) emit(MUSE_CHAT_EV_REPLY, "");
         return;
     }
 }
@@ -996,8 +1113,8 @@ static void on_row(row_t *r)
         }
         if (heard[0] && strcmp(heard, "[Voice note]") && !s_turn.heard) {
             char line[EV_TEXT];
-            muse_hatch_tail_words(heard, line, sizeof(line));
-            emit(MUSE_HATCH_EV_HEARD, line);
+            muse_chat_tail_words(heard, line, sizeof(line));
+            emit(MUSE_CHAT_EV_HEARD, line);
             s_turn.heard = true;
         }
         return;
@@ -1100,10 +1217,10 @@ static bool scroll(int64_t now)
     if (!len) return true;   /* its only reply emptied */
     size_t at = read_at(now);
     char line[EV_TEXT];
-    if (muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
+    if (muse_chat_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
         && strcmp(line, s_turn.shown)) {
         strlcpy(s_turn.shown, line, sizeof(s_turn.shown));
-        emit(MUSE_HATCH_EV_REPLY, line);
+        emit(MUSE_CHAT_EV_REPLY, line);
     }
     return at >= len;
 }
@@ -1157,7 +1274,7 @@ static void pump(void)
     if (s_turn.replied) {
         if (scroll(now) && now - s_turn.t_reply > SETTLE_US) {
             end_turn();
-            emit(MUSE_HATCH_EV_DONE, NULL);
+            emit(MUSE_CHAT_EV_DONE, NULL);
         }
     } else if (now - s_turn.t_end > REPLY_TIMEOUT_US) {
         fail(skipped_big ? "REPLY TOO LONG" : early_evicted ? "REPLY BUFFER LIMIT - TRY AGAIN" : "NO REPLY FROM MUSE");
@@ -1166,7 +1283,7 @@ static void pump(void)
 
 /* ---- Public ---- */
 
-void muse_hatch_start(void)
+void muse_chat_start(void)
 {
     s_rx_lock = xSemaphoreCreateMutex();
     s_events = xQueueCreate(8, sizeof(ev_t));
@@ -1175,57 +1292,79 @@ void muse_hatch_start(void)
     s_rx[RX_NOTE].cap = sizeof(ack);
 }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+void muse_chat_status(muse_chat_status_t *out)
 {
     out->vm_id[0] = '\0';   /* Home Link picks the VM */
-    if (!muse_link_hatch_linked()) {
-        out->state = MUSE_HATCH_NOT_SET;
+    if (!muse_link_vm_linked()) {
+        out->state = MUSE_CHAT_NOT_SET;
         strlcpy(out->detail, "Pair in the Muse app", sizeof(out->detail));
     } else if (!muse_wifi_connected()) {
-        out->state = MUSE_HATCH_OFFLINE;
+        out->state = MUSE_CHAT_OFFLINE;
         strlcpy(out->detail, "Waiting for Wi-Fi", sizeof(out->detail));
     } else if (muse_link_req_ready()) {
-        out->state = MUSE_HATCH_REACHABLE;
+        out->state = MUSE_CHAT_REACHABLE;
         strlcpy(out->detail, "Through Home Link, text replies", sizeof(out->detail));
     } else {
-        out->state = MUSE_HATCH_TESTING;
+        out->state = MUSE_CHAT_TESTING;
         strlcpy(out->detail, "Connecting...", sizeof(out->detail));
     }
 }
 
-void muse_hatch_test(void)
+void muse_chat_test(void)
 {
 }
 
-void muse_hatch_config_changed(void)
+void muse_chat_keep_json_hooks(void)
+{
+    /* Nothing to keep: this backend installs no cJSON hooks of its own. */
+}
+
+void muse_chat_config_changed(void)
 {
 }
 
-void muse_hatch_set_resting(bool resting)
+void muse_chat_set_resting(bool resting)
 {
     (void)resting;   /* Link's session does the polling */
 }
 
-const char *muse_hatch_state_name(muse_hatch_state_t state)
+const char *muse_chat_state_name(muse_chat_state_t state)
 {
     switch (state) {
-    case MUSE_HATCH_NOT_SET: return "Not set up";
-    case MUSE_HATCH_OFFLINE: return "Offline";
-    case MUSE_HATCH_UNTESTED: return "Saved";
-    case MUSE_HATCH_TESTING: return "Connecting";
-    case MUSE_HATCH_REACHABLE: return "Connected";
-    case MUSE_HATCH_UNREACHABLE: return "Can't connect";
+    case MUSE_CHAT_NOT_SET: return "Not set up";
+    case MUSE_CHAT_OFFLINE: return "Offline";
+    case MUSE_CHAT_UNTESTED: return "Saved";
+    case MUSE_CHAT_TESTING: return "Connecting";
+    case MUSE_CHAT_REACHABLE: return "Connected";
+    case MUSE_CHAT_UNREACHABLE: return "Can't connect";
     }
     return "";
 }
 
-bool muse_hatch_ready(void)
+bool muse_chat_ready(void)
 {
-    return s_events && muse_link_hatch_linked() && muse_wifi_connected() && muse_link_req_ready();
+    return s_events && muse_link_vm_linked() && muse_wifi_connected() && muse_link_req_ready();
 }
 
-void muse_hatch_turn_begin(void)
+/* muse_chat_turn_guard(): here the note goes up on the voice task as it's recorded, and the guard is asked before
+ * each part, as Muse's session does. */
+static bool (*s_guard)(void);
+
+void muse_chat_turn_guard(bool (*wanted)(void))
 {
+    s_guard = wanted;
+}
+
+static bool guard_says_no(void)
+{
+    if (!s_guard || s_guard()) return false;
+    fail("LISTENING TURNED OFF");
+    return true;
+}
+
+void muse_chat_turn_begin(void)
+{
+    s_guard = NULL;
     end_turn();
     xQueueReset(s_events);
     memset(&s_turn, 0, sizeof(s_turn));
@@ -1233,7 +1372,7 @@ void muse_hatch_turn_begin(void)
     s_turn.review = muse_review_turn();
 #endif
     s_turn.stage = malloc(STAGE_BYTES);
-    s_turn.chunk = malloc(CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL));
+    s_turn.chunk = malloc(CHUNK_BYTES + sizeof(MUSE_CHAT_NOTE_TAIL));
     if (!s_turn.stage || !s_turn.chunk) {
         fail("OUT OF MEMORY");
         return;
@@ -1245,12 +1384,12 @@ void muse_hatch_turn_begin(void)
         fail("CAN'T REACH MUSE");
         return;
     }
-    muse_hatch_wav_header(s_turn.stage, MIC_RATE);
-    s_turn.stage_len = MUSE_HATCH_WAV_HEADER;
+    muse_chat_wav_header(s_turn.stage, MIC_RATE);
+    s_turn.stage_len = MUSE_CHAT_WAV_HEADER;
     s_turn.phase = T_TALKING;
 }
 
-void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
+void muse_chat_turn_audio(const int16_t *pcm, size_t frames)
 {
     const uint8_t *p = (const uint8_t *)pcm;
     size_t n = frames * 2;
@@ -1260,17 +1399,20 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
         s_turn.stage_len += take;
         p += take;
         n -= take;
-        if (s_turn.stage_len == STAGE_BYTES && !send_stage(false)) {
+        if (s_turn.stage_len == STAGE_BYTES && !guard_says_no() && !send_stage(false)) {
             fail("CAN'T KEEP UP");
         }
     }
 }
 
-void muse_hatch_turn_end(void)
+void muse_chat_turn_end(void)
 {
     if (s_turn.phase != T_TALKING) {
         /* Failed while recording: that error went to the recording caption. */
-        emit(MUSE_HATCH_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
+        emit(MUSE_CHAT_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
+        return;
+    }
+    if (guard_says_no()) {
         return;
     }
     /* Subscribe only after recording: keep inbound reply traffic out of the
@@ -1292,29 +1434,29 @@ void muse_hatch_turn_end(void)
     s_turn.phase = T_ACK;
 }
 
-void muse_hatch_turn_cancel(void)
+void muse_chat_turn_cancel(void)
 {
     end_turn();
     xQueueReset(s_events);
 }
 
-bool muse_hatch_incoming(void)
+bool muse_chat_incoming(void)
 {
     return false;   /* replies come on the turn's own session */
 }
 
-muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
+muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
     pump();
     ev_t ev;
     if (xQueueReceive(s_events, &ev, 0) != pdTRUE) {
-        return MUSE_HATCH_EV_NONE;
+        return MUSE_CHAT_EV_NONE;
     }
     strlcpy(text, ev.text, cap);
     return ev.type;
 }
 
-bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
+bool muse_chat_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;   /* no speech: the reply's page follows the reading pace */
     size_t len = strlen(s_turn.text);
@@ -1326,7 +1468,7 @@ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
         return false;
     }
     size_t at = read_at(esp_timer_get_time());
-    return muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, out, cap);
+    return muse_chat_caption_at(s_turn.text, at < len ? at : len - 1, out, cap);
 }
 
 float muse_turn_progress(size_t played, int *message)
@@ -1336,7 +1478,7 @@ float muse_turn_progress(size_t played, int *message)
     return 0;
 }
 
-size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
+size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms)
 {
     (void)pcm;
     (void)frames;
@@ -1346,7 +1488,7 @@ size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     return 0;
 }
 
-size_t muse_hatch_mp3_selftest(int16_t **pcm)
+size_t muse_chat_mp3_selftest(int16_t **pcm)
 {
     *pcm = NULL;
     return 0;
