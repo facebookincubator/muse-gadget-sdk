@@ -753,6 +753,45 @@ int main(void)
 	CHECK(ev_n[MGCH_EV_REPLY] == 1 && !strcmp(ev_text[MGCH_EV_REPLY], "Content fallback.") && ev_n[MGCH_EV_DONE] == 1 &&
 		      !strcmp(ev_text[MGCH_EV_DONE], "Content fallback.") && !mgch_busy(),
 	      "absent display_text and transcript fall through to content");
+	/* another client's row, then a reply's start naming no parent, before the ack: the ack declines it, and its
+	 * finished row naming our message after the ack still makes it ours (esp32/tests/test_muse_chat_session.py,
+	 * a_start_dropped_at_the_ack_named_ours_after_it) */
+	mgch_on_frame(sub->id, -1, NULL, 0, true);
+	reset_events();
+	mgch_text("declined at the ack, named ours after it");
+	sub = by_path("/chat/subscribe");
+	chat = by_path("/chat/stream");
+	line(sub->id, "{\"type\":\"event\",\"seq\":981,\"event\":\"message.user\",\"payload\":{\"message_id\":\"phone\",\"content\":\"Sent from the app\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":5,\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"r\",\"text\":\"\"}}");
+	ack = "{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\"}";
+	mgch_on_frame(chat->id, 200, (const uint8_t *)ack, strlen(ack), true);
+	line(sub->id, "{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"r\","
+		      "\"reply_to_message_id\":\"note\",\"content\":\"Noon\"}}");
+	T += MGCH_SETTLE_MS;
+	mgch_tick();
+	CHECK(ev_n[MGCH_EV_REPLY] == 1 && !strcmp(ev_text[MGCH_EV_REPLY], "Noon") && ev_n[MGCH_EV_DONE] == 1 &&
+		      !strcmp(ev_text[MGCH_EV_DONE], "Noon") && !mgch_busy(),
+	      "a start after another client's row, declined at the ack: its row naming our message shows and completes");
+	/* after the ack, another client's row and two starts naming no parent, then our own row: their later pieces
+	 * naming none are still the other message's (a_declined_reply_stays_declined_after_our_row) */
+	mgch_on_frame(sub->id, -1, NULL, 0, true);
+	reset_events();
+	mgch_text("declined stays declined after our row");
+	sub = by_path("/chat/subscribe");
+	chat = by_path("/chat/stream");
+	mgch_on_frame(chat->id, 200, (const uint8_t *)ack, strlen(ack), true);
+	line(sub->id, "{\"type\":\"event\",\"seq\":981,\"event\":\"message.user\",\"payload\":{\"message_id\":\"phone\",\"content\":\"Sent from the app\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":5,\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"r\",\"text\":\"\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":6,\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"q\",\"text\":\"\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":982,\"event\":\"message.user\",\"payload\":{\"message_id\":\"note\",\"content\":\"What time is it?\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":7,\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"r\",\"text\":\"Phone answer\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":8,\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"r\",\"text\":\"\"}}");
+	line(sub->id, "{\"type\":\"event\",\"seq\":9,\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"q\",\"text\":\"Another\"}}");
+	T += MGCH_SETTLE_MS;
+	mgch_tick();
+	CHECK(ev_n[MGCH_EV_REPLY] == 0 && ev_n[MGCH_EV_DONE] == 0 && mgch_busy(),
+	      "starts declined after another client's row: their pieces after our own row show nothing");
+	mgch_cancel();
 	bool hdrs = nr > 0;
 	for (int i = 0; i < nr; i++) {
 		hdrs &= R[i].app_id && R[i].request_id;

@@ -73,13 +73,17 @@ static struct {
 	char user_ids[2][ID_MAX];
 	char rejected[8][ID_MAX];   /* messages seen as someone else's (muse_chat_reject): their later events too */
 	unsigned nrejected;
-	bool rejected_full;      /* one more didn't fit: a message naming no parent is no longer taken (the ESP32's) */
+	/* messages taken for another's by the user row they followed (the ESP32's declined): their pieces naming no
+	 * parent too, while an event naming our message still makes one ours */
+	char declined[8][ID_MAX];
+	unsigned ndeclined;
+	bool rejected_full;      /* one more didn't fit either list: a message naming no parent is no longer taken (the ESP32's) */
 	bool other_user;         /* another message's message.user arrived: a new message naming no parent isn't taken */
 	bool pre_user_seen;      /* a message.user arrived before the ack: pre_user holds the newest one's id */
 	char pre_user[ID_MAX];
-	/* the earlier turns' messages on this subscription, theirs and rejected (a ring that holds a whole turn's): their
-	 * late events are never a later turn's */
-	char retired[MGCH_MSGS_MAX + 8][ID_MAX];
+	/* the earlier turns' messages on this subscription, theirs, rejected and declined (a ring that holds a whole
+	 * turn's): their late events are never a later turn's */
+	char retired[MGCH_MSGS_MAX + 16][ID_MAX];
 	unsigned retired_at;
 	msg_t msgs[MGCH_MSGS_MAX];
 	int nmsgs;
@@ -318,6 +322,9 @@ static void turn_clear(void)
 	for (unsigned k = 0; k < C.nrejected; k++) {
 		retire(C.rejected[k]);
 	}
+	for (unsigned k = 0; k < C.ndeclined; k++) {
+		retire(C.declined[k]);
+	}
 	stream_free(&C.chat);
 	C.phase = P_IDLE;
 	C.typed = false;
@@ -327,6 +334,8 @@ static void turn_clear(void)
 	memset(C.user_ids, 0, sizeof(C.user_ids));
 	memset(C.rejected, 0, sizeof(C.rejected));
 	C.nrejected = 0;
+	memset(C.declined, 0, sizeof(C.declined));
+	C.ndeclined = 0;
 	C.rejected_full = false;
 	C.other_user = false;
 	C.pre_user_seen = false;
@@ -634,26 +643,47 @@ static bool is_user_id(const char *id)
 	return id && id[0] && (!strcmp(id, C.user_ids[0]) || !strcmp(id, C.user_ids[1]));
 }
 
-static bool rejected(const char *id)
+static bool listed(char (*ids)[ID_MAX], unsigned n, const char *id)
 {
-	for (unsigned k = 0; k < C.nrejected; k++) {
-		if (!strcmp(C.rejected[k], id)) {
+	for (unsigned k = 0; k < n; k++) {
+		if (!strcmp(ids[k], id)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-static void reject(const char *id)
+static void list_add(char (*ids)[ID_MAX], unsigned *n, const char *id)
 {
-	if (rejected(id)) {
+	if (listed(ids, *n, id)) {
 		return;
 	}
-	if (C.nrejected == 8 || strlen(id) >= sizeof(C.rejected[0])) {
+	if (*n == 8 || strlen(id) >= ID_MAX) {
 		C.rejected_full = true;
 		return;
 	}
-	strcpy(C.rejected[C.nrejected++], id);
+	strcpy(ids[(*n)++], id);
+}
+
+static bool rejected(const char *id)
+{
+	return listed(C.rejected, C.nrejected, id);
+}
+
+static void reject(const char *id)
+{
+	list_add(C.rejected, &C.nrejected, id);
+}
+
+static bool declined(const char *id)
+{
+	return listed(C.declined, C.ndeclined, id);
+}
+
+/* Not rejected: a later event naming our message still makes it ours. */
+static void decline(const char *id)
+{
+	list_add(C.declined, &C.ndeclined, id);
 }
 
 /* A reply to parent belongs to this turn: it names no parent, this turn's message, or one of the first n replies. */
@@ -670,10 +700,11 @@ static bool parent_ours(const char *parent, int n)
 	return false;
 }
 
-/* Drops message drop (-1 none) with the replies to it, and the replies to those; with all (the ack named this turn's
- * message) also every message whose parent isn't ours as bind_msg would take it now (among the ones kept before it).
- * Each dropped one is rejected with its later events. The kept ones move down in their order, their texts with them.
- * Whether a dropped one had text. */
+/* Drops message drop (-1 none) with the replies to it, and the replies to those, each rejected with its later events;
+ * with all (the ack named this turn's message) also every message whose parent isn't ours as bind_msg would take it
+ * now (among the ones kept before it), or that followed another message's user row naming none: what came before the
+ * ack judged it, so it is declined, and an event naming our message after the ack still makes it ours. The kept ones
+ * move down in their order, their texts with them. Whether a dropped one had text. */
 static bool keep_ours(int drop, bool all)
 {
 	bool text = false, gone[MGCH_MSGS_MAX] = {false};
@@ -695,7 +726,11 @@ static bool keep_ours(int drop, bool all)
 		msg_t *m = &C.msgs[i];
 		bool other_pre = !m->parent[0] && m->pre_user_seen && !is_user_id(m->pre_user);
 		if (gone[i] || (all && (other_pre || !parent_ours(m->parent, k)))) {
-			reject(m->id);
+			if (gone[i]) {
+				reject(m->id);
+			} else {
+				decline(m->id);
+			}
 			text |= m->len > 0;
 			continue;
 		}
@@ -734,7 +769,7 @@ static void unbind(int i)
 }
 
 /* The message's index if it belongs to this turn, bound on first sight (bind_msg); else -1. Before the ack nothing
- * says which turn a reply is for: it is bound but held, and the ack keeps it or rejects it (on_ack). An earlier
+ * says which turn a reply is for: it is bound but held, and the ack keeps it or declines it (on_ack). An earlier
  * turn's message is never bound; one bound without a parent takes the first one a later event names, checked as the
  * first would have been. */
 static int bind_msg(const char *id, const cJSON *payload)
@@ -770,8 +805,14 @@ static int bind_msg(const char *id, const cJSON *payload)
 		reject(id);
 		return -1;   /* once the ack names our message, replies to anything else are someone else's */
 	}
-	if ((!parent || !parent[0]) && (C.rejected_full || C.other_user)) {
-		return -1;
+	if (!parent || !parent[0]) {
+		if (C.rejected_full || declined(id)) {
+			return -1;
+		}
+		if (C.other_user) {
+			decline(id);   /* its later pieces naming none, after our own row too, are another message's */
+			return -1;
+		}
 	}
 	if (C.nmsgs == MGCH_MSGS_MAX) {
 		return -1;
@@ -1035,7 +1076,7 @@ static void on_ack(void)
 	say('I', "chat: chat/stream ack: user message %s", C.user_ids[0][0] ? C.user_ids[0] : "(none named)");
 	emit(MGCH_EV_SENT, NULL);
 	/* the replies that came before the ack, held: kept as bind_msg would take them now (in their order), the rest
-	 * rejected with their later events */
+	 * declined with their later pieces naming no parent (keep_ours) */
 	int held = C.nmsgs;
 	(void)keep_ours(-1, true);
 	if (C.nmsgs < held) {
