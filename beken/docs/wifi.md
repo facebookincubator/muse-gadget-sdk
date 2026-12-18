@@ -380,7 +380,8 @@ Wi-Fi is gone.
    `chat <text>` sends a typed turn. A voice note holds 20 s: at 20 s the turn
    ends as if the key were let go, and the note goes. The reply comes on the
    long-lived `POST /chat/subscribe` stream and shows on the eyes at reading
-   pace (which text, as the other clients: the shared
+   pace, a page at a time, each what the right eye shows whole (which text,
+   as the other clients: the shared
    `protocols/test-vectors/reply-text-v1.json`, which the chat host test
    replays); a reply that comes before the turn's ack is held and shows once the
    ack names the turn, an ack that never comes ends the turn ("NO ANSWER"),

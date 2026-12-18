@@ -74,6 +74,7 @@ static const ait_font *const fonts[] = {
 	&ait_font_m10, &ait_font_m11, &ait_font_m12, &ait_font_m14, &ait_font_m16, &ait_font_s11, &ait_font_s12,
 };
 enum { F_M10, F_M11, F_M12, F_M14, F_M16, F_S11, F_S12 };
+#define CAPTION_FONT F_M14      /* a caption's, drawn and fitted alike (ait_scene_caption_fits) */
 
 /* ---- what a panel shows: plain data, compared byte for byte -------------- */
 
@@ -928,8 +929,9 @@ static void fit_ellipsis(int font, const char *s, int y, char *out, size_t cap)
 }
 
 /* Lays text out centered on cy: one line, else a balanced two-line split,
- * else three; a smaller font only when a word can't fit. Returns lines added. */
-static int text_block(desc_t *d, const char *text, int font, int cy, uint16_t color)
+ * else three; a smaller font only when a word can't fit. Returns lines added,
+ * 0 when no layout holds it whole (nothing added). */
+static int layout(desc_t *d, const char *text, int font, int cy, uint16_t color)
 {
 	static const int fallback[] = { F_M14, F_M12, F_M11, F_M10 };
 	char a[LINE_LEN], b[LINE_LEN], c[LINE_LEN];
@@ -1019,7 +1021,18 @@ static int text_block(desc_t *d, const char *text, int font, int cy, uint16_t co
 			return k;
 		}
 	}
-	/* nothing fits whole: the first part, cut */
+	return 0;
+}
+
+/* layout's, else (nothing fits whole) the first part, cut. Returns lines added. */
+static int text_block(desc_t *d, const char *text, int font, int cy, uint16_t color)
+{
+	char a[LINE_LEN];
+	int k = layout(d, text, font, cy, color);
+
+	if (k) {
+		return k;
+	}
 	fit_ellipsis(F_M10, text, cy - 5, a, sizeof(a));
 	add_line(d, F_M10, cy - 5, color, a);
 	return 1;
@@ -1105,6 +1118,14 @@ static bool caption_on(uint32_t now)
 	}
 	wake_at(S.caption_until);
 	return true;
+}
+
+bool ait_scene_caption_fits(const char *text)
+{
+	desc_t d;
+
+	memset(&d, 0, sizeof(d));
+	return strlen(text) < sizeof(S.caption) && layout(&d, text, CAPTION_FONT, TEXT_CY, C_TEXT) > 0;
 }
 
 static void confirm_panels(desc_t *d0, desc_t *d1)
@@ -1229,7 +1250,7 @@ int ait_scene_step(uint32_t now, uint32_t *next)
 				continue;
 			}
 			if (p == 1 && cap) {
-				text_block(&d[p], S.caption, F_M14, TEXT_CY, C_TEXT);
+				text_block(&d[p], S.caption, CAPTION_FONT, TEXT_CY, C_TEXT);
 				continue;
 			}
 			if (p == 1 && S.state == AITOY_UI_NOT_SET_UP) {

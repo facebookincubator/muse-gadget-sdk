@@ -43,7 +43,7 @@
 #define TAG "mg.chat"
 #define TASK_STACK 4096
 #define TICK_MS 100
-#define PAGE_CHARS 44             /* one caption on the right eye */
+#define PAGE_CHARS 44             /* one caption on the right eye at most (a page is what it shows whole) */
 #define PAGE_MS_MIN 2500
 #define PAGE_MS_PER_CHAR 70       /* reading pace, about 14 chars a second */
 
@@ -324,7 +324,7 @@ static void captions(uint32_t now)
 	}
 	char page[PAGE_CHARS + 1];
 	size_t at = s_shown;
-	if (mgch_page(s_reply, &at, page, sizeof(page))) {
+	if (mgch_page(s_reply, &at, page, sizeof(page), aitoy_ui_caption_fits)) {
 		uint32_t ms = PAGE_MS_MIN > strlen(page) * PAGE_MS_PER_CHAR ? PAGE_MS_MIN : (uint32_t)strlen(page) * PAGE_MS_PER_CHAR;
 		if (!aitoy_ui_screen_is_on()) {
 			aitoy_ui_screen(true);

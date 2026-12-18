@@ -885,6 +885,16 @@ void aitoy_ui_caption(const char *text, uint32_t ms)
 	WITH_LOCK(ait_scene_caption(text, ms, now_ms()));
 }
 
+bool aitoy_ui_caption_fits(const char *text)
+{
+	bool fits;
+
+	lock();
+	fits = ait_scene_caption_fits(text);
+	unlock();
+	return fits;
+}
+
 void aitoy_ui_warning(const char *text, uint32_t ms)
 {
 	lock();

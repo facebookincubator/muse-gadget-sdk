@@ -276,8 +276,10 @@ answers a bench word with `ui <word> is a bench build word`; the bench build
 - `aitoy_ui_set_link()`, `aitoy_ui_set_name()`,
   `aitoy_ui_set_confirm_key()`; `aitoy_ui_set_battery()`,
   `aitoy_ui_set_volume()`, `aitoy_ui_set_wifi()`.
-- `aitoy_ui_caption()`, `aitoy_ui_warning()` (a warning that owns the
-  screen) and `aitoy_ui_warning_up()`, `aitoy_ui_bounce()`,
+- `aitoy_ui_caption()` and `aitoy_ui_caption_fits()` (whether a caption
+  shows a text whole: a longer one's pages are broken by it),
+  `aitoy_ui_warning()` (a warning that owns the screen) and
+  `aitoy_ui_warning_up()`, `aitoy_ui_bounce()`,
   `aitoy_ui_set_hold()`, `aitoy_ui_set_gaze()` (the eyes ease toward the
   toy's tilt).
 - `aitoy_ui_screen()`, `aitoy_ui_set_brightness()` (default 80 %),

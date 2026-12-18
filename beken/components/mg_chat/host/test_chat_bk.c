@@ -19,8 +19,10 @@
  * change: the page on the eye goes (shown, covered by a prompt, rewound by a late error, its reply emptied by a later
  * turn, or a next owner's turn starting before any caption pass), the unread pages and an error owed by the former
  * owner's turn are dropped, and the face settles; a turn under the new owner pages as before, one typed on the wired
- * console too. The file under test is included whole (its state is static); the core's events
- * are given to it directly. V=1 shows the log.
+ * console too. Every page goes to the eyes' own scene code, which lays it out as the right eye draws it: each reply of
+ * a prose corpus (the path the first argument) pages whole, no page drawn cut and its words shown once each, in order.
+ * The files under test are included whole (their state is static); the core's events are given to it directly. V=1
+ * shows the log.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -28,6 +30,7 @@
 #include <string.h>
 
 #include "../mg_chat_bk.c"
+#include "ait_scene.c"
 
 static int fails, checks;
 #define CHECK(c, what)                                                     \
@@ -89,9 +92,23 @@ int aitoy_ui_hold_shown(void) { return covered; }
 bool aitoy_ui_warning_up(void) { return false; }
 bool aitoy_ui_screen_is_on(void) { return true; }
 void aitoy_ui_screen(bool on) { (void)on; }
+bool aitoy_ui_caption_fits(const char *text) { return ait_scene_caption_fits(text); }
+
+/* What the right eye drew of every page since drawn_clear(): its lines, a space between, and the pages drawn cut. */
+static char drawn[2 * MGCH_TEXT_MAX];
+static size_t drawn_len;
+static int drawn_cut;
+static uint32_t scene_now;
+
+static void drawn_clear(void)
+{
+	drawn[0] = 0;
+	drawn_len = 0;
+	drawn_cut = 0;
+}
+
 void aitoy_ui_caption(const char *text, uint32_t ms)
 {
-	(void)ms;
 	if (!text) {
 		caption_clears++;
 		caption[0] = 0;
@@ -99,6 +116,16 @@ void aitoy_ui_caption(const char *text, uint32_t ms)
 	}
 	captions_shown++;
 	snprintf(caption, sizeof(caption), "%s", text);
+	scene_now += 100;
+	ait_scene_caption(text, ms, scene_now);
+	ait_scene_step(scene_now, NULL);
+	const desc_t *d = &S.cur[1];
+	bool cut = false;
+	for (int i = 0; i < d->nlines && drawn_len < sizeof(drawn); i++) {
+		cut |= strstr(d->line[i].s, "\xE2\x80\xA6") != NULL;
+		drawn_len += (size_t)snprintf(drawn + drawn_len, sizeof(drawn) - drawn_len, " %s", d->line[i].s);
+	}
+	drawn_cut += cut;
 }
 
 /* A reply of several pages, the first page on the eye. */
@@ -109,11 +136,68 @@ static void reply(uint32_t now, const char *text)
 	captions(now);
 }
 
-int main(void)
+/* The words of a and b (runs between spaces and line ends) are the same, in the same order. */
+static bool same_words(const char *a, const char *b)
+{
+	for (;;) {
+		a += strspn(a, " \n");
+		b += strspn(b, " \n");
+		size_t na = strcspn(a, " \n"), nb = strcspn(b, " \n");
+		if (na != nb || memcmp(a, b, na)) {
+			return false;
+		}
+		if (!na) {
+			return true;
+		}
+		a += na;
+		b += nb;
+	}
+}
+
+/* Each reply of the corpus (one a line) through to its end: every page drawn whole, every word shown once, in order. */
+static void corpus(const char *path, uint32_t now)
+{
+	FILE *f = fopen(path, "r");
+	CHECK(f, "the corpus reads");
+	if (!f) {
+		return;
+	}
+	static char line[MGCH_TEXT_MAX];
+	int replies = 0, pages = 0, cut = 0, lost = 0;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = 0;
+		if (!line[0]) {
+			continue;
+		}
+		replies++;
+		drawn_clear();
+		int shown = captions_shown;
+		now += 10000;
+		reply(now, line);
+		for (int i = 0; i < 100 && s_reply[0]; i++) {
+			now += 10000;   /* past any page's time */
+			captions(now);
+		}
+		pages += captions_shown - shown;
+		cut += drawn_cut;
+		if (!same_words(line, drawn)) {
+			if (lost++ < 3) {
+				printf("  shown \"%s\"\n  of    \"%s\"\n", drawn + (drawn[0] == ' '), line);
+			}
+		}
+	}
+	fclose(f);
+	printf("  corpus: %d replies, %d pages, %d drawn cut, %d replies not shown word for word\n", replies, pages, cut,
+	       lost);
+	CHECK(replies >= 160 && cut == 0 && lost == 0, "every reply of the corpus shows whole, page after page");
+}
+
+int main(int argc, char **argv)
 {
 	static const char long_reply[] = "The former owner's reply runs over several pages of the right eye, read at "
 					 "its own pace, one page after another until it is all through.";
 	uint32_t now = 1000;
+	ait_scene_init(scene_now);
 	reply(now, long_reply);
 	CHECK(captions_shown == 1 && caption[0] && s_reply[0], "the first page on the eye");
 	owner_gen++;
@@ -161,9 +245,9 @@ int main(void)
 	/* a turn typed on the wired console is the owner's of the moment: its own error shows */
 	mg_chat_start();
 	char w0[] = "chat", w1[] = "hello";
-	char *argv[] = {w0, w1};
+	char *words[] = {w0, w1};
 	last_state = -1;
-	cli_chat(NULL, 0, 2, argv);
+	cli_chat(NULL, 0, 2, words);
 	now += 100;
 	captions(now);
 	CHECK(last_state == mg_assistant_state_error && s_turn_gen == owner_gen,
@@ -261,6 +345,8 @@ int main(void)
 	CHECK(caption_clears == clears + 1 && !caption[0] && !s_caption_up && !s_final &&
 		      last_state == mg_assistant_state_idle,
 	      "and the empty completion settles the face to idle");
+
+	corpus(argc > 1 ? argv[1] : "", now);
 
 	printf("%s chat's reply on the eyes across an owner change: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks,
 	       fails);

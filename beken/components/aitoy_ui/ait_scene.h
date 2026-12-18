@@ -49,6 +49,9 @@ void ait_scene_set_battery(int percent, bool charger);
 void ait_scene_set_volume(int volume);
 void ait_scene_set_wifi(int wifi, int rssi);
 void ait_scene_caption(const char *text, uint32_t ms, uint32_t now);
+/* Whether a caption of text shows it whole: laid out without a cut (one no layout holds is drawn cut, with an
+ * ellipsis). */
+bool ait_scene_caption_fits(const char *text);
 /* A warning that owns the screen (aitoy_ui_warning) for ms (0: the caption's 2.5 s), NULL clears it: on the right eye
  * over every face, the pairing prompt (not drawn while it's up) and the gesture's ring. */
 void ait_scene_set_warning(const char *text, uint32_t ms, uint32_t now);

@@ -110,9 +110,9 @@ size_t mgch_note_head(char *out, size_t cap, const char *node);
 #define MGCH_NOTE_TAIL "\"}]}"
 void mgch_wav_header(uint8_t h[MGCH_WAV_HEADER], uint32_t rate);
 size_t mgch_base64(const uint8_t *in, size_t n, char *out);
-/* The page of text for the eyes' caption starting at byte *at (about cap - 1 chars, broken at a space), advancing
- * *at past it; false at the end. */
-bool mgch_page(const char *text, size_t *at, char *out, size_t cap);
+/* The page of text for the eyes' caption starting at byte *at (about cap - 1 chars, broken at a space), a word less
+ * until fits says the eyes show it whole (fits NULL: any page does), advancing *at past it; false at the end. */
+bool mgch_page(const char *text, size_t *at, char *out, size_t cap, bool (*fits)(const char *page));
 
 #ifdef __cplusplus
 }

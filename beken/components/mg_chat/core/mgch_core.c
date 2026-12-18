@@ -219,7 +219,7 @@ size_t mgch_note_head(char *out, size_t cap, const char *node)
 	return o;
 }
 
-bool mgch_page(const char *text, size_t *at, char *out, size_t cap)
+bool mgch_page(const char *text, size_t *at, char *out, size_t cap, bool (*fits)(const char *page))
 {
 	size_t n = strlen(text), i = *at;
 	while (i < n && (text[i] == ' ' || text[i] == '\n')) {
@@ -245,7 +245,28 @@ bool mgch_page(const char *text, size_t *at, char *out, size_t cap)
 		out[o++] = ch == '\n' ? ' ' : ch;
 	}
 	out[o] = 0;
-	*at = i + take;
+	while (fits && !fits(out)) {
+		/* the eyes would cut it: a word less, or in a word too wide alone a character less (never inside one) */
+		size_t k = o;
+		while (k > 0 && out[k - 1] != ' ') {
+			k--;
+		}
+		while (k > 0 && out[k - 1] == ' ') {
+			k--;
+		}
+		if (k == 0) {
+			k = o - 1;
+			while (k > 0 && ((unsigned char)out[k] & 0xC0) == 0x80) {
+				k--;
+			}
+			if (k == 0) {
+				break;   /* its first character: as it is */
+			}
+		}
+		o = k;
+		out[o] = 0;
+	}
+	*at = i + o;
 	return true;
 }
 

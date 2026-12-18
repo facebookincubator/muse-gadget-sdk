@@ -96,6 +96,8 @@ void aitoy_ui_set_wifi(int wifi, int rssi);
 /* A brief caption on the right eye ("Connecting", "Open Muse app", "Hold to
  * talk", "Try again"...); ms 0 uses the default 2.5 s; NULL clears it. */
 void aitoy_ui_caption(const char *text, uint32_t ms);
+/* Whether a caption of text shows it whole (no cut): what a longer text's pages are broken by. */
+bool aitoy_ui_caption_fits(const char *text);
 /* A warning that owns the screen ("Installing, don't remove", "Restarting"), on the right eye for ms (0: 2.5 s; NULL
  * clears it): over every face, captions, a hold ring and a pairing prompt. A prompt waits under it, not drawn and so not
  * armed; a ring it covers, or one that starts under it, is spent until its gesture ends. It lights a dark screen and
