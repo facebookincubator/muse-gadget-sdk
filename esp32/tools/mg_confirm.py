@@ -41,8 +41,9 @@ All print "@pair.pending" when a confirmation starts waiting, and answer
 ">pair.confirm" with "@pair.confirm confirmed", or "@pair.confirm none" if
 nothing was waiting (never push-to-talk). All answer "@pair.confirm
 consumed" when the press was taken but confirmed nothing (the prompt not on
-show yet, a dark screen it woke, a takeover's hello still being answered),
-and the press is tried again until the prompt's deadline, the phone's 60 s
+show yet; on the first two also a dark screen it woke or a takeover's hello
+still being answered, where a Link setup answers "none" instead), and the
+press is tried again until the prompt's deadline, the phone's 60 s
 from when its "@pair.pending" arrived, or --secs, whichever comes first: a
 later answer never moves it, nor does a marker read while another
 confirmation ran. A press with no answer within 2 s is sent again only
