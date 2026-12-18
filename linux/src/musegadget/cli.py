@@ -45,18 +45,19 @@ def _tcp_port(value: str) -> int:
 
 
 AUDIO_SOCKET_UUID_ENV = "MUSEGADGET_AUDIOSOCKET_UUID"
-AUDIO_SOCKET_SECRET_ENV = "MUSEGADGET_AUDIOSOCKET_SECRET"
 AUDIO_SOCKET_SECRET_FILE_ENV = "MUSEGADGET_AUDIOSOCKET_SECRET_FILE"
 AUDIO_SOCKET_SECRET_DEFAULT = "/etc/musegadget/audiosocket.uuid"
 
 
 def _audiosocket_uuid() -> uuid.UUID:
-    text = os.environ.get(AUDIO_SOCKET_UUID_ENV) or os.environ.get(AUDIO_SOCKET_SECRET_ENV)
+    text = os.environ.get(AUDIO_SOCKET_UUID_ENV)
     if text is None:
         path = os.environ.get(AUDIO_SOCKET_SECRET_FILE_ENV) or AUDIO_SOCKET_SECRET_DEFAULT
         try:
             with open(path, encoding="utf-8") as secret:
-                text = secret.read().strip()
+                text = secret.read(4097).strip()
+                if len(text) > 64:
+                    raise ValueError("UUID secret file is too large")
         except (OSError, ValueError) as exc:
             raise ValueError(
                 f"set {AUDIO_SOCKET_UUID_ENV} or {AUDIO_SOCKET_SECRET_FILE_ENV} "
@@ -259,6 +260,12 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             and not args.wake_word):
         print("Wake-word options require --wake-word.", file=sys.stderr)
         return 2
+    if args.audiosocket:
+        try:
+            _audiosocket_uuid()
+        except ValueError as exc:
+            print(f"Invalid AudioSocket configuration: {exc}", file=sys.stderr)
+            return 2
     pairing = config.load_json(config.PAIRING_FILE)
     if not pairing or not pairing.get("access_token"):
         print("Not paired; run `musegadget pair` first.", file=sys.stderr)
@@ -368,6 +375,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                         active_handlers.add(handler_task)
                     audio_socket = AudioSocketAudio(reader, writer)
                     owns_call = False
+                    call_task = hangup_task = None
                     try:
                         await asyncio.wait_for(audio_socket.read_uuid(), 5)
                         if not hmac.compare_digest(audio_socket.uuid.bytes, expected_uuid.bytes):
@@ -377,6 +385,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                             audio_socket.terminate()
                             await writer.drain()
                             return
+                        calls.clear()
                         active_call = owns_call = True
                         await asyncio.wait_for(audio_socket.start(), 15)
                         print("Asterisk AudioSocket connected.", file=report)
@@ -417,6 +426,14 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                             except OSError:
                                 pass
                         print(f"AudioSocket call failed ({type(exc).__name__}).", file=sys.stderr)
+                    except asyncio.CancelledError:
+                        if call_task is not None:
+                            call_task.cancel()
+                            await asyncio.gather(call_task, return_exceptions=True)
+                        if hangup_task is not None:
+                            hangup_task.cancel()
+                            await asyncio.gather(hangup_task, return_exceptions=True)
+                        raise
                     except Exception as exc:
                         print(f"AudioSocket call failed ({type(exc).__name__}).", file=sys.stderr)
                     finally:
@@ -437,14 +454,13 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                 print(f"Listening for Asterisk AudioSocket on {address[0]}:{address[1]} "
                       "(24 kHz PCM only; Ctrl-C to stop).", file=report)
                 try:
-                    await server.serve_forever()
+                    stop_waiter = asyncio.get_running_loop().create_future()
+                    setattr(server, "_musegadget_stop_waiter", stop_waiter)
+                    await stop_waiter
                 finally:
                     close_server = getattr(server, "close", None)
                     if close_server is not None:
                         close_server()
-                    wait_closed = getattr(server, "wait_closed", None)
-                    if wait_closed is not None:
-                        await wait_closed()
                     for handler_task in tuple(active_handlers):
                         if handler_task is not asyncio.current_task():
                             handler_task.cancel()
@@ -456,6 +472,9 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                             ),
                             return_exceptions=True,
                         )
+                    wait_closed = getattr(server, "wait_closed", None)
+                    if wait_closed is not None:
+                        await wait_closed()
                 return "listener_stopped"
             if detector is None:
                 return await invoke(audio, audio.frames())

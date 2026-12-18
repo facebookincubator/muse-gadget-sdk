@@ -81,6 +81,7 @@ class AudioSocketAudio:
     """24 kHz voice-call audio adapted to Asterisk's AudioSocket TCP protocol."""
 
     _AUDIO_TYPE = 0x13
+    _MAX_PENDING_BYTES = 8 * FRAME_BYTES
 
     def __init__(self, reader, writer) -> None:
         self._reader, self._writer = reader, writer
@@ -89,16 +90,27 @@ class AudioSocketAudio:
         self._pending_audio = bytearray()
         self._ready = False
         self._setup_done = asyncio.Event()
-        self._first_audio_received = False
         self._frame_event = asyncio.Event()
         self._hangup: BaseException | None = None
         self._hangup_event = asyncio.Event()
         self._pump_task: asyncio.Task | None = None
 
     async def read_uuid(self) -> uuid.UUID:
-        kind, payload = await self._read_packet()
-        if kind != 0x01 or len(payload) != 16:
+        try:
+            header = await self._reader.readexactly(3)
+        except asyncio.IncompleteReadError as exc:
+            if not exc.partial:
+                raise AudioSocketHangup("Asterisk closed the AudioSocket connection") from None
+            raise AudioSocketError("truncated AudioSocket UUID packet header") from None
+        kind, length = struct.unpack("!BH", header)
+        if kind != 0x01:
             raise AudioSocketError("expected an AudioSocket UUID packet")
+        if length != 16:
+            raise AudioSocketError("AudioSocket UUID packet must contain 16 bytes")
+        try:
+            payload = await self._reader.readexactly(length)
+        except asyncio.IncompleteReadError:
+            raise AudioSocketError("truncated AudioSocket UUID packet payload") from None
         self.uuid = uuid.UUID(bytes=payload)
         return self.uuid
 
@@ -107,7 +119,7 @@ class AudioSocketAudio:
             raise AudioSocketError("read the AudioSocket UUID before audio")
         self._pump_task = asyncio.create_task(self._pump())
         await self._setup_done.wait()
-        if self._hangup is not None and not self._first_audio_received:
+        if self._hangup is not None:
             raise self._hangup
 
     async def wait_hangup(self) -> None:
@@ -119,6 +131,10 @@ class AudioSocketAudio:
         if self._pump_task is not None and not self._pump_task.done():
             self._pump_task.cancel()
 
+    @property
+    def backlog_bytes(self) -> int:
+        return len(self._pending_audio)
+
     async def _pump(self) -> None:
         try:
             while True:
@@ -127,11 +143,12 @@ class AudioSocketAudio:
                     if len(payload) % 2:
                         raise AudioSocketError("AudioSocket PCM payload has an incomplete sample")
                     self._audio_type = kind
-                    first_audio = not self._first_audio_received
-                    self._first_audio_received = True
                     self._setup_done.set()
-                    if self._ready or first_audio:
+                    if self._ready:
                         self._pending_audio.extend(payload)
+                        if len(self._pending_audio) > self._MAX_PENDING_BYTES:
+                            excess = len(self._pending_audio) - self._MAX_PENDING_BYTES
+                            del self._pending_audio[:excess]
                         self._frame_event.set()
                 else:
                     self._non_audio(kind, payload)

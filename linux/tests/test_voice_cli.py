@@ -15,10 +15,14 @@
 import asyncio
 import json
 import logging
+import socket
 import struct
+import threading
 import uuid
 import wave
 from types import SimpleNamespace
+
+import pytest
 
 from musegadget import cli, config, identity, muse_api
 from musegadget.link_client import LinkSession
@@ -45,14 +49,338 @@ def test_cli_audiosocket_port_must_be_valid(capsys):
     assert "port must be between 1 and 65535" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("value", [None, "not-a-uuid"])
+def test_cli_audiosocket_uuid_must_be_valid_before_listening(tmp_path, monkeypatch, capsys, value):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.delenv(cli.AUDIO_SOCKET_UUID_ENV, raising=False)
+    secret = tmp_path / "missing.uuid"
+    monkeypatch.setenv(cli.AUDIO_SOCKET_SECRET_FILE_ENV, str(secret))
+    if value is not None:
+        monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, value)
+    assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket"]) == 2
+    error = capsys.readouterr().err
+    assert "Invalid AudioSocket configuration" in error
+
+
 def test_audiosocket_uuid_reads_secret_file(tmp_path, monkeypatch):
     secret = tmp_path / "audiosocket.uuid"
     secret.write_text("12345678-1234-5678-1234-567812345678\n")
     secret.chmod(0o640)
     monkeypatch.delenv(cli.AUDIO_SOCKET_UUID_ENV, raising=False)
-    monkeypatch.delenv(cli.AUDIO_SOCKET_SECRET_ENV, raising=False)
     monkeypatch.setenv(cli.AUDIO_SOCKET_SECRET_FILE_ENV, str(secret))
     assert cli._audiosocket_uuid() == uuid.UUID("12345678-1234-5678-1234-567812345678")
+
+
+def test_audiosocket_wrong_uuid_closes_without_vm_lookup(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, "12345678-1234-5678-1234-567812345678")
+    ident = identity.load_or_create()
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
+    lookups = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda *args: lookups.append(args) or ([], 200))
+
+    class Writer:
+        def __init__(self):
+            self.closed = False
+
+        def write(self, data):
+            pass
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            pass
+
+    class Server:
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 9019))]
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def start_server(callback, host, port):
+        server = Server()
+        async def serve():
+            reader = asyncio.StreamReader()
+            wrong = uuid.UUID("87654321-4321-8765-4321-876543218765")
+
+            def packet(kind, payload=b""):
+                return struct.pack("!BH", kind, len(payload)) + payload
+
+            reader.feed_data(packet(0x01, wrong.bytes))
+            await callback(reader, Writer())
+            stop_waiter = getattr(server, "_musegadget_stop_waiter", None)
+            if stop_waiter is not None:
+                stop_waiter.set_result(None)
+        asyncio.create_task(serve())
+        return server
+
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket"]) == 0
+    assert lookups == []
+    assert "UUID mismatch" in capsys.readouterr().err
+
+
+def test_audiosocket_hangup_before_readiness_allows_immediate_redial(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    stream_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, str(stream_id))
+    ident = identity.load_or_create()
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *args: (
+        [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
+    invokes = []
+
+    class Session:
+        def __init__(self, **options):
+            pass
+
+        async def run(self, stop):
+            await stop.wait()
+
+        async def wait_transport_ready(self, timeout):
+            pass
+
+    class Call:
+        cleanup_error = None
+
+        def __init__(self, session, **options):
+            pass
+
+        async def run(self, source, output, *, realtime_input):
+            invokes.append("invoke")
+            await asyncio.sleep(3600)
+            return "remote_end"
+
+    class Writer:
+        def write(self, data):
+            pass
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    class Server:
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 9019))]
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def start_server(callback, host, port):
+        server = Server()
+        async def serve():
+            def packet(kind, payload=b""):
+                return struct.pack("!BH", kind, len(payload)) + payload
+
+            first = asyncio.StreamReader()
+            first.feed_data(packet(0x01, stream_id.bytes) + packet(0x00))
+            await callback(first, Writer())
+
+            second = asyncio.StreamReader()
+            second.feed_data(packet(0x01, stream_id.bytes)
+                             + packet(0x13, b"\0" * 1920))
+            task = asyncio.create_task(callback(second, Writer()))
+            await asyncio.sleep(0.01)
+            second.feed_data(packet(0x00))
+            await task
+
+            stop_waiter = getattr(server, "_musegadget_stop_waiter", None)
+            if stop_waiter is not None:
+                stop_waiter.set_result(None)
+        asyncio.create_task(serve())
+        return server
+
+    monkeypatch.setattr("musegadget.link_client.LinkSession", Session)
+    monkeypatch.setattr("musegadget.voice_call.VoiceCall", Call)
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket"]) == 0
+    assert invokes == ["invoke"]
+    output = capsys.readouterr()
+    assert "closed before the Muse call started" in output.out + output.err
+
+
+def test_audiosocket_failed_end_call_after_hangup_is_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    stream_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, str(stream_id))
+    ident = identity.load_or_create()
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *args: (
+        [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
+
+    class Session:
+        def __init__(self, **options):
+            pass
+
+        async def run(self, stop):
+            await stop.wait()
+
+        async def wait_transport_ready(self, timeout):
+            pass
+
+    class Call:
+        def __init__(self, session, **options):
+            self.cleanup_error = ConnectionError("synthetic end-call failure")
+
+        async def run(self, source, output, *, realtime_input):
+            await asyncio.sleep(3600)
+            return "remote_end"
+
+    class Writer:
+        def write(self, data):
+            pass
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    class Server:
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 9019))]
+
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def start_server(callback, host, port):
+        server = Server()
+        async def serve():
+            reader = asyncio.StreamReader()
+            reader.feed_data(struct.pack("!BH", 0x01, 16) + stream_id.bytes
+                             + struct.pack("!BH", 0x13, 1920) + b"\0" * 1920)
+            task = asyncio.create_task(callback(reader, Writer()))
+            await asyncio.sleep(0.01)
+            reader.feed_data(struct.pack("!BH", 0x00, 0))
+            await task
+            stop_waiter = getattr(server, "_musegadget_stop_waiter", None)
+            if stop_waiter is not None:
+                stop_waiter.set_result(None)
+        asyncio.create_task(serve())
+        return server
+
+    monkeypatch.setattr("musegadget.link_client.LinkSession", Session)
+    monkeypatch.setattr("musegadget.voice_call.VoiceCall", Call)
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket"]) == 0
+    output = capsys.readouterr()
+    assert "AudioSocket call failed (ConnectionError)" in output.err
+
+
+def test_audiosocket_sigterm_cancels_active_handler_and_preserves_session_cleanup(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    stream_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, str(stream_id))
+    ident = identity.load_or_create()
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *args: (
+        [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
+
+    started = threading.Event()
+    end_sent = threading.Event()
+    session_closed = threading.Event()
+
+    class Session:
+        def __init__(self, **options):
+            pass
+
+        async def run(self, stop):
+            try:
+                await stop.wait()
+            finally:
+                session_closed.set()
+
+        async def wait_transport_ready(self, timeout):
+            pass
+
+    class Call:
+        def __init__(self, session, **options):
+            self.cleanup_error = None
+
+        async def run(self, source, output, *, realtime_input):
+            started.set()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                end_sent.set()
+                raise
+
+    monkeypatch.setattr("musegadget.link_client.LinkSession", Session)
+    monkeypatch.setattr("musegadget.voice_call.VoiceCall", Call)
+
+    reserve = socket.socket()
+    reserve.bind(("127.0.0.1", 0))
+    port = reserve.getsockname()[1]
+    reserve.close()
+
+    captured = {}
+
+    def add_signal_handler(loop, sig, callback, *args):
+        captured["loop"] = loop
+        captured["callback"] = callback
+
+    def remove_signal_handler(loop, sig):
+        return True
+
+    monkeypatch.setattr(asyncio.unix_events._UnixSelectorEventLoop,
+                        "add_signal_handler", add_signal_handler)
+    monkeypatch.setattr(asyncio.unix_events._UnixSelectorEventLoop,
+                        "remove_signal_handler", remove_signal_handler)
+
+    result = {}
+
+    def target():
+        result["exit"] = cli.main([
+            "voice-call", "--vm-id", "target", "--audiosocket",
+            "--audiosocket-port", str(port),
+        ])
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    deadline = __import__("time").monotonic() + 5
+    connection = None
+    while __import__("time").monotonic() < deadline:
+        if "loop" in captured:
+            try:
+                connection = socket.create_connection(("127.0.0.1", port), timeout=0.2)
+                break
+            except OSError:
+                pass
+        __import__("time").sleep(0.01)
+    assert connection is not None
+    connection.sendall(struct.pack("!BH", 0x01, 16) + stream_id.bytes)
+    connection.sendall(struct.pack("!BH", 0x13, 1920) + b"\0" * 1920)
+    assert started.wait(2)
+
+    captured["loop"].call_soon_threadsafe(captured["callback"])
+    thread.join(5)
+    connection.close()
+
+    assert not thread.is_alive()
+    assert result["exit"] == 130
+    assert end_sent.is_set()
+    assert session_closed.is_set()
 
 
 def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monkeypatch, capsys):
@@ -108,6 +436,7 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
 
         def __init__(self, callback):
             self.callback = callback
+            self.closed = False
 
         async def __aenter__(self):
             return self
@@ -115,7 +444,15 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
         async def __aexit__(self, *unused):
             return False
 
-        async def serve_forever(self):
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            pass
+
+    async def start_server(callback, host, port):
+        server = Server(callback)
+        async def serve():
             reader = asyncio.StreamReader()
             stream_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
 
@@ -123,12 +460,18 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
                 return struct.pack("!BH", kind, len(payload)) + payload
 
             pcm = struct.pack("<960h", *([1000] * 960))
-            reader.feed_data(packet(0x01, stream_id.bytes) + packet(0x13, pcm))
+            reader.feed_data(packet(0x01, stream_id.bytes) + packet(0x13, b"\0\0"))
+            task = asyncio.create_task(callback(reader, Writer()))
+            await asyncio.sleep(0.01)
+            reader.feed_data(packet(0x13, pcm))
+            await asyncio.sleep(0.01)
             reader.feed_eof()
-            await self.callback(reader, Writer())
-
-    async def start_server(callback, host, port):
-        return Server(callback)
+            await task
+            stop_waiter = getattr(server, "_musegadget_stop_waiter", None)
+            if stop_waiter is not None:
+                stop_waiter.set_result(None)
+        asyncio.create_task(serve())
+        return server
 
     monkeypatch.setattr("musegadget.link_client.LinkSession", Session)
     monkeypatch.setattr("musegadget.voice_call.VoiceCall", Call)

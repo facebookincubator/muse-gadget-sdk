@@ -204,15 +204,18 @@ def test_audiosocket_24khz_handles_dtmf_and_hangup():
         second = struct.pack("<480h", *([2000] * 480))
         reader.feed_data(
             audiosocket_packet(0x01, stream_id.bytes)
-            + audiosocket_packet(0x13, first)
-            + audiosocket_packet(0x13, second)
-            + audiosocket_packet(0x03, b"5")
-            + audiosocket_packet(0x00)
+            + audiosocket_packet(0x13, b"\0\0")
         )
         audio = AudioSocketAudio(reader, writer)
         assert await audio.read_uuid() == stream_id
         await audio.start()
         frames = audio.frames()
+        reader.feed_data(
+            audiosocket_packet(0x13, first)
+            + audiosocket_packet(0x13, second)
+            + audiosocket_packet(0x03, b"5")
+            + audiosocket_packet(0x00)
+        )
         assert len(await frames.__anext__()) == FRAME_BYTES
         with pytest.raises(AudioSocketHangup):
             await frames.__anext__()
@@ -231,11 +234,13 @@ def test_audiosocket_24khz_preserves_pcm_and_rejects_other_sample_rates(unsuppor
         reader = asyncio.StreamReader()
         writer = SocketWriter()
         pcm = struct.pack("<960h", *([1000] * 960))
-        reader.feed_data(audiosocket_packet(0x01, uuid.uuid4().bytes) + audiosocket_packet(0x13, pcm))
+        reader.feed_data(audiosocket_packet(0x01, uuid.uuid4().bytes)
+                         + audiosocket_packet(0x13, b"\0\0"))
         audio = AudioSocketAudio(reader, writer)
         await audio.read_uuid()
         await audio.start()
         frames = audio.frames()
+        reader.feed_data(audiosocket_packet(0x13, pcm))
         assert await frames.__anext__() == pcm
         audio.write(pcm)
         assert writer.packets == [audiosocket_packet(0x13, pcm)]
@@ -256,11 +261,12 @@ def test_audiosocket_pads_the_last_partial_frame_before_hangup():
         reader = asyncio.StreamReader()
         partial = struct.pack("<240h", *([1000] * 240))
         reader.feed_data(audiosocket_packet(0x01, uuid.uuid4().bytes)
-                         + audiosocket_packet(0x13, partial) + audiosocket_packet(0x00))
+                         + audiosocket_packet(0x13, b"\0\0"))
         audio = AudioSocketAudio(reader, SocketWriter())
         await audio.read_uuid()
         await audio.start()
         frames = audio.frames()
+        reader.feed_data(audiosocket_packet(0x13, partial) + audiosocket_packet(0x00))
         assert await frames.__anext__() == partial.ljust(FRAME_BYTES, b"\0")
         with pytest.raises(AudioSocketHangup):
             await frames.__anext__()
@@ -273,12 +279,13 @@ def test_audiosocket_connection_close_is_a_clean_hangup_and_flushes_partial_audi
         reader = asyncio.StreamReader()
         partial = struct.pack("<240h", *([1000] * 240))
         reader.feed_data(audiosocket_packet(0x01, uuid.uuid4().bytes)
-                         + audiosocket_packet(0x13, partial))
-        reader.feed_eof()
+                         + audiosocket_packet(0x13, b"\0\0"))
         audio = AudioSocketAudio(reader, SocketWriter())
         await audio.read_uuid()
         await audio.start()
         frames = audio.frames()
+        reader.feed_data(audiosocket_packet(0x13, partial))
+        reader.feed_eof()
         assert await frames.__anext__() == partial.ljust(FRAME_BYTES, b"\0")
         with pytest.raises(AudioSocketHangup):
             await frames.__anext__()
@@ -304,6 +311,20 @@ def test_audiosocket_reports_truncated_packets_instead_of_clean_hangup(trailing,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("length", "message"), [
+    (15, "must contain 16 bytes"),
+])
+def test_audiosocket_uuid_rejects_invalid_packet_length_before_payload(length, message):
+    async def scenario():
+        reader = asyncio.StreamReader()
+        reader.feed_data(struct.pack("!BH", 0x01, length))
+        audio = AudioSocketAudio(reader, SocketWriter())
+        with pytest.raises(AudioSocketError, match=message):
+            await audio.read_uuid()
+
+    asyncio.run(scenario())
+
+
 def test_audiosocket_bounds_output_when_peer_stops_reading():
     async def scenario():
         reader = asyncio.StreamReader()
@@ -315,6 +336,31 @@ def test_audiosocket_bounds_output_when_peer_stops_reading():
         writer.transport.get_write_buffer_size = lambda: 8 * (FRAME_BYTES + 3)
         with pytest.raises(OSError, match="output buffer full or closed"):
             audio.write(b"\0" * FRAME_BYTES)
+
+    asyncio.run(scenario())
+
+
+def test_audiosocket_drops_pre_ready_audio_and_bounds_ready_queue():
+    async def scenario():
+        reader = asyncio.StreamReader()
+        writer = SocketWriter()
+        stream_id = uuid.uuid4()
+        pcm = lambda value: struct.pack("<960h", *([value] * 960))
+        reader.feed_data(audiosocket_packet(0x01, stream_id.bytes)
+                         + audiosocket_packet(0x13, pcm(100)))
+        audio = AudioSocketAudio(reader, writer)
+        await audio.read_uuid()
+        await audio.start()
+        assert audio.backlog_bytes == 0
+        frames = audio.frames()
+        for value in range(12):
+            reader.feed_data(audiosocket_packet(0x13, pcm(value)))
+        first = await frames.__anext__()
+        second = await frames.__anext__()
+        assert len(first) == FRAME_BYTES
+        assert struct.unpack("<h", first[:2])[0] == 4
+        assert struct.unpack("<h", second[:2])[0] == 5
+        assert audio.backlog_bytes <= 8 * FRAME_BYTES
 
     asyncio.run(scenario())
 

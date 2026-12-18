@@ -245,41 +245,83 @@ server events or permissions itself.
 
 ### Asterisk AudioSocket
 
-To bridge an Asterisk call to Muse, run the TCP listener instead of opening a
-local microphone or WAV file:
+Bridge an Asterisk call to Muse by running the TCP listener instead of opening
+a local microphone or WAV file. The listener binds to `127.0.0.1:9019` by
+default and handles one call at a time. Additional connections are closed while
+it is active.
+
+AudioSocket carries both the UUID and audio unencrypted. Keep Asterisk and the
+listener on loopback when possible. The loopback listener is reachable by every
+local account, so use a generated UUID and do not expose a predictable value.
+For Asterisk on another host, bind the listener to a private interface, for
+example `--audiosocket-host 192.168.1.20`, and restrict the port with a firewall
+or use a VPN or SSH tunnel.
+
+#### Recommended: read a shared UUID from a file
+
+Generate an owner/group-readable secret file:
 
 ```sh
-export MUSEGADGET_AUDIOSOCKET_UUID=12345678-1234-5678-1234-567812345678
+sudo install -d -m 0750 -o root -g asterisk /etc/musegadget
+sudo sh -c 'uuidgen > /etc/musegadget/audiosocket.uuid'
+sudo chown root:asterisk /etc/musegadget/audiosocket.uuid
+sudo chmod 0640 /etc/musegadget/audiosocket.uuid
+```
+
+Grant read access to the Asterisk and listener accounts; these example commands
+use `asterisk` for Asterisk's account and restrict the file to root plus that
+group. Start the listener:
+
+```sh
 musegadget voice-call --vm-id YOUR_VM_ID --audiosocket
 ```
 
-The listener binds to `127.0.0.1:9019` by default. Use Asterisk's
-`AudioSocket` **channel driver** with `Dial` and its `c(codec)` option to
-select `slin24` (24 kHz PCM, AudioSocket type `0x13`). For example, add an
-extension like this to `extensions.conf`:
+By default, the listener reads the UUID from
+`/etc/musegadget/audiosocket.uuid`; set
+`MUSEGADGET_AUDIOSOCKET_SECRET_FILE` to read another file.
+
+Use Asterisk's `AudioSocket` channel driver with `Dial` and `c(slin24)` to
+select 24 kHz PCM (type `0x13`). Add an extension such as this to
+`extensions.conf`:
 
 ```ini
 [from-internal]
 exten => 700,1,Answer()
-same => n,Dial(AudioSocket/127.0.0.1:9019/12345678-1234-5678-1234-567812345678/c(slin24))
- same => n,Hangup()
+same => n,Set(AUDIOSOCKET_UUID=${FILE(/etc/musegadget/audiosocket.uuid,0,36)})
+same => n,Dial(AudioSocket/127.0.0.1:9019/${AUDIOSOCKET_UUID}/c(slin24))
+same => n,Hangup()
+```
+
+`FILE(...,0,36)` reads the first 36 characters of the UUID without the
+trailing newline. Put the same generated UUID on the listener and Asterisk
+hosts, and grant the Asterisk account read access to the file.
+
+#### Alternative: put the UUID directly in the dialplan
+
+Export the generated UUID as `MUSEGADGET_AUDIOSOCKET_UUID` for the listener:
+
+```sh
+export MUSEGADGET_AUDIOSOCKET_UUID=GENERATED_UUID
+musegadget voice-call --vm-id YOUR_VM_ID --audiosocket
+```
+
+Then put the same value directly in `extensions.conf`:
+
+```ini
+[from-internal]
+exten => 700,1,Answer()
+same => n,Dial(AudioSocket/127.0.0.1:9019/GENERATED_UUID/c(slin24))
+same => n,Hangup()
 ```
 
 Do not use the `AudioSocket()` dialplan application for this setup: that
 application sets the channel to `slin` (8 kHz), which this listener rejects.
-The channel driver's `c(slin24)` option selects the 24 kHz format. The
-fixed UUID must match `MUSEGADGET_AUDIOSOCKET_UUID` (or a UUID read from
-`MUSEGADGET_AUDIOSOCKET_SECRET_FILE`, default `/etc/musegadget/audiosocket.uuid`);
-protect the file with permissions appropriate for the listener account (prefer
-owner-only or restricted group access). Asterisk hangup ends the Muse
-call. DTMF events are ignored. See Asterisk's
+The UUID must match on both sides: the listener uses
+`MUSEGADGET_AUDIOSOCKET_UUID`, or the secret file configured by
+`MUSEGADGET_AUDIOSOCKET_SECRET_FILE`, and Asterisk supplies the same UUID in
+the dialplan. Asterisk hangup ends the Muse call; DTMF events are ignored.
+See Asterisk's
 [AudioSocket application documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Applications/AudioSocket/).
-
-For Asterisk on another host, bind to a private interface, for example
-`--audiosocket-host 192.168.1.20`, and restrict the port with your firewall.
-The loopback listener is reachable by every local account, so keep the UUID
-secret and do not use a predictable value. Only one Asterisk call is handled
-at a time; while it is active, additional connections are closed.
 
 ### Video calls
 
