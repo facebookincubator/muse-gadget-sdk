@@ -715,7 +715,8 @@ Call button, and its hold region: a drag before 250 ms never becomes a talk
 press), and so do the boards that time a hold on the face themselves, from
 their input task (`muse_ui_swiping()`: the Waveshare S3 1.43C, 1.46 and 1.85C,
 whose 500 ms hold talks and confirms a first setup, so a slow swipe, the
-pairing prompt's back gesture, never does). Once a talk turn has begun, movement doesn't end it and swipes are off
+pairing prompt's back gesture, never does; nor does a finger held on a card
+over the face, `muse_ui_card_shown()`). Once a talk turn has begun, movement doesn't end it and swipes are off
 until the lift, which ends it (once talking, drift is fine). The call's
 own touch path (`muse_call.c`, the video's polls too) takes the same slop: a
 press past it is no tap.

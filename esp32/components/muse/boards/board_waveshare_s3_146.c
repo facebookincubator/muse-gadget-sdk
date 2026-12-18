@@ -538,11 +538,12 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 /* Hold-to-talk on the face tile: a finger held on the avatar for
  * TOUCH_HOLD_MS acts as the talk button. Taps and touches on other tiles
- * (e.g. settings) never trigger talk, and neither does a slow swipe off
- * the face: once LVGL starts scrolling, or the face is no longer the
- * visible tile, the pending hold is dropped until the finger lifts. Touch
- * state comes from LVGL's input device, which reads poll_touch's cached
- * point; reading the driver here would race poll_touch's reads. */
+ * (e.g. settings) or on a card over the face never trigger talk, and
+ * neither does a slow swipe off the face: once LVGL starts scrolling, or
+ * the face is no longer the visible tile, the pending hold is dropped
+ * until the finger lifts. Touch state comes from LVGL's input device,
+ * which reads poll_touch's cached point; reading the driver here would
+ * race poll_touch's reads. */
 #define TOUCH_HOLD_MS 500
 
 static unsigned poll_buttons(void)
@@ -587,8 +588,10 @@ static unsigned poll_buttons(void)
         tp_real = tp_real && muse_touch_real();
         /* Still held on the face: start talking once the hold threshold passes. */
         if (lv_indev_get_scroll_obj(s_touch_indev) || muse_ui_volume_swiping() || muse_ui_swiping() ||
-            !muse_ui_face_active()) {
-            tp_on_face = false;   /* a swipe owns this touch (the pairing prompt's back gesture, at its lift) */
+            !muse_ui_face_active() || muse_ui_card_shown()) {
+            /* A swipe owns this touch (the pairing prompt's back gesture, at its lift), or a card over the face
+             * (on lv_layer_top; the face tile stays active under it) takes it. */
+            tp_on_face = false;
         } else if ((xTaskGetTickCount() - tp_press_tick) >= pdMS_TO_TICKS(TOUCH_HOLD_MS)) {
             /* An injected touch (the console's or the Nordic UART's !IN press=) stays injected: never the gadget's
              * own talk press, which opens a client's start_mic and confirms. It talks through the UI's path, where

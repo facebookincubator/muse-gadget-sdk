@@ -391,9 +391,9 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 /* Hold-to-talk on the face tile: a finger held on the avatar for
  * TOUCH_HOLD_MS acts as the talk button. Taps and touches on other tiles
- * (e.g. settings) never trigger talk. Touch state comes from LVGL's input
- * device, which owns the CST816 driver handle; reading the driver here
- * would race LVGL's own reads. */
+ * (e.g. settings) or on a card over the face never trigger talk. Touch
+ * state comes from LVGL's input device, which owns the CST816 driver
+ * handle; reading the driver here would race LVGL's own reads. */
 #define TOUCH_HOLD_MS 500
 
 static unsigned poll_buttons(void)
@@ -432,8 +432,10 @@ static unsigned poll_buttons(void)
     } else if (pressed && tp_down && tp_on_face && !tp_talking) {
         tp_real = tp_real && muse_touch_real();
         /* Still held on the face: start talking once the hold threshold passes. */
-        if (muse_ui_volume_swiping() || muse_ui_swiping()) {
-            tp_on_face = false;   /* a volume drag or a swipe owns this touch (the pairing prompt's back gesture) */
+        if (muse_ui_volume_swiping() || muse_ui_swiping() || muse_ui_card_shown()) {
+            /* A volume drag or a swipe owns this touch (the pairing prompt's back gesture), or a card over the face
+             * (on lv_layer_top; the face tile stays active under it) takes it. */
+            tp_on_face = false;
         } else if ((xTaskGetTickCount() - tp_press_tick) >= pdMS_TO_TICKS(TOUCH_HOLD_MS)) {
             /* An injected touch (the console's or the Nordic UART's !IN press=) stays injected: never the gadget's
              * own talk press, which opens a client's start_mic and confirms. It talks through the UI's path, where

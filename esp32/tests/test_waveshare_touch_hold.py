@@ -74,6 +74,10 @@ static bool muse_ui_face_active(void) { return face; }
 __attribute__((unused)) static bool muse_ui_volume_swiping(void) { return volume_swiping; }
 /* The touch is a swipe (muse_ui_swiping: past the slop, whether or not anything scrolls with it). */
 __attribute__((unused)) static bool muse_ui_swiping(void) { return swiping; }
+/* A card that asks for a press or a code is up (muse_ui_card_shown), on lv_layer_top over the face tile, which stays
+ * the active tile under it. */
+static bool card;
+__attribute__((unused)) static bool muse_ui_card_shown(void) { return card; }
 /* The panel's touch or an injected one (muse_touch.c), and whether an injected press may talk (a no-person image). */
 static bool real = true, no_person;
 static int talk_downs, talk_ups;
@@ -218,6 +222,27 @@ static void slow_swipe_held_never_talks(void) {
     swiping = false;         /* the next touch-down */
     hold_talks();
 }
+/* A finger held still on a card over the face (the setup card, an update's, the passcode keypad) past the threshold:
+ * no hold, so it never talks, nor confirms a first setup or dismisses a re-setup; neither does a touch that went down
+ * on the face just before a card rose over it. Once the card is gone, a hold on the face talks. */
+static void hold_on_a_card_never_talks(void) {
+    card = true;
+    pressed = true;
+    assert(step(10) == 0);
+    assert(step(600) == 0);  /* held still well past the threshold */
+    pressed = false;
+    assert(step(10) == 0);   /* no talk started, so no release either */
+    card = false;
+    pressed = true;          /* down on the face */
+    assert(step(10) == 0);
+    card = true;             /* a card rises over it */
+    assert(step(100) == 0);
+    assert(step(600) == 0);
+    pressed = false;
+    assert(step(10) == 0);
+    card = false;
+    hold_talks();
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -231,6 +256,7 @@ int main(int argc, char **argv) {
     case 7: handed_over_control_ends_nothing(); break;
     case 8: boot_and_face_in_one_poll(); break;
     case 9: slow_swipe_held_never_talks(); break;
+    case 10: hold_on_a_card_never_talks(); break;
     default: return 2;
     }
     return 0;
@@ -291,6 +317,9 @@ class WaveshareTouchHold(unittest.TestCase):
 
     def test_slow_swipe_held_on_the_face_never_talks(self):
         self.run_case("9")
+
+    def test_hold_on_a_card_over_the_face_never_talks(self):
+        self.run_case("10")
 
     def test_press_starting_off_face_never_talks(self):
         self.run_case("2")
