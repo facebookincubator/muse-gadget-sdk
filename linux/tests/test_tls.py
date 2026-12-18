@@ -414,3 +414,80 @@ def test_pairing_checks_the_trust_store_before_opening_setup(monkeypatch):
     with pytest.raises(tls.TrustStoreError):
         pair.pair(on_open=on_open)
     on_open.assert_not_called()
+
+
+# The ESP32 SDK pins the same roots (esp32/components/muse_server_trust).
+ESP32_PINNED_ROOTS = (Path(__file__).resolve().parents[2]
+                      / "esp32" / "components" / "muse_server_trust" / "pinned_roots.pem")
+# SHA-256 of each whole root certificate: the roots Meta's apps pin for its
+# domains, as esp32/tests/test_muse_server_trust.py lists them.
+PINNED_ROOTS = [
+    "52f0e1c4e58ec629291b60317f074671b85d7ea80d5b07273463534b32b40234",
+    "1793927a0614549789adce2f8f34f7f0b66d0f3ae3a3b84d21ec15dbba4fadc7",
+    "e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2",
+    "4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a",
+    "4348a0e9444c78cb265e058d5e8944b4d84f9662bd26db257f8934a443c70161",
+    "cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f",
+    "31ad6648f8104138c738f39ea4320133393e3a18cc02296ef97c2ac9ef6731d0",
+    "7431e5f4c3c1ce4690774f0b61e05440883ba9a01ed00ba6abd7806ed3b118cf",
+    "552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988",
+    "371a00dc0533b3721a7eeb40e8419e70799d2b0a0f2c1d80693165f7cec4ad75",
+    "018e13f0772532cf809bd1b17281867283fc48c6e13be9c69812854a490c1b05",
+    "ebd41040e4bb3ec742c9e381d31ef2a41a48b6685c96e7cef3c1df6cd4331c99",
+    "cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b",
+    "2cabeafe37d06ca22aba7391c0033d25982952c453647349763a3ab5ad6ccf69",
+    "4fa3126d8d3a11d1c4855a4f807cbad6cf919d3a5a88b03bea2c6372d93c40c9",
+    "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6",
+    "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470",
+]
+
+
+def pem_ders(text: str) -> list[bytes]:
+    return [ssl.PEM_cert_to_DER_cert(pem) for pem in re.findall(
+        r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", text, re.S)]
+
+
+def test_the_pinned_roots_are_the_pinned_list():
+    ders = pem_ders(tls._pinned_roots_pem())
+    assert [hashlib.sha256(der).hexdigest() for der in ders] == PINNED_ROOTS
+
+
+def test_the_pinned_roots_are_the_esp32_sdks():
+    if not ESP32_PINNED_ROOTS.is_file():
+        pytest.skip("not in the SDK repository")
+    assert pem_ders(tls._pinned_roots_pem()) == pem_ders(ESP32_PINNED_ROOTS.read_text())
+
+
+def test_the_pinned_context_trusts_the_pinned_roots_and_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setattr(tls, "_pinned", None)
+    context = tls.pinned_context()
+    assert context is tls.pinned_context()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert sorted(hashlib.sha256(der).hexdigest() for der in context.get_ca_certs(binary_form=True)) \
+        == sorted(PINNED_ROOTS)
+    # A root the system store trusts (an interception proxy's) is no stand-in.
+    proxy = CA("Interception proxy")
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text(ssl.DER_cert_to_PEM_cert(proxy.der))
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+    monkeypatch.setattr(tls, "_pinned", None)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake(tls.pinned_context(), server_context(proxy, tmp_path))
+
+
+def test_a_pinned_chain_connects_and_any_other_doesnt(tmp_path, monkeypatch):
+    pinned, other = CA("Pinned"), CA("Other")
+    monkeypatch.setattr(tls, "_pinned_roots_pem", lambda: ssl.DER_cert_to_PEM_cert(pinned.der))
+    monkeypatch.setattr(tls, "_pinned", None)
+    handshake(tls.pinned_context(), server_context(pinned, tmp_path))
+    with pytest.raises(ssl.SSLCertVerificationError):
+        handshake(tls.pinned_context(), server_context(other, tmp_path))
+
+
+def test_every_connection_is_pinned_unless_custom_servers_are_allowed(monkeypatch):
+    system = object()
+    monkeypatch.setattr(tls, "client_context", lambda: system)
+    monkeypatch.delenv("MUSEGADGET_CUSTOM_SERVER_HOSTS", raising=False)
+    assert tls.server_context() is tls.pinned_context()
+    monkeypatch.setenv("MUSEGADGET_CUSTOM_SERVER_HOSTS", "1")
+    assert tls.server_context() is system

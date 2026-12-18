@@ -12,18 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""TLS client context: the system trust store, checked before use.
+"""TLS client contexts: the pinned roots, or the system trust store.
 
-Every HTTPS and WSS connection uses this one context. It is OpenSSL's
-default trust, so the distro's own trust and reject settings apply, and so
-do its ca-certificates updates. While the store still holds any of
-``COMPROMISED_ROOTS``, musegadget refuses to connect at all; for
-``RETIRED_ROOTS`` it only warns.
+Every connection musegadget makes goes to Muse's own servers and trusts only
+the roots in ``data/pinned_roots.pem``, the ones Meta's own apps pin for its
+domains, whatever the system trust store holds (``server_context()``). With
+``MUSEGADGET_CUSTOM_SERVER_HOSTS=1``, for development, it uses
+``client_context()`` instead: OpenSSL's default trust, so the distro's own
+trust and reject settings apply, and so do its ca-certificates updates. While
+the store still holds any of ``COMPROMISED_ROOTS``, musegadget refuses to
+connect at all; for ``RETIRED_ROOTS`` it only warns.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.resources
 import logging
 import os
 import re
@@ -33,6 +37,8 @@ import warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from musegadget import config
 
 log = logging.getLogger(__name__)
 
@@ -206,3 +212,32 @@ def client_context() -> ssl.SSLContext:
                 log.warning("%s; %s.", warning, RETIRED_FIX)
             _context = ssl.create_default_context()
         return _context
+
+
+_pinned: ssl.SSLContext | None = None
+
+
+def _pinned_roots_pem() -> str:
+    return (importlib.resources.files("musegadget") / "data" / "pinned_roots.pem").read_text(
+        encoding="ascii")
+
+
+def pinned_context() -> ssl.SSLContext:
+    """A TLS context whose only trusted CAs are the pinned roots
+    (``data/pinned_roots.pem``): no root in the system trust store, an
+    interception proxy's included, can stand in for one."""
+    global _pinned
+    with _context_lock:
+        if _pinned is None:
+            _pinned = ssl.create_default_context(cadata=_pinned_roots_pem())
+        return _pinned
+
+
+def server_context() -> ssl.SSLContext:
+    """The TLS context for every connection musegadget makes, all of them to
+    Muse's servers: ``pinned_context()``. With ``MUSEGADGET_CUSTOM_SERVER_HOSTS=1``
+    (development: setup may name other servers), ``client_context()``, the
+    system trust store."""
+    if config.custom_server_hosts():
+        return client_context()
+    return pinned_context()

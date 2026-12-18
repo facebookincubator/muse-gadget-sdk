@@ -157,7 +157,7 @@ class Origin:
 @pytest.fixture
 def origins(tls_pair, monkeypatch):
     """``api``: the API origin; ``other``: another HTTPS port; ``plain``: an http:// server."""
-    monkeypatch.setattr(tls, "client_context", lambda: tls_pair.client)
+    monkeypatch.setattr(tls, "server_context", lambda: tls_pair.client)
     monkeypatch.setattr(muse_api, "_opener", None)
     servers = SimpleNamespace(api=Origin(tls_pair.server), other=Origin(tls_pair.server), plain=Origin())
     yield servers
@@ -470,7 +470,7 @@ class WsOrigin:
 
 def upgrade(tls_pair, monkeypatch, answer_api, answer_other=lambda path: (401, {})):
     """Run one LinkSession against a redirecting API origin; return its result and both servers."""
-    monkeypatch.setattr(tls, "client_context", lambda: tls_pair.client)
+    monkeypatch.setattr(tls, "server_context", lambda: tls_pair.client)
     monkeypatch.setenv("no_proxy", "*")     # websockets also reads wss_proxy and socks_proxy
 
     async def scenario():
