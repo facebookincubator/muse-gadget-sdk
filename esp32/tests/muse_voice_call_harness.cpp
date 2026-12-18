@@ -1200,6 +1200,22 @@ static void register_hang_up(void)
     }
 }
 
+static void register_off(void)
+{
+    /* Built without CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER: even with a platform's registration to make, nothing asks
+     * for it, and the call is placed on the first poll, as with no platform. */
+    s_registers = true;
+    s_register_waits = 3;
+    muse_voice_call_start();
+    poll();
+    int64_t id = media_id();
+    assert(id && count("register") == 0 && s_ops[0].op == "media");
+    head(id, 200, "Fri, 09 Oct 2026 06:35:58 GMT");
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 static void long_line(void)
 {
     int64_t id = live_call();
@@ -4492,7 +4508,7 @@ int main(int argc, char **argv)
                                     device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
                                     saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
                                     quit_while_a_start_waits, device_barge_in_turn_then_stop,
-                                    register_gate, register_hang_up, hook_max, hook_idle,
+                                    register_gate, register_hang_up, hook_max, hook_idle, register_off,
                                     saved_replaced_in_one_write, device_barge_in_hold, quit_mid_pump,
                                     saved_hooks_link, quit_mid_append, device_barge_in_hold_then_stop,
                                     device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed,

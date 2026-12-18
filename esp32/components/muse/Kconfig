@@ -969,6 +969,20 @@ if MUSE_REALTIME_VOICE
             default. Off, every call takes the settings and nothing asks
             for them.
 
+    config MUSE_REALTIME_VOICE_CALL_REGISTER
+        bool "A call registers the device on its own connection"
+        default n
+        help
+            Before a call starts, the voice session registers the device
+            on the call's connection with Link's own link.register, so Muse
+            takes it as the calling device, answers its commands there
+            during the call and hands them back to Link after
+            (muse_call_register.h). A product turns it on when it sets a
+            platform with muse_call_register_set_platform(). Off, as on
+            every board here (and in any build that doesn't define it),
+            none of it is built and calls don't register, as without a
+            platform.
+
     config MUSE_REALTIME_VOICE_SAVED_CALL
         bool "The platform keeps a call to end across a restart"
         default n
