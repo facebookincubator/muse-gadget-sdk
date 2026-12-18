@@ -227,7 +227,11 @@ Wi-Fi is gone.
   the set proves nothing meanwhile, and the restart puts back the record from
   before the commit (undoing record changes made in between). A restart that
   can't settle it (the journal or the set can't be read, or the record doesn't
-  go back) keeps Wi-Fi off and the set proving nothing until one does.
+  go back) keeps Wi-Fi off and the set proving nothing until one does; one
+  whose journal doesn't close keeps Wi-Fi off too. While a journal is open no
+  refreshed token pair is stored: the journal names the set the commit stored,
+  and a restart that found the set changed would put the record from before
+  the commit back under it.
 - **SAFE mode** never starts Wi-Fi, but it loads the record: a setup's
   commit and a Forget there keep the record with the set (its endpoints and
   node id), and `wifi known` and `wifi forget` work on it.

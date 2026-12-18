@@ -112,7 +112,7 @@ static bool setup_unknown(void)
 	return setup_state() == SETUP_UNKNOWN;
 }
 /* A setup commit's journal isn't settled (mg_bk_setup_journal_open): the boot's recovery couldn't (Wi-Fi then stays
- * off), or a commit left it for the next boot. No setup commits until a boot settles it. */
+ * off), or a commit left it for the next boot. No setup commits or refreshed pairs until a boot settles it. */
 static bool s_journal_open;
 
 static void owner_changed(void)
@@ -221,7 +221,8 @@ static int mgw_auth(uint8_t a)
  * before Wi-Fi starts, so the old set keeps its own network and endpoints and a new set never runs with the old ones.
  * A boot that can't settle it keeps Wi-Fi off. A journal left open is never written over: no setup commits until a
  * boot settles it, and what the Wi-Fi record takes meanwhile (a forgotten network, a reordering after a join) the
- * boot's copy-back undoes. */
+ * boot's copy-back undoes. Nor does the set change under it: no refreshed pair is stored meanwhile, so a boot finds
+ * the set the header names where the commit stored it. */
 #define J_COPY 11
 #define J_HEAD 13
 #define J_SECTOR 4096u
@@ -659,9 +660,11 @@ static void journal_recover(void)
 		BK_LOGE(TAG, "an unfinished setup commit: the Wi-Fi record didn't go back (again at the next boot)\r\n");
 		return;
 	}
-	(void)journal_end();
 	BK_LOGW(TAG, "an unfinished setup commit: %s\r\n",
 		stored ? "the new set and its Wi-Fi record were both stored" : "the Wi-Fi record went back with the old set");
+	if (journal_end() != 0) {
+		s_journal_open = true;   /* its header stays: the next boot settles it again, against the set it names */
+	}
 }
 
 bool mg_bk_setup_journal_open(void)
@@ -1660,7 +1663,9 @@ int mg_bk_setup_read_pair(char *access, size_t acap, char *refresh, size_t rcap)
 
 /* A refreshed pair in one commit, K and the flags kept, only into the set whose sequence is still expect_seq: 0
  * stored, 1 the set changed since (forgotten, set up again or refreshed: nothing stored), < 0 failed. The check and
- * the commit run under mg_lock, which a Forget and a new setup's commit hold too. */
+ * the commit run under mg_lock, which a Forget and a new setup's commit hold too. Refused while a commit's journal is
+ * open: its header names the set the commit stored, and a boot that found another set there (a refreshed pair is one)
+ * would put the Wi-Fi record from before that commit back under it. */
 int mg_bk_setup_store_pair(const char *access, const char *refresh, uint32_t expect_seq)
 {
 	uint8_t k[32];
@@ -1679,7 +1684,7 @@ int mg_bk_setup_store_pair(const char *access, const char *refresh, uint32_t exp
 		rc = -1;
 	} else if (!mglss_set_up(&s_store) || s_store.seq != expect_seq) {
 		rc = 1;
-	} else if (closed() || mglss_get_k(&s_store, k) != 0) {
+	} else if (closed() || s_journal_open || mglss_get_k(&s_store, k) != 0) {
 		rc = -1;
 	} else {
 		c.k = k;

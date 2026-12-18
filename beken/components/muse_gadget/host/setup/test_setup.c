@@ -1572,6 +1572,36 @@ static void reset_leaves_no_network(void)
 	}
 }
 
+/* A journal left open names the set its commit stored, whether the commit left it open or a boot's recovery couldn't
+ * close it: no refreshed pair is stored meanwhile (the next boot would take the set for another and put the networks
+ * from before the commit back under it). The boot that closes it keeps the set with its own network, and a refresh
+ * stores again. */
+static void refresh_with_journal_open(void)
+{
+	for (int at_boot = 0; at_boot < 2; at_boot++) {
+		fresh();
+		mgls_credentials_t o = cred(K_OLD, "old"), c = cred(K_NEW, "new");
+		CHECK(ls_commit(NULL, &o) == 0, "the first setup");
+		head_stays(1, 1);   /* the header's erase at the journal's end, once */
+		CHECK(ls_commit(NULL, &c) == 0 && mg_bk_setup_journal_open() && journal() == 1 &&
+			      at(MG_BK_WIFI_SECTOR + wifi_cur) == 'n',
+		      "a re-setup that stood, its journal left open");
+		if (at_boot) {
+			head_stays(0, 1);   /* and at the boot's */
+			boot();
+			CHECK(mg_bk_setup_journal_open() && journal() == 1 && holds(K_NEW) && s_cfg.wifi == MGLS_WIFI_NONE,
+			      "a boot whose journal doesn't close: still open, Wi-Fi off");
+		}
+		CHECK(mg_bk_setup_store_pair("access2", "refresh2", mg_bk_setup_seq()) == -1, "a token refresh is refused");
+		boot();
+		CHECK(holds(K_NEW) && at(MG_BK_WIFI_SECTOR + wifi_cur) == 'n' && journal() == 0 && !mg_bk_setup_journal_open(),
+		      "the boot that closes it: the new set with its own network");
+		CHECK(mg_bk_setup_store_pair("access2", "refresh2", mg_bk_setup_seq()) == 0, "then a refresh stores");
+		boot();
+		CHECK(holds(K_NEW) && at(MG_BK_WIFI_SECTOR + wifi_cur) == 'n' && journal() == 0, "and the set boots with it");
+	}
+}
+
 /* Every unpair and reset forgets every saved network and a trial's records before the set, as the ESP32's unpairs:
  * a Forget (Muse's unpair, a revoked refresh, mg.clear), Link setup's unpair, the app's clear (the S1 reset: reset()).
  * Each wipes the card's files and the settings as the reset does, as the ESP32's owner-data wipe: the owner's data
@@ -2681,6 +2711,7 @@ int main(void)
 	boot_unreadable_set();
 	reset();
 	reset_leaves_no_network();
+	refresh_with_journal_open();
 	unpairs();
 	unpair_cuts();
 	unpair_torn_slot();
