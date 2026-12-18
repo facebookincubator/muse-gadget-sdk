@@ -1224,14 +1224,28 @@ void muse_home_tick(const muse_home_state_t *st)
     set_label(s_time, buf);
 
     /* The state line: a fresh caption, else the link's state, else the date.
-     * Covered (Settings over the face), the caption isn't read: its window
-     * and a pending hint's stay start when the home is back on show. */
+     * The read stays unconditional, so a reply caption's turn flag is taken
+     * when it is written (the locked home hides a turn's reply whenever it
+     * shows); covered (Settings, the keypad, an app, an image over the face),
+     * the display window and a pending hint's stay start at the first show,
+     * and a repeated write of the same text re-arms the window. */
     uint32_t now = lv_tick_get();
-    if (st->on_show && muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
-        s_caption_at = now;
+    static bool s_caption_waiting;
+    static uint32_t s_caption_writes_seen;
+    uint32_t writes = muse_state_caption_writes();
+    bool rewritten = writes != s_caption_writes_seen;
+    s_caption_writes_seen = writes;
+    if (muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
         muse_mode_t m = muse_state_mode(NULL);
         s_caption_turn = m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING;
         muse_text_sentence_case(s_caption);   /* captions in sentence case */
+        s_caption_waiting = true;
+    } else if (rewritten && s_caption[0]) {
+        s_caption_waiting = true;   /* written again, the same text: asked again */
+    }
+    if (st->on_show && s_caption_waiting) {
+        s_caption_at = now;
+        s_caption_waiting = false;
     }
     const char *line;
     uint32_t color = COLOR_DIM;

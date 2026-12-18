@@ -532,6 +532,7 @@ static void aux_button(bool pressed, bool edge)
     static int sleep_in;    /* ticks until a pending single press sleeps */
     static char saved_caption[64];
     static bool saved_hint;
+    static bool saved_owned;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     static int64_t press_start_us;
     static bool boot_triggered;
@@ -568,6 +569,7 @@ static void aux_button(bool pressed, bool edge)
         if (held_us >= 1500000 && !hinted) {
             uint32_t v = UINT32_MAX;
             muse_state_caption(saved_caption, sizeof(saved_caption), &v);
+            saved_owned = muse_state_caption_is_owned();
             muse_state_poke();
             (void)muse_state_set_caption_owned("HOLD 5S: RESET MUSE / 10S: WEATHERXM");   /* a warning research activity never covers */
             wg1200_buzzer_beep(30);
@@ -611,6 +613,7 @@ static void aux_button(bool pressed, bool edge)
             uint32_t v = UINT32_MAX;
             muse_state_caption(saved_caption, sizeof(saved_caption), &v);
             saved_hint = muse_state_hint_pending();
+            saved_owned = muse_state_caption_is_owned();
             (void)muse_state_set_caption_owned("Hold to power off");   /* a warning research activity never covers */
             hinted = true;
         } else if (held == LONG_TICKS) {
@@ -624,6 +627,10 @@ static void aux_button(bool pressed, bool edge)
             /* Let go early: cancel, and put back what was there, a hint as a hint. */
             if (saved_hint) {
                 muse_state_set_hint(saved_caption);
+            } else if (saved_owned) {
+                /* Put back an owner's caption as an owner's: the setup instruction
+                 * stays uncovered by research after a cancelled hold. */
+                (void)muse_state_set_caption_owned("%s", saved_caption);
             } else {
                 muse_state_set_caption("%s", saved_caption);
             }
@@ -633,7 +640,11 @@ static void aux_button(bool pressed, bool edge)
     }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     else if (edge && !pressed && hinted) {
-        muse_state_set_caption("%s", saved_caption);
+        if (saved_owned) {
+            (void)muse_state_set_caption_owned("%s", saved_caption);
+        } else {
+            muse_state_set_caption("%s", saved_caption);
+        }
     }
 #endif
 }

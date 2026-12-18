@@ -1738,7 +1738,7 @@ static void drop_unsendable(muse_chat_fail_t why, bool quiet)
     ESP_LOGW(TAG, "not sending a note again: %s", refused ? "Muse refused it" : "it went up whole, unacknowledged");
     const char *caption = refused ? "MUSE DIDN'T TAKE IT" : MAY_HAVE_IT;
     if (quiet) {
-        muse_state_set_caption("%s", caption);
+        (void)muse_state_set_caption_owned("%s", caption);   /* a note's outcome: research never covers it */
     } else {
         go_idle(caption);
     }
@@ -1967,7 +1967,7 @@ static bool send_held(bool quiet)
         caption = "Saved note: will try again";
     }
     if (quiet) {
-        muse_state_set_caption("%s", caption);
+        (void)muse_state_set_caption_owned("%s", caption);   /* a note's outcome: research never covers it */
     } else {
         go_idle(caption);
     }
