@@ -179,6 +179,12 @@ void host_advance(int64_t ms)
 	host_now_ms = end;
 }
 
+int32_t k_sleep(k_timeout_t timeout)
+{
+	host_advance(timeout.ms);
+	return 0;
+}
+
 /* ---- settings ---- */
 
 struct entry {

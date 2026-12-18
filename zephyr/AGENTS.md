@@ -1653,9 +1653,14 @@ recovery:
   since the last report (counted from it, so a reading wobbling on a
   boundary sends nothing), and when 15 % or 10 % is crossed or cleared. `power_off` 10
   (`CONFIG_MG_POWER_OFF`, nRF54L): no reply; the gadget stops capture,
-  darkens the LED, drops the link, waits for the button's release, arms
+  darkens the LED, stops advertising and drops the link (as the SMP reset
+  does: a phone that reconnects when its link drops finds nothing to
+  connect to), waits for the button's release, arms
   it as a level wake (GPIO SENSE) and enters System OFF (`sys_poweroff`);
-  a press wakes it and it boots as after a reset (MCUboot first). On USB
+  a press wakes it and it boots as after a reset (MCUboot first). A wake
+  that can't be armed leaves it on, lit and advertising again; the power off
+  releases only its own hold, so an SMP reset's or the bench reach test's
+  stays until its reboot (`src/mg_adv_policy.h`, host `test_poweroff`). On USB
   the board keeps charging a cell while off. Unknown device actions still
   answer `[error, device_action, unsupported]`.
 - **LED language**: the single-color column, under The LED in
@@ -2350,6 +2355,11 @@ Apple silicon included (above).
   boot record (unhealthy count, SAFE mode, healthy, breadcrumbs, CRC), the
   setup reset hold, the held capture output and the Nordic UART's word
   policy.
+- `tests/host` (any OS), `test_poweroff`: a planned power off against the
+  advertiser as `src/mg_ble.c` runs it (its holds from `src/mg_adv_policy.h`):
+  nothing advertises between the link's drop and System OFF (connected, with
+  no link, the key held), and a gadget whose wake can't be armed stays on and
+  advertises again, but not while an SMP reset's hold is in place.
 - `tests/host` (any OS): the shared seal's vectors
   (`../protocols/test-vectors/mg-session-seal-v1.json`) on this app's PSA
   glue; sealed credentials: a sealed hello on a plain link (no insecure,

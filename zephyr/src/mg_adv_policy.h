@@ -32,4 +32,31 @@ static inline bool mg_adv_want_fast(uint32_t slow_ms, int64_t now_ms, int64_t fa
 	return slow_ms == 0 || now_ms < fast_until_ms;
 }
 
+/*
+ * Holds on connectable advertising (src/mg_ble.c): while any is in place,
+ * nothing starts it (recycled() after a link's loss, the interval's switch,
+ * a refresh). The SMP reset's, which the bench reach test takes too, lasts
+ * until the reboot; a power off's is released if the gadget stays on (its
+ * wake couldn't be armed), and releasing one leaves the others in place.
+ */
+enum mg_adv_hold {
+	MG_ADV_HOLD_RESET = 1 << 0,
+	MG_ADV_HOLD_POWER_OFF = 1 << 1,
+};
+
+static inline uint8_t mg_adv_holds_add(uint8_t holds, enum mg_adv_hold h)
+{
+	return (uint8_t)(holds | h);
+}
+
+static inline uint8_t mg_adv_holds_remove(uint8_t holds, enum mg_adv_hold h)
+{
+	return (uint8_t)(holds & ~h);
+}
+
+static inline bool mg_adv_may_start(uint8_t holds)
+{
+	return holds == 0;
+}
+
 #endif /* MG_ADV_POLICY_H */

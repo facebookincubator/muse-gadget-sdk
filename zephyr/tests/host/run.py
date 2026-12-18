@@ -41,6 +41,11 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
                      core is up is dropped, then each reaches it in order
   test_gadget        the gadget basics: clock,
                      low battery, boot record, output hold
+  test_poweroff      a planned power off (src/mg_poweroff.c) against the
+                     advertiser as src/mg_ble.c runs it: nothing advertises
+                     between the link's drop and System OFF, a held key's
+                     wait included; a gadget that stays on advertises again,
+                     but not while an SMP reset's hold is in place
   test_smp_gate      CONFIG_MG_SMP_GATE_BOARD's gate (src/mg_smp_gate.c) on
                      every group, set up or not, SAFE, and the board's gate
   test_smp_req_gen   that build's own SMP reassembly wraps
@@ -159,6 +164,9 @@ def main():
             "test_gadget": [str(HERE / "test_gadget.c"), str(HERE / "host_zephyr.c"),
                             str(SRC / "mg_clock.c"), str(SRC / "mg_power.c"),
                             str(SRC / "mg_led_pattern.c"), str(SRC / "mg_boot.c"), "-lm"],
+            # A planned power off against the advertiser as mg_ble.c runs it.
+            "test_poweroff": [str(HERE / "test_poweroff.c"), str(HERE / "host_zephyr.c"),
+                              str(SRC / "mg_poweroff.c")],
             # CONFIG_MG_SMP_GATE_BOARD's gate through its MCUmgr callback.
             # The button's events from boot: none before the core is up.
             "test_button": [str(HERE / "test_button.c"), str(HERE / "host_zephyr.c"),
@@ -192,6 +200,9 @@ def main():
         extra = {"test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_USER_DATA_SIZE=24",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_MIN_USER_DATA_SIZE=8"],
+                 # As the XIAO builds it: hwinfo (the reset cause is cleared
+                 # before System OFF) and the resume voltage's default.
+                 "test_poweroff": ["-DCONFIG_HWINFO=1", "-DCONFIG_MG_BATTERY_RESUME_MV=3500"],
                  "test_vm_session": ["-DCONFIG_MG_VM_SESSION=1",
                                      '-DCONFIG_MG_DEVICE_PRODUCT_CODE="XN54"',
                                      '-DCONFIG_BOARD="xiao_nrf54l15"'],

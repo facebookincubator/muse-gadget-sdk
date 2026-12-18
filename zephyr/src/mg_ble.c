@@ -1474,7 +1474,10 @@ BUILD_ASSERT(sizeof(CONFIG_MG_DEVICE_NAME_PREFIX) - 1 +
 	     "CONFIG_MG_DEVICE_NAME_PREFIX and CONFIG_MG_DEVICE_PRODUCT_CODE make the name too long");
 static K_MUTEX_DEFINE(adv_lock);
 static bool ble_ready;
-static bool adv_held; /* restarting: no more advertising (mg_ble_hold_for_reset) */
+/* What holds advertising off (mg_adv_policy.h): an SMP reset or the bench
+ * reach test until the reboot (mg_ble_hold_for_reset()), a power off until
+ * System OFF or until the gadget stays on (mg_ble_hold_for_power_off()). */
+static uint8_t adv_holds;
 static bool link_turn; /* the Link setup payload is up */
 static struct k_work_delayable adv_turn_work;
 
@@ -1618,7 +1621,7 @@ int mg_ble_start_advertising(void)
 		return 0;
 	}
 	k_mutex_lock(&adv_lock, K_FOREVER);
-	if (adv_held) {
+	if (!mg_adv_may_start(adv_holds)) {
 		k_mutex_unlock(&adv_lock);
 		return 0;
 	}
@@ -1660,15 +1663,34 @@ int mg_ble_start_advertising(void)
 	return 0;
 }
 
-void mg_ble_hold_for_reset(void)
+/* Advertising stops, under hold h until it's released, then the link drops. */
+static void adv_hold(enum mg_adv_hold h)
 {
 	k_mutex_lock(&adv_lock, K_FOREVER);
-	adv_held = true;
+	adv_holds = mg_adv_holds_add(adv_holds, h);
 	(void)k_work_cancel_delayable(&adv_turn_work);
 	atomic_set(&adv_on, 0);
 	(void)bt_le_adv_stop();
 	k_mutex_unlock(&adv_lock);
 	mg_transport_disconnect();
+}
+
+void mg_ble_hold_for_reset(void)
+{
+	adv_hold(MG_ADV_HOLD_RESET);
+}
+
+void mg_ble_hold_for_power_off(void)
+{
+	adv_hold(MG_ADV_HOLD_POWER_OFF);
+}
+
+void mg_ble_release_power_off_hold(void)
+{
+	k_mutex_lock(&adv_lock, K_FOREVER);
+	adv_holds = mg_adv_holds_remove(adv_holds, MG_ADV_HOLD_POWER_OFF);
+	k_mutex_unlock(&adv_lock);
+	mg_ble_refresh_advertising(); /* nothing while another hold stays */
 }
 
 static void reach_test_fn(struct k_work *w)
