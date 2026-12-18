@@ -48,7 +48,7 @@
 #include "esp_timer.h"
 #include "esp_tls.h"
 #include "network_proxy_tls.h"
-#include "esp_crt_bundle.h"
+#include "muse_server_trust.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -3538,9 +3538,9 @@ static void note_attempt_failed(const char *reason) {
 // TLS session resumption for the VM WebSocket (CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS):
 // a reconnect offers the last session's id (or RFC 5077 ticket), and an edge
 // that kept it resumes, skipping the certificate chain and the ECDHE. The
-// server was verified against the CA bundle when the session was made; a
-// server that doesn't resume falls back to a full handshake, verified against
-// the same bundle (crt_bundle_attach stays set). Kept per host: a session is
+// server's certificate was checked when the session was made; a server that
+// doesn't resume falls back to a full handshake, checked the same way
+// (crt_bundle_attach stays set). Kept per host: a session is
 // never offered to another one. Session-task-owned.
 struct tls_resume_t {
     esp_tls_client_session_t *session;
@@ -3634,7 +3634,9 @@ static session_result_t run_session(stack_monitor_t *stack) {
         return SESSION_FAILED;
     }
     esp_tls_cfg_t cfg = {};
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;   // a fallback full handshake verifies as always
+    // Muse's servers are pinned (muse_server_trust.h); a fallback full
+    // handshake is checked the same way.
+    cfg.crt_bundle_attach = muse_server_trust_for_host(tls_host);
     cfg.timeout_ms = 15000;
 #if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
     tls_resume_offer(&s_tls_resume, tls_host, &cfg);

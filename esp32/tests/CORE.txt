@@ -27,6 +27,7 @@ test_noise_core
 test_noise_core_inplace
 test_link_transport_contract
 test_link_vm_auth_token_contract
+test_muse_server_trust
 test_ws_mask
 
 # Updates over BLE (SMP) and Link, and what may write flash

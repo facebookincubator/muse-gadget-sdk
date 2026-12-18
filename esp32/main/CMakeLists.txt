@@ -72,6 +72,7 @@ set(GADGET_REQUIRES
     muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash
     network_proxy
+    muse_server_trust   # the certificates Muse's servers must chain to
     muse_restart
     log_tee   # the support log's lines (diagnostic_log.c)
     secure_random

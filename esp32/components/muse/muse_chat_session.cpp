@@ -62,7 +62,6 @@
 #include <strings.h>
 
 #include "esp_attr.h"
-#include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -81,6 +80,7 @@ extern "C" {
 #include "minimp3.h"
 #include "muse_account_api.h"
 #include "muse_link.h"
+#include "muse_server_trust.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_wifi.h"
@@ -1364,7 +1364,9 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
         return false;
     }
     esp_tls_cfg_t cfg = {};
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;   // a fallback full handshake verifies as always
+    // Muse's servers are pinned (muse_server_trust.h); a fallback full
+    // handshake is checked the same way.
+    cfg.crt_bundle_attach = muse_server_trust_for_host(s_host);
     cfg.timeout_ms = 15000;
 #if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
     tls_resume_offer(cfg);

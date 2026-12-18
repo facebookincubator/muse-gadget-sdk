@@ -17,6 +17,7 @@
 // Host ESP-TLS substitute: real TLS with OpenSSL, on the socket adopted by
 // production network_proxy_tls_connect(). Everything stays on loopback.
 #include "network_proxy_tls.h"
+#include "muse_server_trust.h"
 #include "noise_upgrade.h"
 #include <arpa/inet.h>
 #include <assert.h>
@@ -34,6 +35,12 @@ int64_t esp_timer_get_time(void) {
 }
 int esp_crt_bundle_attach(void *ctx) {
     return SSL_CTX_load_verify_locations(ctx, getenv("PROXY_TEST_CA"), NULL) == 1 ? 0 : -1;
+}
+// The HTTP transport picks its server check by the host it connects to.
+static char s_checked_host[256];
+muse_server_trust_attach_t muse_server_trust_for_host(const char *host) {
+    snprintf(s_checked_host, sizeof(s_checked_host), "%s", host ? host : "");
+    return esp_crt_bundle_attach;
 }
 esp_tls_t *esp_tls_init(void) {
     esp_tls_t *t = calloc(1, sizeof(*t));
@@ -125,6 +132,7 @@ int main(int argc, char **argv) {
     } else if ((!strcmp(mode, "http") || !strcmp(mode, "http_plain"))) {
         http = network_proxy_http_transport(!strcmp(mode, "http"));
         if (!http || http->connect(http, host, port, ms)) goto done;
+        if (!strcmp(mode, "http")) assert(!strcmp(s_checked_host, host));
         if (http->write(http, request, n, ms) != n) goto done;
         n = http->read(http, response, sizeof(response), ms);
     } else {

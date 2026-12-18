@@ -26,7 +26,7 @@
 
 #include "esp_http_client.h"
 #include "network_proxy_tls.h"
-#include "esp_crt_bundle.h"
+#include "muse_server_trust.h"
 #include "esp_log.h"
 #include "cJSON.h"
 #include "esp_random.h"
@@ -323,7 +323,7 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
         .buffer_size_tx = 4096,
         .event_handler = http_event_handler,
         .user_data = resp,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .crt_bundle_attach = muse_server_trust_for_url(url),   // pinned for Muse's servers
         .disable_auto_redirect = true,
         // ESP-IDF counts the redirects followed below too, and past its own
         // limit fails the request before reporting the 3xx: one more than

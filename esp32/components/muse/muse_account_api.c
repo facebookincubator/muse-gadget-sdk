@@ -21,9 +21,9 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
+#include "muse_server_trust.h"
 #include "network_proxy_tls.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -61,7 +61,7 @@ static int fetch(const char *auth, resp_t *r)
         .buffer_size_tx = 4096,
         .event_handler = on_http,
         .user_data = r,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .crt_bundle_attach = muse_server_trust_for_url(FETCH_URL),   /* pinned */
         .disable_auto_redirect = true,
     };
     network_proxy_config_t proxy;

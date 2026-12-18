@@ -11,5 +11,5 @@ idf_component_register(
     SRCS "network_proxy.c" "network_proxy_socket.c" "network_proxy_tls.c"
     INCLUDE_DIRS "include"
     REQUIRES cjson esp-tls tcp_transport
-    PRIV_REQUIRES esp_timer
+    PRIV_REQUIRES esp_timer muse_server_trust
 )

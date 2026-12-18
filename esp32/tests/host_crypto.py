@@ -209,3 +209,51 @@ def sanitizer_flags(cxx: list[str], tmp: Path) -> list[str]:
     except subprocess.TimeoutExpired:
         return []
     return flags if ran.returncode == 0 else []
+
+
+_X509_CONFIG = (
+    "/* Host build of ESP-IDF's Mbed TLS for the server-certificate tests:\n"
+    " * the trusted-CA callback the firmware's pinned check uses\n"
+    " * (CONFIG_MBEDTLS_X509_TRUSTED_CERT_CALLBACK). */\n"
+    "#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK\n"
+)
+
+
+def mbedtls_tls_flags() -> tuple[list[str], list[str]]:
+    """(compile flags, link flags) for ESP-IDF's Mbed TLS 4 (TLS, X.509 and
+    crypto) with the trusted-CA callback on, built once into .cache/host-psa/,
+    or SkipTest.
+
+    From MBEDTLS_SOURCE_DIR or $IDF_PATH/components/mbedtls/mbedtls, as
+    psa_crypto_flags() takes them."""
+    source = os.environ.get("MBEDTLS_SOURCE_DIR")
+    if not source and os.environ.get("IDF_PATH"):
+        source = str(Path(os.environ["IDF_PATH"]) / "components/mbedtls/mbedtls")
+    if not source or not (Path(source) / "tf-psa-crypto/CMakeLists.txt").is_file():
+        raise unittest.SkipTest(
+            "Mbed TLS 4 not available: set IDF_PATH (or MBEDTLS_SOURCE_DIR to ESP-IDF's "
+            "components/mbedtls/mbedtls)")
+    mbedtls = Path(source).resolve()
+    crypto = mbedtls / "tf-psa-crypto"
+    build = _build_dir(mbedtls, "x509cacb")
+    compat = build / "compat"
+    config = build / "x509_user_config.h"
+    tls = build / "library/libmbedtls.a"
+    x509 = build / "library/libmbedx509.a"
+    core = build / "tf-psa-crypto/core/libtfpsacrypto.a"
+    if not (tls.is_file() and x509.is_file() and core.is_file()):
+        (compat / "mbedtls").mkdir(parents=True, exist_ok=True)
+        for name in ("bignum", "ecp"):
+            (compat / "mbedtls" / f"{name}.h").write_text(
+                "#pragma once\n#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS\n"
+                f'#include "mbedtls/private/{name}.h"\n')
+        (compat / "sdkconfig.h").write_text("")
+        config.write_text(_X509_CONFIG)
+        _cmake_build(mbedtls, build, "mbedtls",
+                     ["-DCMAKE_C_FLAGS=-I" + shlex.quote(str(compat)),
+                      f"-DMBEDTLS_USER_CONFIG_FILE={config}"])
+    crypto_libs = [core, *sorted(set((build / "tf-psa-crypto").rglob("*.a")) - {core})]
+    compile_flags = ["-I", str(compat), "-I", str(mbedtls / "include"),
+                     "-I", str(crypto / "include"), "-I", str(crypto / "drivers/builtin/include"),
+                     f'-DMBEDTLS_USER_CONFIG_FILE="{config}"']
+    return compile_flags, [str(tls), str(x509), *map(str, crypto_libs)]
