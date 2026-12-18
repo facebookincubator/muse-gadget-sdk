@@ -89,18 +89,17 @@ int mg_bk_setup_card_due(void);
 int mg_bk_setup_card_formatted(void);
 
 /* ---- Keys (the board's key driver calls these; mg_bk_setup.c) ----
- * A key went down: the talk key, the key the re-setup prompt names, or another. Before it, the key was last seen up
- * through an up run from up_from_ms to up_ms (the keys' 64-bit clock: the AON clock in ms; 0 never): the press began
- * after that run.
+ * A key went down: the talk key, the key the re-setup prompt names, or another. up_seq: the board's shown at the
+ * key's last up evidence before the press (aitoy_key_info_t.up_seq: Link setup's showing while its prompt was on the
+ * lit eyes, else 0; xplat/mg_link_setup/INTEGRATION.md section 5).
  * Returns true when the press belongs to Link setup (a pairing prompt): the caller must not use it for talk, volume
- * or menus. It confirms only a prompt on the lit eyes (mg_bk_ui_prompt_shown) that showed before that run began, and
- * only a run that lasted MG_BK_KEY_SETTLE_MS (one bounce's sample never does), so a key held or first touched before
- * the prompt got there never confirms it (nor one made within the settle after it: press again): on a first setup any
- * key, on a re-setup the confirm key; the others dismiss a re-setup's prompt, and a press while the prompt is hidden
- * dismisses it. */
+ * or menus. It confirms only a prompt on the lit eyes (mg_bk_ui_prompt_shown), and only if its key was seen up while
+ * this showing was there (up_seq is the current mgls_prompt_seq()), so a key held or pressed before the prompt got
+ * there never confirms it (release it and press again): on a first setup any key, on a re-setup the confirm key; the
+ * talk key dismisses a re-setup's prompt as Link setup says (its key seen up since), the other key dismisses it, and
+ * a press while the prompt is hidden dismisses it. */
 enum { MG_BK_KEY_TALK, MG_BK_KEY_CONFIRM, MG_BK_KEY_OTHER };
-#define MG_BK_KEY_SETTLE_MS 20   /* the keys' debounce (AITOY_KEY_DEBOUNCE_MS) */
-bool mg_bk_setup_press(int key, uint64_t up_from_ms, uint64_t up_ms);
+bool mg_bk_setup_press(int key, uint32_t up_seq);
 /* The Link setup prompt is up ("Press to pair"). */
 bool mg_bk_setup_prompt(void);
 
@@ -109,10 +108,12 @@ bool mg_bk_setup_prompt(void);
 void mg_bk_ui_assistant_state(uint8_t state);
 /* Link/setup state changed (connected, ready, set up): redraw. */
 void mg_bk_ui_link_changed(void);
-/* The pairing prompt is up or over (Link setup, under mg_lock): the eyes show it over everything. And whether it is
- * on the lit eyes: 1 since *since_ms (the keys' 64-bit clock, as up_ms), 0 not yet, -1 it was and then left them. */
+/* The pairing prompt is up or over (Link setup, under mg_lock): the eyes show it over everything. Its showing
+ * (mgls_prompt_seq(), under mg_lock after each change): the keys take it as the board's shown while the prompt is on
+ * the lit eyes. And whether it is on them: 1, 0 not yet, -1 it was and then left them. */
 void mg_bk_ui_prompt(bool on);
-int mg_bk_ui_prompt_shown(uint64_t *since_ms);
+void mg_bk_ui_prompt_seq(uint32_t seq);
+int mg_bk_ui_prompt_shown(void);
 /* A Link setup event (enum mgls_event: confirmed, provisioned...). */
 void mg_bk_ui_setup_event(int ev);
 /* The audio path: a capture for the app started or ended (the eyes listen, the mic dot shows),

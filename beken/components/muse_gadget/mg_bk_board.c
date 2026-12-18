@@ -96,8 +96,6 @@ void mg_bk_ui_link_changed(void)
 	refresh();
 }
 
-_Static_assert(MG_BK_KEY_SETTLE_MS == AITOY_KEY_DEBOUNCE_MS, "the setup gate's settle is the keys' debounce");
-
 /* The prompt names the key that confirms it: S3 on a re-setup, any key on a first setup (mg_bk_setup_press). */
 void mg_bk_ui_prompt(bool on)
 {
@@ -110,9 +108,20 @@ void mg_bk_ui_prompt(bool on)
 	aitoy_ui_set_prompt(on);
 }
 
-int mg_bk_ui_prompt_shown(uint64_t *since_ms)
+/* Under mg_lock, after each poll: the eyes hear only a change. Without them the keys never take a showing, so no press
+ * confirms (fail closed). */
+void mg_bk_ui_prompt_seq(uint32_t seq)
 {
-	return s_ui_on ? aitoy_ui_prompt_shown(since_ms) : 0;
+	static uint32_t told;
+	if (s_ui_on && seq != told) {
+		told = seq;
+		aitoy_ui_set_prompt_seq(seq);
+	}
+}
+
+int mg_bk_ui_prompt_shown(void)
+{
+	return s_ui_on ? aitoy_ui_prompt_shown() : 0;
 }
 
 void mg_bk_ui_setup_event(int ev)
@@ -257,7 +266,7 @@ static void on_key(const aitoy_key_info_t *k, void *arg)
 	if (k->event == AITOY_KEY_DOWN) {
 		mg_cmd_user_action();   /* a press may lead to an agent action: the device session for a while */
 		int role = k->key == AITOY_KEY_S2 ? MG_BK_KEY_TALK : k->key == AITOY_KEY_S3 ? MG_BK_KEY_CONFIRM : MG_BK_KEY_OTHER;
-		if (mg_bk_setup_press(role, k->up_from_ms, k->up_ms)) {
+		if (mg_bk_setup_press(role, k->up_seq)) {
 			s_consumed |= bit;
 			return;
 		}

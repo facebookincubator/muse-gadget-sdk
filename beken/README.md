@@ -66,7 +66,9 @@ The keys:
 
 During setup any key confirms a first setup; setting it up again takes S3 (S1
 and S2 dismiss the prompt). A press counts only once the prompt is on the
-eyes. [`docs/ui.md`](docs/ui.md) has the eyes' states and the screens.
+eyes, and only one that began after it got there: a key held from before
+confirms nothing until it is released and pressed again.
+[`docs/ui.md`](docs/ui.md) has the eyes' states and the screens.
 
 ## What it does
 

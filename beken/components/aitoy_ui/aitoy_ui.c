@@ -85,11 +85,12 @@ static struct {
 	int brightness;
 	volatile bool dot_visible, cam_visible;
 	uint32_t mic_gen, cam_gen;      /* a change of the mic dot or the camera indicator: an older frame never acks it */
-	/* the pairing prompt on the lit panels: 0 not yet, 1 there (since prompt_at, on the keys' AON clock in ms), -1 there
-	 * and gone again (covered by a warning, a failed frame); the long gesture's ring: 0 not yet, 1 there (gone again:
-	 * the scene's spent) */
+	/* the pairing prompt on the lit panels: 0 not yet, 1 there, -1 there and gone again (covered by a warning, a
+	 * failed frame); the long gesture's ring: 0 not yet, 1 there (gone again: the scene's spent) */
 	int8_t prompt_seen, hold_seen;
-	uint64_t prompt_at;
+	/* Link setup's showing (aitoy_ui_set_prompt_seq), and the board's shown handed to the keys: the showing while
+	 * the prompt is on the lit panels (prompt_seen 1), else 0 */
+	uint32_t prompt_seq, keys_shown;
 	aitoy_ui_hold_t hold_kind;
 	uint32_t flush_fails;
 	/* each controller's driver channel (by its index in panel_io): up (ctrl_up passed since its last init), else
@@ -392,6 +393,18 @@ static int rebuild(bool swap, uint32_t *next)
 	return up;
 }
 
+/* Under the lock, in the same step as every change of the prompt, its showing or whether it is on the lit panels: the
+ * board's shown to the keys (xplat/mg_link_setup/INTEGRATION.md section 5), each new value read by their next sample
+ * (its baseline). */
+static void keys_shown(void)
+{
+	uint32_t shown = ait_scene_prompt() && U.prompt_seen == 1 ? U.prompt_seq : 0;
+	if (shown != U.keys_shown) {
+		U.keys_shown = shown;
+		aitoy_keys_show(shown);
+	}
+}
+
 /* Under the lock, after a frame or a change of the backlight: whether the pairing prompt and the gesture's ring are
  * on the lit panels now. A ring that was there and went (a dark screen, a failed frame) is spent, as one a prompt or a
  * warning covers: it stays off until the caller ends its gesture. */
@@ -401,13 +414,12 @@ static void track(void)
 		/* a frame drawn before a warning took the screen arms nothing once it's up */
 		bool vis = U.lit && ait_scene_shown_prompt() && !ait_scene_warning_up();
 		if (vis && U.prompt_seen == 0) {
-			U.prompt_seen = 1;
-			U.prompt_at = bk_aon_rtc_get_us() / 1000;   /* the keys' 64-bit clock (aitoy_keys.c), not now_ms() */
-			aitoy_keys_observe(U.prompt_at);   /* the keys up now settle up after it: a press from them counts */
+			U.prompt_seen = 1;   /* its frame landed: the keys take the showing (keys_shown) */
 		} else if (!vis && U.prompt_seen == 1) {
 			U.prompt_seen = -1;
 		}
 	}
+	keys_shown();
 	if (U.hold_kind != AITOY_UI_HOLD_NONE && !ait_scene_hold_spent()) {
 		bool vis = U.lit && ait_scene_shown_hold() == U.hold_kind;
 		if (vis && U.hold_seen == 0) {
@@ -901,6 +913,7 @@ void aitoy_ui_warning(const char *text, uint32_t ms)
 	ait_scene_set_warning(text, ms, now_ms());
 	if (text && *text && ait_scene_prompt() && U.prompt_seen == 1) {
 		U.prompt_seen = -1;   /* it owns the screen from now, before its frame: a press only dismisses the prompt */
+		keys_shown();
 	}
 	if (text && *text && (!U.want_on || ait_scene_wants_dark())) {
 		U.want_on = true;   /* it owns the screen: a dark one lights for it, as for a prompt */
@@ -959,6 +972,7 @@ void aitoy_ui_set_prompt(bool on)
 	if (on != ait_scene_prompt()) {   /* a new prompt starts unshown */
 		U.prompt_seen = 0;
 		ait_scene_set_prompt(on, now_ms());
+		keys_shown();
 	}
 	if (on && (!U.want_on || ait_scene_wants_dark())) {
 		U.want_on = true;   /* a prompt lights a dark screen, as the mic dot does */
@@ -968,11 +982,18 @@ void aitoy_ui_set_prompt(bool on)
 	kick();
 }
 
-int aitoy_ui_prompt_shown(uint64_t *since_ms)
+void aitoy_ui_set_prompt_seq(uint32_t seq)
+{
+	lock();
+	U.prompt_seq = seq;
+	keys_shown();
+	unlock();
+}
+
+int aitoy_ui_prompt_shown(void)
 {
 	lock();
 	int r = ait_scene_prompt() ? U.prompt_seen : 0;
-	*since_ms = U.prompt_at;
 	unlock();
 	return r;
 }

@@ -872,6 +872,13 @@ static void prompt_set(bool on)
 	mg_bk_ui_prompt(on);
 }
 
+/* The showing a press can confirm (mgls_prompt_seq()) to the eyes, which give it to the keys as the board's shown while
+ * the prompt is on them: after each mgls_poll() and each mgls_dismiss(). Under mg_lock. */
+static void prompt_seq_sync(void)
+{
+	mg_bk_ui_prompt_seq(mgls_prompt_seq(&s_ls));
+}
+
 /* A new re-setup prompt at most every MGLS_RESETUP_PROMPT_MS after one was dismissed on this connection. */
 static bool ls_may_prompt(void *ctx, uint32_t since_ms)
 {
@@ -1485,6 +1492,7 @@ void mg_bk_setup_rx(const uint8_t *data, size_t len)
 void mg_bk_setup_poll(uint32_t now_ms)
 {
 	mgls_poll(&s_ls, now_ms);
+	prompt_seq_sync();
 	scan_flush();
 	if (s_mark != M_CLEAR && (int32_t)(now_ms - s_unpair_retry_ms) >= 0) {
 		bool was_set_up = mg_bk_set_up();
@@ -1811,27 +1819,27 @@ int mg_bk_setup_reset(void)
 }
 
 /* A key's press on a prompt counts only once the prompt is on the lit eyes, and only a press that began after it got
- * there: the key was seen up through a whole run of the settle that began later than that (up_from_ms to up_ms,
- * 64-bit: no wrap; 0, never seen up, never counts), whatever the samples' delays, and whenever the prompt's request
- * reached the keys. Hidden after it showed, while the setup state is unknown, or on a re-setup from a key the prompt
- * doesn't name (S1; the talk key's the core's), the press dismisses it; before it shows, or held or first touched
- * before that, it's swallowed. */
-bool mg_bk_setup_press(int key, uint64_t up_from_ms, uint64_t up_ms)
+ * there: up_seq is the board's shown at the key's last up evidence (the keys' baseline when the showing reached them,
+ * or a later sample that read the key up), never a value taken at the press, and the core takes it only if it is the
+ * showing armed now. Hidden after it showed, while the setup state is unknown, or on a re-setup from a key the prompt
+ * doesn't name (S1; the talk key's the core's), the press dismisses it; before it shows, or held or pressed before
+ * that, it's swallowed. */
+bool mg_bk_setup_press(int key, uint32_t up_seq)
 {
 	enum mgls_key k = key == MG_BK_KEY_TALK ? MGLS_KEY_TALK : MGLS_KEY_OTHER;
 	enum mgls_press r;
-	uint64_t since = 0;
 	mg_lock();
-	int shown = mgls_confirm_armed(&s_ls) ? mg_bk_ui_prompt_shown(&since) : 2;
+	int shown = mgls_confirm_armed(&s_ls) ? mg_bk_ui_prompt_shown() : 2;
 	if (shown == 2) {
-		r = mgls_press_key(&s_ls, k);   /* no prompt: nothing, or one whose confirm_required is still going out */
+		r = mgls_press_key(&s_ls, k, up_seq);   /* no prompt: nothing, or one whose confirm_required is still going out */
 	} else if (shown < 0 || setup_unknown() || (shown > 0 && key == MG_BK_KEY_OTHER && mglss_set_up(&s_store))) {
 		r = mgls_dismiss(&s_ls) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED;
-	} else if (shown == 0 || up_from_ms == 0 || up_from_ms <= since || up_ms < up_from_ms + MG_BK_KEY_SETTLE_MS) {
+	} else if (shown == 0) {
 		r = MGLS_PRESS_IGNORED;
 	} else {
-		r = mgls_press_key(&s_ls, k);
+		r = mgls_press_key(&s_ls, k, up_seq);
 	}
+	prompt_seq_sync();   /* a dismiss: no showing from now */
 	mg_unlock();
 	if (r != MGLS_PRESS_NONE) {
 		BK_LOGI(TAG, "press: %s\r\n", r == MGLS_PRESS_CONFIRMING ? "confirms the pairing"
@@ -1856,6 +1864,7 @@ bool mg_bk_setup_simulated_press(void)
 	enum mgls_press r = !armed ? MGLS_PRESS_NONE
 			    : setup_unknown() ? (mgls_dismiss(&s_ls) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED)
 					      : mgls_simulated_press(&s_ls);
+	prompt_seq_sync();
 	mg_unlock();
 	mg_ble_kick();
 	return r == MGLS_PRESS_CONFIRMING;

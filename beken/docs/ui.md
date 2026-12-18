@@ -203,15 +203,12 @@ comes once a release begins (a contact drop under 20 ms ends nothing and
 starts no new press); each event carries the time of the first sample that saw
 it (the AON clock, as push-to-talk reads it; a press keeps its first down
 sample through a bounce under 20 ms), the time held and the keys down, and a
-press also the first and last samples of the last up run before it that
-settled (20 ms), on the 64-bit clock (the pairing prompt's evidence: a sample
-is some time after its edge, with no bound on how long, and a single up
-sample, or one after a gap in the sampling, settles nothing; a prompt's
-request restarts every run). Hold marks at 250, 600, 3000 and 10000 ms; a key
-down for 60 s reports stuck once, and while only stuck keys are down the
-poller looks every 200 ms (or at another key's edge), settling the other keys
-for 20 ms each time; a pairing prompt's request ends the slow looks until the
-keys have settled after it.
+press also its key's `up_seq`: the pairing prompt's showing at the last
+sample before the press that read the key up with its debounced state up (0
+while no prompt is on the lit eyes). Hold marks at 250, 600, 3000 and
+10000 ms; a key down for 60 s reports stuck once, and while only stuck keys
+are down the poller looks every 200 ms (or at another key's edge), settling
+the other keys for 20 ms each time.
 
 What the keys do (`on_key()` in `mg_bk_board.c`):
 
@@ -224,18 +221,16 @@ What the keys do (`on_key()` in `mg_bk_board.c`):
 | **RST** | resets the chip | |
 
 - While a pair prompt is up, a key press belongs to it, and counts only once
-  the prompt is on the lit eyes and the press began after it got there: the
-  key must have been seen up through a whole 20 ms up run that began after the
-  prompt got there (the keys restart every key's run then, and sample until it
-  is done; a run from before the prompt keeps its start, however late its
-  request reaches the keys), and a bounce doesn't count as up, so a key held,
-  or first touched, before the prompt never confirms it, however late the
-  samples come and whether or not another key was down, nor does a press
-  within the first 20 ms of samples after the prompt appears (20 to 25 ms:
-  press again): on a first setup any key confirms; on a re-setup only S3
-  confirms, and S1 or S2 dismisses the prompt. A press after the prompt was
-  shown and then hidden (a warning over it, a frame that didn't reach the
-  panel) dismisses it.
+  the prompt is on the lit eyes and the press began after it got there
+  (`xplat/mg_link_setup/INTEGRATION.md` section 5): when its frame lands the
+  eyes hand the keys Link setup's showing, and the keys' next sample is the
+  baseline, where every key read up takes it; a key read down there (held, or
+  pressed just before) keeps what it had, so its press confirms nothing,
+  however late it is reported: release it and press again. On a first setup
+  any key confirms; on a re-setup only S3 confirms, and S1, or S2 seen up
+  since it showed, dismisses the prompt. A press after the prompt was shown
+  and then hidden (a warning over it, a frame that didn't reach the panel)
+  dismisses it.
 - A press while a vibration test plays stops the test and does nothing else.
 
 ## Console words
@@ -319,13 +314,10 @@ by side as a person sees them), and exits 0 when every check passes:
 - the keys' debounce, the touch-down time an event carries, hold marks
   (none after a release: a 240 ms talk tap, S1 let go at 9995 ms), contact
   drops under 20 ms in a hold (no end, no new press, none dated after a
-  prompt), chord and stuck events, and a press's last settled-up run: from idle
-  with and without the prompt's samples (the poller settles every key after
-  a gap or the prompt's request), a bounce at the prompt (one up sample
-  settles nothing) and across it, the same and a press 19 and 21 ms after the
-  prompt with another key held (the poller already running), the prompt's
-  request reaching the keys after a sample's check (the press's run began
-  before the prompt), a key held across it, a key never seen up, and the
-  64-bit clock past the 32-bit wrap and over a full-cycle gap.
+  prompt), chord and stuck events, and a press's `up_seq`: with nothing
+  shown, from the baseline after a gap (a press right after it and 4 s
+  later), a key held, first pressed one sample before, bouncing or releasing
+  at the baseline, the showing dropped (0) or replaced over a press under way,
+  a key never seen up, a stuck key, and the 32-bit wrap.
 
 The pictures in `docs/ui/` are its `contact_sheet.png` and `animations.png`.

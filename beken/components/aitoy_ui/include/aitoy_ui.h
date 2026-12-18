@@ -122,11 +122,13 @@ void aitoy_ui_set_gaze(float x, float y);
 void aitoy_ui_set_confirm_key(const char *key_name);
 /* A pairing prompt is up (Link setup's "press to pair"): PAIR_CONFIRM's screens over every face while on (the state
  * underneath goes on; only a warning covers it), and it lights a dark screen. aitoy_ui_prompt_shown(): 1 once a
- * frame of it completed on both lit panels, *since_ms that moment on the keys' 64-bit clock (the AON clock in ms, as
- * aitoy_key_info_t.up_ms); 0 not yet; -1 it was there and left (a warning over it, a frame that didn't reach the
- * panel). */
+ * frame of it completed on both lit panels; 0 not yet; -1 it was there and left (a warning over it, a frame that
+ * didn't reach the panel). aitoy_ui_set_prompt_seq(): Link setup's showing (mgls_prompt_seq(), 0 while none can be
+ * confirmed); while the prompt is on the lit panels (1) the keys take it as the board's shown (aitoy_keys_show), and
+ * 0 otherwise, in the same step as each change. */
 void aitoy_ui_set_prompt(bool on);
-int aitoy_ui_prompt_shown(uint64_t *since_ms);
+void aitoy_ui_set_prompt_seq(uint32_t seq);
+int aitoy_ui_prompt_shown(void);
 
 /* Screen power and backlight brightness 1-100. Off puts both panels to sleep
  * and stops all drawing, except while the mic dot, the camera indicator, a

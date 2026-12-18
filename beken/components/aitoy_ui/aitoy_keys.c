@@ -20,7 +20,7 @@
  * settled, then goes back to waiting on the edges. Nothing runs while no key
  * is touched; a key held down past its stuck mark is sampled only every
  * 200 ms (or at another key's edge) until it comes up. Times are the AON
- * clock in ms, the one push-to-talk and Link setup read (mg_now_ms).
+ * clock in ms, the one push-to-talk reads (mg_now_ms).
  */
 
 #include <os/os.h>
@@ -89,37 +89,44 @@ static void key_isr(gpio_id_t id)
 	rtos_set_semaphore(&KB.edge);
 }
 
-/* The prompt's request (aitoy_keys_observe), handed to the debouncer before the next sample wherever the loop is: it
- * restarts every up run at its first sample after the prompt, and keeps the loop going until the keys settle. */
-static volatile bool s_observe;
-static uint64_t s_observe_after;   /* under rtos_enter_critical: the UI's task writes it */
+/* The board's shown (aitoy_keys_show), handed to the debouncer before the next sample wherever the loop is, so that
+ * sample is its baseline. A 0 between two values is handed over too (nothing kept across it), however soon the next
+ * value comes. */
+static volatile bool s_show;
+static bool s_show_zero;     /* under rtos_enter_critical: the UI's task writes them */
+static uint32_t s_show_val;
 
 static uint64_t now_ms(void)
 {
 	return bk_aon_rtc_get_us() / 1000;
 }
 
-void aitoy_keys_observe(uint64_t after_ms)
+void aitoy_keys_show(uint32_t shown)
 {
 	uint32_t f = rtos_enter_critical();
-	s_observe_after = after_ms;
-	s_observe = true;
+	s_show_val = shown;
+	s_show_zero = s_show_zero || shown == 0;
+	s_show = true;
 	rtos_exit_critical(f);
 	if (KB.edge) {
 		rtos_set_semaphore(&KB.edge);
 	}
 }
 
-static void take_observe(void)
+static void take_show(void)
 {
-	if (!s_observe) {
+	if (!s_show) {
 		return;
 	}
 	uint32_t f = rtos_enter_critical();
-	uint64_t after = s_observe_after;
-	s_observe = false;
+	uint32_t shown = s_show_val;
+	bool zero = s_show_zero;
+	s_show = s_show_zero = false;
 	rtos_exit_critical(f);
-	ait_keys_core_observe(after);
+	if (zero) {
+		ait_keys_core_show(0);
+	}
+	ait_keys_core_show(shown);
 }
 
 static void key_task(beken_thread_arg_t arg)
@@ -127,14 +134,14 @@ static void key_task(beken_thread_arg_t arg)
 	(void)arg;
 	for (;;) {
 		edges(true);
-		/* a key already down (or pressed while arming) starts at once, and so does a prompt's request whose wake a
+		/* a key already down (or pressed while arming) starts at once, and so does a new shown whose wake a
 		 * stuck key's wait took */
-		if (!read_keys() && !s_observe) {
+		if (!read_keys() && !s_show) {
 			rtos_get_semaphore(&KB.edge, BEKEN_WAIT_FOREVER);
 		}
 		edges(false);
 		do {
-			take_observe();
+			take_show();   /* a new value: this sample is its baseline */
 			uint64_t t = now_ms();   /* before the GPIOs: a sample held up between the two is dated early, never late */
 			ait_keys_core_sample(t, read_keys());
 			if (ait_keys_core_stuck()) {

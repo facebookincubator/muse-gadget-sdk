@@ -395,9 +395,9 @@ static void check_keys(void)
 	printf("keys: debounce, hold marks, chord and stuck checked\n");
 }
 
-/* A press's up_ms (the pairing prompt's evidence, mg_bk_setup_press): the last sample before the press that saw the
- * key settled up (up at every sample for the debounce, none a gap apart), whatever the samples' delays, with the
- * prompt reaching the lit eyes at 5000. */
+/* A press's up_seq (the pairing prompt's evidence, mg_bk_setup_press): the board's shown (ait_keys_core_show) at the
+ * last sample before the press that read the key up with its debounced state up; the first sample after a new shown
+ * is its baseline, and shown 0 keeps nothing (xplat/mg_link_setup/INTEGRATION.md section 5). */
 static int last_down_of(aitoy_key_t k)
 {
 	for (int i = nkev - 1; i >= 0; i--) {
@@ -413,188 +413,187 @@ static int last_down(void)
 	return last_down_of(AITOY_KEY_S3);
 }
 
-#define UP_MS(d) (unsigned long long)((d) >= 0 ? kev[d].up_ms : 0)
-#define UP_FROM(d) (unsigned long long)((d) >= 0 ? kev[d].up_from_ms : 0)
+#define UP_SEQ(d) (unsigned)((d) >= 0 ? kev[d].up_seq : 0)
 
 static void check_keys_prompt(void)
 {
-	const uint32_t shown = 5000;
+	const uint32_t shown = 7, takeover = 9;
+	const uint8_t s2 = 2, s3 = 4;
 	uint32_t t;
 	int d;
 
-	/* idle wake: the key task settled S3 up at 1000 and waited; with no sample since, a press from idle first sampled
-	 * at 5300 carries 1000 (not taken); after the prompt's own samples (aitoy_keys_observe: the poller goes on until
-	 * every key up has settled, 5001 to 5021), it carries 5021 (taken) */
+	/* idle wake: S3 settled up at 1000 and the poller slept. With nothing shown a press carries 0; with the showing
+	 * handed over while it slept, its wake's one sample (the baseline, after the gap) gives every key read up the
+	 * showing, so a press first sampled seconds later, or at the very next sample, carries it */
 	ait_keys_core_init(key_cb, NULL);
 	t = 980;
 	key_run(&t, 1005, 0);
 	CHECK(ait_keys_core_idle(), "keys: not idle once settled up");
 	t = 5300;
 	nkev = 0;
-	key_run(&t, 5330, 4);
+	key_run(&t, 5330, s3);
 	d = last_down();
-	CHECK(d >= 0 && kev[d].up_ms == 1000 && kev[d].t_ms == 5300, "keys: a press from idle: up_ms %llu", UP_MS(d));
+	CHECK(d >= 0 && kev[d].up_seq == 0 && kev[d].t_ms == 5300, "keys: a press with nothing shown: up_seq %u",
+	      UP_SEQ(d));
 	key_run(&t, t + 60, 0);
-	ait_keys_core_init(key_cb, NULL);
-	t = 980;
-	key_run(&t, 1005, 0);
-	ait_keys_core_observe(shown);   /* the prompt's request: the poller runs until it is applied and the keys settle */
-	CHECK(!ait_keys_core_idle(), "keys: idle with the prompt's request waiting");
-	ait_keys_core_sample(shown + 1, 0);   /* the prompt's first sample, after a gap: nothing settled yet */
-	CHECK(!ait_keys_core_idle(), "keys: idle after one sample past a gap");
-	t = shown + 6;
-	while (!ait_keys_core_idle() && t < shown + 100) {
-		ait_keys_core_sample(t, 0);
-		t += 5;
-	}
-	CHECK(t == shown + 26, "keys: the prompt's samples ended at %u", t - 5);
-	t = 5300;
-	nkev = 0;
-	key_run(&t, 5330, 4);
-	d = last_down();
-	CHECK(d >= 0 && kev[d].up_ms == shown + 21 && kev[d].up_from_ms == shown + 1,
-	      "keys: a press after the prompt's samples: up_from_ms %llu, up_ms %llu", UP_FROM(d), UP_MS(d));
-	key_run(&t, t + 60, 0);
-
-	/* a bounce at the prompt: S3's contact closed just before it, unsampled; the prompt's first sample (5001) reads it
-	 * open in a bounce, the next (5006) closed: one up sample past a gap settles nothing, so the press carries 1000
-	 * (not taken). The same samples come from a press 3 ms after the prompt: swallowed too (press again). */
-	ait_keys_core_init(key_cb, NULL);
-	t = 980;
-	key_run(&t, 1005, 0);
-	ait_keys_core_observe(shown);
-	ait_keys_core_sample(shown + 1, 0);
-	t = shown + 6;
-	nkev = 0;
-	key_run(&t, shown + 40, 4);
-	d = last_down();
-	CHECK(nkev == 1 && d == 0 && kev[0].t_ms == shown + 6 && kev[0].up_ms == 1000,
-	      "keys: a bounce at the prompt: %d events, down %u, up_ms %llu", nkev, d >= 0 ? kev[d].t_ms : 0, UP_MS(d));
-	key_run(&t, t + 60, 0);
-
-	/* the same with the poller already running (S2 held since 4800, S3 settled up, samples every 5 ms): the prompt's
-	 * request reaches the debouncer before its first sample after the prompt (5001). S3's contact closed at 4998,
-	 * unsampled, reads open at 5001 in a bounce and closed from 5006: its up run restarts at 5001, so the press
-	 * carries 4995 (not taken). Pressed 19 ms after the prompt (up at 5001 to 5016, down from 5021): still within a
-	 * debounce of samples after it, 4995 (swallowed); 21 ms after (up to 5021, down from 5026): 5021 (taken). */
-	const uint8_t s2 = 2, s3 = 4;
-	const uint32_t s3_down[] = { 5006, 5021, 5026 };
-	const uint32_t s3_up_ms[] = { 4995, 4995, 5021 };
-	const uint32_t s3_up_from[] = { 4800, 4800, 5001 };
-	for (int i = 0; i < 3; i++) {
+	for (int late = 0; late < 2; late++) {
 		ait_keys_core_init(key_cb, NULL);
-		t = 4800;
-		key_run(&t, 5000, s2);
-		ait_keys_core_observe(shown);
-		t = shown + 1;
+		t = 980;
+		key_run(&t, 1005, 0);
+		ait_keys_core_show(shown);
+		ait_keys_core_sample(5000, 0);   /* the baseline, 4 s after the last sample */
+		CHECK(!ait_keys_core_idle(), "keys: idle after one sample past a gap");
+		t = late ? 9000 : 5005;
 		nkev = 0;
-		key_run(&t, s3_down[i], s2);
-		key_run(&t, s3_down[i] + 40, s2 | s3);
-		d = last_down_of(AITOY_KEY_S3);
-		CHECK(d >= 0 && kev[d].t_ms == s3_down[i] && kev[d].up_ms == s3_up_ms[i] && kev[d].up_from_ms == s3_up_from[i],
-		      "keys: S2 held, S3 down at %u: down %u, up_ms %llu (want %u), up_from_ms %llu (want %u)", s3_down[i],
-		      d >= 0 ? kev[d].t_ms : 0, UP_MS(d), s3_up_ms[i], UP_FROM(d), s3_up_from[i]);
+		key_run(&t, t + 30, s3);
+		d = last_down();
+		CHECK(d >= 0 && kev[d].up_seq == shown, "keys: a press %s the baseline: up_seq %u",
+		      late ? "4 s after" : "right after", UP_SEQ(d));
 		key_run(&t, t + 60, 0);
 	}
-	/* the prompt's request reaching the keys after the check before a sample and before that sample: with S2 held,
-	 * S3 is read open at 5001 in the bounce of a press begun at 4998, its run from 4800 going on, the request comes in
-	 * at the next sample, and S3 is closed from 5006. The press's run began at 4800, before the prompt (not taken),
-	 * though its last sample (5001) is after it. */
+
+	/* a key down at the baseline keeps what it had: held from before the showing (no new press while held), or a
+	 * press whose first down sample came before the baseline and whose debounce ended after it (reported while it
+	 * shows, however late): 0. Released, its release settled, and pressed again: the showing. */
+	for (int begun = 0; begun < 2; begun++) {
+		ait_keys_core_init(key_cb, NULL);
+		t = 980;
+		key_run(&t, 1005, 0);
+		nkev = 0;
+		key_run(&t, begun ? 1010 : 1200, s3);
+		ait_keys_core_show(shown);
+		key_run(&t, t + 400, s3);
+		d = last_down();
+		CHECK(d == 0 && nkev >= 1 && kev[d].up_seq == 0, "keys: S3 %s the baseline: %d events, up_seq %u",
+		      begun ? "first down one sample before" : "held across", nkev, UP_SEQ(d));
+		key_run(&t, t + 40, 0);
+		key_run(&t, t + 40, s3);
+		d = last_down();
+		CHECK(d >= 1 && kev[d].up_seq == shown, "keys: released and pressed again: up_seq %u", UP_SEQ(d));
+		key_run(&t, t + 60, 0);
+	}
+
+	/* a bounce at the baseline: S3's first down sample before it, read open at it (a bounce under the debounce),
+	 * closed after: one press, dated at its first down sample, carrying what the key had then (0); the open sample
+	 * gives the key, not the press, the showing */
 	ait_keys_core_init(key_cb, NULL);
-	t = 4800;
-	key_run(&t, 5000, s2);
-	ait_keys_core_sample(shown + 1, s2);
-	ait_keys_core_observe(shown);
-	t = shown + 6;
+	t = 980;
+	key_run(&t, 1005, 0);
 	nkev = 0;
-	key_run(&t, shown + 40, s2 | s3);
+	ait_keys_core_sample(1005, s3);
+	ait_keys_core_show(shown);
+	ait_keys_core_sample(1010, 0);
+	t = 1015;
+	key_run(&t, 1060, s3);
+	d = last_down();
+	CHECK(nkev == 1 && d == 0 && kev[0].t_ms == 1005 && kev[0].up_seq == 0,
+	      "keys: a bounce at the baseline: %d events, down %u, up_seq %u", nkev, d >= 0 ? kev[d].t_ms : 0,
+	      UP_SEQ(d));
+	key_run(&t, t + 60, 0);
+
+	/* a key read up at the baseline whose debounced state is still down (its release under way) keeps what it had
+	 * until the release settles; the sample that settles it takes the showing. A contact drop that closes again
+	 * within the debounce is no release and gives nothing. */
+	ait_keys_core_init(key_cb, NULL);
+	t = 980;
+	key_run(&t, 1005, 0);
+	key_run(&t, 1300, s3);
+	nkev = 0;
+	ait_keys_core_sample(1300, 0);   /* the release's first up sample */
+	ait_keys_core_show(shown);
+	ait_keys_core_sample(1305, 0);   /* the baseline: read up, still debouncing the release */
+	ait_keys_core_sample(1310, s3);   /* closed again within the debounce: the press goes on */
+	t = 1315;
+	key_run(&t, 1400, s3);
+	CHECK(nkev == 0, "keys: a drop at the baseline within the debounce: %d events", nkev);
+	key_run(&t, 1440, 0);   /* released for good: up from 1400, settled at 1420 */
+	key_run(&t, 1480, s3);
+	d = last_down();
+	CHECK(d >= 1 && kev[d - 1].event == AITOY_KEY_UP && kev[d].up_seq == shown,
+	      "keys: after the drop, released and pressed again: up_seq %u", UP_SEQ(d));
+	key_run(&t, t + 60, 0);
+
+	/* shown 0 (the prompt covered, dismissed or over): every key's up_seq and the value of a press under way go at
+	 * once: a press whose first down sample came while it showed, its debounce ending after, carries 0, and so does
+	 * a later press until a new showing's baseline */
+	ait_keys_core_init(key_cb, NULL);
+	ait_keys_core_show(shown);
+	t = 980;
+	key_run(&t, 1005, 0);
+	nkev = 0;
+	ait_keys_core_sample(1005, s3);
+	ait_keys_core_show(0);
+	t = 1010;
+	key_run(&t, 1050, s3);
+	d = last_down();
+	CHECK(d == 0 && kev[d].up_seq == 0, "keys: a press under way when shown went to 0: up_seq %u", UP_SEQ(d));
+	key_run(&t, t + 60, 0);
+	key_run(&t, t + 40, s3);
+	d = last_down();
+	CHECK(d >= 1 && kev[d].up_seq == 0, "keys: a press with shown 0: up_seq %u", UP_SEQ(d));
+	key_run(&t, t + 60, 0);
+
+	/* a new showing over the old (a takeover's): a key held across it keeps the old one, which never matches; a key
+	 * up at its baseline takes the new one */
+	ait_keys_core_init(key_cb, NULL);
+	ait_keys_core_show(shown);
+	t = 980;
+	key_run(&t, 1005, 0);
+	key_run(&t, 1100, s2);
+	ait_keys_core_show(takeover);
+	nkev = 0;
+	key_run(&t, 1200, s2);
+	key_run(&t, 1240, s2 | s3);
 	d = last_down_of(AITOY_KEY_S3);
-	CHECK(d >= 0 && kev[d].up_from_ms == 4800 && kev[d].up_ms == shown + 1,
-	      "keys: a request after the sample's check: up_from_ms %llu, up_ms %llu", UP_FROM(d), UP_MS(d));
+	CHECK(d >= 0 && kev[d].up_seq == takeover, "keys: S3 up at the new showing's baseline: up_seq %u", UP_SEQ(d));
+	key_run(&t, 1280, s3);   /* S2 released, S3 held */
+	key_run(&t, 1320, s2 | s3);
+	d = last_down_of(AITOY_KEY_S2);
+	CHECK(d >= 0 && kev[d].up_seq == takeover, "keys: S2 released after it and pressed again: up_seq %u", UP_SEQ(d));
 	key_run(&t, t + 60, 0);
-	/* a sample in the prompt's own millisecond isn't after it: the restart waits for the next (5005), so S3 up at 5000
-	 * to 5020 and down from 5025 carries 5000 (not taken) */
 	ait_keys_core_init(key_cb, NULL);
-	t = 4800;
-	key_run(&t, 5000, s2);
-	ait_keys_core_observe(shown);
+	ait_keys_core_show(shown);
+	t = 980;
+	key_run(&t, 1005, 0);
 	nkev = 0;
-	key_run(&t, 5025, s2);
-	key_run(&t, 5065, s2 | s3);
-	d = last_down_of(AITOY_KEY_S3);
-	CHECK(d >= 0 && kev[d].up_ms == shown, "keys: S2 held, a sample at the prompt's millisecond: up_ms %llu", UP_MS(d));
+	key_run(&t, 1010, s3);   /* the first down sample at the old showing */
+	ait_keys_core_show(takeover);
+	key_run(&t, 1050, s3);
+	d = last_down();
+	CHECK(d == 0 && kev[d].up_seq == shown, "keys: a press begun before the new showing keeps the old: up_seq %u",
+	      UP_SEQ(d));
 	key_run(&t, t + 60, 0);
 
-	/* a bounce across the prompt: first touched at 4995, open at 5001 (a bounce, not a settled up), closed again from
-	 * 5006: one press, dated 4995, last settled up at 4990 */
+	/* a key never seen up while anything showed carries 0; the 32-bit wrap of the events' times changes nothing */
 	ait_keys_core_init(key_cb, NULL);
-	t = 4970;
-	key_run(&t, 4995, 0);
-	ait_keys_core_sample(4995, 4);
-	ait_keys_core_sample(5001, 0);
-	t = 5006;
-	nkev = 0;
-	key_run(&t, 5040, 4);
-	d = last_down();
-	CHECK(nkev == 1 && d == 0 && kev[0].t_ms == 4995 && kev[0].up_ms == 4990,
-	      "keys: a bounce across the prompt: %d events, down %u, up_ms %llu", nkev, d >= 0 ? kev[d].t_ms : 0, UP_MS(d));
-	key_run(&t, t + 60, 0);
-	/* the same contact open the debounce: nothing, settled up then, and a press after it is a press of its own */
-	ait_keys_core_init(key_cb, NULL);
-	t = 4970;
-	key_run(&t, 4995, 0);
-	ait_keys_core_sample(4995, 4);
-	t = 5000;
-	nkev = 0;
-	key_run(&t, 5025, 0);
-	key_run(&t, 5060, 4);
-	d = last_down();
-	CHECK(nkev == 1 && d == 0 && kev[0].t_ms == 5025 && kev[0].up_ms == 5020,
-	      "keys: a glitch, then a press: %d events, down %u, up_ms %llu", nkev, d >= 0 ? kev[d].t_ms : 0, UP_MS(d));
-	key_run(&t, t + 60, 0);
-
-	/* a key held before the prompt: no new press, and once released and pressed again, up_ms is its release's settled
-	 * up */
-	ait_keys_core_init(key_cb, NULL);
-	t = 4005;
-	nkev = 0;
-	key_run(&t, 5100, 4);
-	key_run(&t, 5150, 0);   /* released at 5100, settled up at 5120 */
-	key_run(&t, 5200, 4);
-	d = last_down();
-	CHECK(d >= 1 && kev[d].t_ms == 5150 && kev[d].up_ms == 5145, "keys: held, released, pressed again: up_ms %llu",
-	      UP_MS(d));
-	key_run(&t, t + 60, 0);
-
-	/* the 64-bit clock: a key never seen up carries 0 (never after a prompt); one settled up 2^32 + 1000 ms after
-	 * boot carries that, not its low 32 bits, and a press dated on the 32-bit clock past its wrap keeps it */
-	ait_keys_core_init(key_cb, NULL);
+	ait_keys_core_show(shown);
 	t = 100;
 	nkev = 0;
-	key_run(&t, 130, 4);
+	key_run(&t, 130, s3);
 	d = last_down();
-	CHECK(d >= 0 && kev[d].up_ms == 0, "keys: never seen up: up_ms %llu", UP_MS(d));
+	CHECK(d >= 0 && kev[d].up_seq == 0, "keys: never seen up: up_seq %u", UP_SEQ(d));
 	key_run(&t, t + 60, 0);
 	const uint64_t wrap = 1ull << 32;
 	ait_keys_core_init(key_cb, NULL);
-	for (uint64_t at = wrap + 980; at <= wrap + 1000; at += 5) {
+	ait_keys_core_show(shown);
+	for (uint64_t at = wrap - 20; at <= wrap; at += 5) {
 		ait_keys_core_sample(at, 0);
 	}
 	nkev = 0;
-	for (uint64_t at = wrap + 1005; at < wrap + 1035; at += 5) {
-		ait_keys_core_sample(at, 4);
+	for (uint64_t at = wrap + 5; at < wrap + 35; at += 5) {
+		ait_keys_core_sample(at, s3);
 	}
 	d = last_down();
-	CHECK(d >= 0 && kev[d].up_ms == wrap + 1000 && kev[d].t_ms == 1005, "keys: past the 32-bit wrap: up_ms %llu, down %u",
-	      UP_MS(d), d >= 0 ? kev[d].t_ms : 0);
-	/* a prompt while S2 is stuck (the poller looks every 200 ms): its request stops the slow looks until it is applied
-	 * at a sample after the prompt and the keys up have settled. S3 pressed later carries a settled up after the
-	 * prompt. */
+	CHECK(d >= 0 && kev[d].up_seq == shown && kev[d].t_ms == 5, "keys: past the 32-bit wrap: up_seq %u, down %u",
+	      UP_SEQ(d), d >= 0 ? kev[d].t_ms : 0);
+
+	/* a showing while S2 is stuck (the poller looks every 200 ms): its wake's sample is the baseline for S1 and S3,
+	 * and S3 pressed at the next slow look carries it */
 	ait_keys_core_init(key_cb, NULL);
 	t = 100;
 	key_run(&t, 100 + AITOY_KEY_STUCK_MS + 20, s2);
 	CHECK(ait_keys_core_stuck(), "keys: S2 not stuck after 60 s");
-	uint32_t sp = t + 400;   /* the prompt, two slow looks on */
+	uint32_t sp = t + 400;
 	ait_keys_core_sample(sp - 200, s2);
 	t = sp - 195;
 	while (!ait_keys_core_stuck() && t < sp) {
@@ -602,52 +601,22 @@ static void check_keys_prompt(void)
 		t += 5;
 	}
 	CHECK(ait_keys_core_stuck(), "keys: stuck mode didn't settle S1 and S3");
-	ait_keys_core_observe(sp);
-	CHECK(!ait_keys_core_stuck() && !ait_keys_core_idle(), "keys: stuck or idle with the prompt's request waiting");
+	ait_keys_core_show(shown);
+	ait_keys_core_sample(sp, s2);   /* the showing's wake: the baseline, after a gap */
 	t = sp + 5;
-	while (!ait_keys_core_stuck() && t < sp + 100) {
+	while (!ait_keys_core_stuck() && t < sp + 100) {   /* S1 and S3 settle again, then the slow looks */
 		ait_keys_core_sample(t, s2);
 		t += 5;
 	}
-	CHECK(t == sp + 30, "keys: the prompt's samples in stuck mode ended at %u (want %u)", t - 5, sp + 25);
+	CHECK(ait_keys_core_stuck() && t == sp + 25, "keys: back to the slow looks at %u (want %u)", t, sp + 25);
 	nkev = 0;
-	t = sp + 300;
-	key_run(&t, sp + 340, s2 | s3);
+	t = sp + 225;
+	key_run(&t, sp + 265, s2 | s3);
 	d = last_down_of(AITOY_KEY_S3);
-	CHECK(d >= 0 && kev[d].up_ms == sp + 25 && kev[d].up_from_ms == sp + 5,
-	      "keys: S3 pressed with S2 stuck: up_from_ms %llu, up_ms %llu (want %u to %u)", UP_FROM(d), UP_MS(d), sp + 5,
-	      sp + 25);
+	CHECK(d >= 0 && kev[d].up_seq == shown, "keys: S3 pressed with S2 stuck: up_seq %u", UP_SEQ(d));
 	key_run(&t, t + 60, 0);
-	/* a request whose time is far behind the keys' clock (2^31 ms and more) is applied at the next sample, on the
-	 * 64-bit clock: no wait for a 32-bit time to come round */
-	ait_keys_core_init(key_cb, NULL);
-	for (uint64_t at = wrap / 2 + 4980; at <= wrap / 2 + 5005; at += 5) {
-		ait_keys_core_sample(at, 0);
-	}
-	ait_keys_core_observe(5000);
-	uint64_t at = wrap / 2 + 5010;
-	while (!ait_keys_core_idle() && at < wrap / 2 + 5100) {
-		ait_keys_core_sample(at, 0);
-		at += 5;
-	}
-	CHECK(ait_keys_core_idle() && at == wrap / 2 + 5035, "keys: a request 2^31 ms behind: settled by %llu",
-	      (unsigned long long)(at - 5));
-	/* a full-cycle idle gap: S3 settled up at 1000, then no sample for 2^32 ms; the first one after reads it open (a
-	 * bounce of a press begun in the gap), the next closed: the gap restarts its up run, so the press carries 1000 */
-	ait_keys_core_init(key_cb, NULL);
-	t = 980;
-	key_run(&t, 1005, 0);
-	ait_keys_core_sample(wrap + 1001, 0);
-	CHECK(!ait_keys_core_idle(), "keys: idle after one sample 2^32 ms on");
-	nkev = 0;
-	for (uint64_t at = wrap + 1006; at < wrap + 1040; at += 5) {
-		ait_keys_core_sample(at, 4);
-	}
-	d = last_down();
-	CHECK(d >= 0 && kev[d].up_ms == 1000, "keys: a press after a full-cycle gap: up_ms %llu", UP_MS(d));
-	printf("keys: a press's last settled-up run (idle wake, the prompt's samples, a bounce at and across the prompt with "
-	       "and without another key down, a late prompt request, a held key, a stuck key, the 64-bit clock, a full-cycle "
-	       "gap) checked\n");
+	printf("keys: a press's up_seq (nothing shown, the baseline after a gap, a key down or bouncing or releasing at it, "
+	       "shown 0 and a new showing over a press under way, a held key, a stuck key, the 32-bit wrap) checked\n");
 }
 
 /* ---- the checks ------------------------------------------------------------ */

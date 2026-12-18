@@ -15,8 +15,9 @@
 
 # Host checks for the BK7258 glue's portable pieces: the token proof against the protocol's vectors, Link setup's
 # flash records (setup/test_setup.c: a commit's journal, a Forget, and the owner record the card and the settings
-# follow, on a flash that fails on demand), the GATT writes (ble/test_ble.c: acknowledged only once queued, Control's
-# numbering, a stop_mic behind a full queue, a responding's hold bound to its proof; on the SDK's Bluetooth types),
+# follow, on a flash that fails on demand; a key press on its prompt through the keys' debouncer), the GATT writes
+# (ble/test_ble.c: acknowledged only once queued, Control's numbering, a stop_mic behind a full queue, a responding's
+# hold bound to its proof; on the SDK's Bluetooth types),
 # the wired console's line (line/test_line.c), key-entered SAFE mode at boot (safe_key/test_safe_key.c), the console words that store the owner's settings from a Nordic UART
 # line whose owner changed (console/test_console.c), the settings record (store/test_store.c), then the update path
 # (ota/run.sh).
@@ -95,7 +96,8 @@ cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-unused-parameter -DMGLS_ENA
 	-I"$here/../include" -I"$here/.." -I"$here/../compat" -I"$ble" -I"$ble/include" -I"$ble/smp" -I"$ble/haptics" \
 	-I"$ble/seal" -I"$repo/esp32/components/muse_vstream/include" -I"$repo/xplat/mg_device_session/include" \
 	-I"$repo/xplat/libsbc/include" -I"$repo/xplat/lc3fx/include" -I"$repo/protocols" -I"$ls/include" -I"$ls/src" \
-	-I"$here/../../mg_wifi/include" -I"$here/../../mg_wifi/core" "$here/setup/test_setup.c" "$out"/ls_*.o -o "$out/setup"
+	-I"$here/../../mg_wifi/include" -I"$here/../../mg_wifi/core" -I"$here/../../aitoy_ui/include" \
+	"$here/setup/test_setup.c" "$here/../../aitoy_ui/ait_keys_core.c" "$out"/ls_*.o -o "$out/setup"
 "$out/setup"
 sdk_inc=${BEKEN_SDK_ROOT:-$HOME/beken-sdk}/bk_avdk_smp/ap/include
 if [ -f "$sdk_inc/components/bluetooth/bk_dm_gatts.h" ]; then
