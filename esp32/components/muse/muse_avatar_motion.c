@@ -374,6 +374,9 @@ static void run(void *arg) {
             if(decoded_at-started>=CALL_REST_US && decoded_at+CALL_REST_US>next_decode) {
                 next_decode=decoded_at+CALL_REST_US;
             }
+            /* The pace is the timeline: each picture is shown as it's decoded, so a wake-up that comes a little
+             * late (or a rest a slow decode takes) never piles up into skipped pictures and a frozen avatar. */
+            due=decoded_at;
         }
         if(!due)due=decoded_at;
         if(decoded_at>due+interval && decoded_at-last_pub<3*(interval)) {

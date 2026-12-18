@@ -72,7 +72,7 @@ static pthread_t worker_thread;
 static void nap(void) {struct timespec ts={0,20000};nanosleep(&ts,NULL);}
 /* 11 and 13: sync asks the worker to yield. 14: an upload begins from another task while a clip plays. */
 #define YIELDS (scenario==11 || scenario==13 || scenario==26)
-static int64_t clock_us=1000000,decode_cost=20000,starts[64],pause_start;
+static int64_t clock_us=1000000,decode_cost=20000,starts[512],pause_start;
 static int scenario,phase,pause_ticks,allocations,opens,closes,decoded;
 static size_t heap_total,heap_used,heap_min_free=(size_t)-1;
 /* The fake decoder's own accounting, as muse_vdec's: pictures plus per-macroblock and fixed state. */
@@ -86,10 +86,11 @@ struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
 bool muse_state_asleep(void) {return false;}
-bool muse_voice_in_call(void) {return scenario==7 || scenario==12 || (scenario>=24 && scenario<=26) || (scenario>=28 && scenario<=30);}
+bool muse_voice_in_call(void) {return scenario==7 || scenario==12 || (scenario>=24 && scenario<=26) || (scenario>=28 && scenario<=31);}
 static bool video_shown;   /* 19: the camera's view opened over the avatar (29: during a call's paced rest) */
 static int64_t changed_at;static int decoded_at_change;   /* 29, 30: when the view changed mid-rest, and pictures by then */
 static unsigned loaded_hidden;   /* 30: the pack still loaded while hidden */
+static unsigned paced_from,skipped_from;   /* 31: frames and skipped pictures when sustained paced playback began */
 bool muse_video_is_open(void) {return video_shown;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
@@ -149,7 +150,7 @@ void muse_vdec_limit_refs(muse_vdec_t *d,unsigned refs) {assert(d && refs==1);}
 bool muse_vdec_no_memory(const muse_vdec_t *d) {(void)d;return false;}
 void muse_vdec_close(muse_vdec_t *d) {if(d){closes++;if(heap_total)heap_caps_free(d);else free(d);}}
 muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t len,muse_pic_t *pic) {
-    assert(d && data && len);assert(decoded<64);starts[decoded++]=clock_us;
+    assert(d && data && len);assert(decoded<512);starts[decoded++]=clock_us;
     if(phase==3) {assert(s_frame && s_frame->view.revision==frozen_revision);phase=4;}
     clock_us+=decode_cost;memset(y_plane,128,sizeof(y_plane));memset(uv_plane,128,sizeof(uv_plane));
     *pic=(muse_pic_t){y_plane,uv_plane,uv_plane,d->width,d->width/2,d->width,d->height,0,NULL,0,0};return MUSE_VDEC_PICTURE;
@@ -157,6 +158,9 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
 void vTaskDelay(TickType_t ticks) {
     if(scenario==14) {nap();if(!pthread_equal(pthread_self(),worker_thread))return;}   /* the uploader's waits: real time only */
     clock_us+=(int64_t)ticks*1000;
+    if(scenario==31) {   /* 31: every wait wakes up to 2 ms late, as on a core shared with Wi-Fi */
+        static uint32_t jitter=12345;jitter=jitter*1103515245u+12345u;clock_us+=(int64_t)((jitter>>8)%2000u);
+    }
     /* 26: sync yields mid call-playback, after speaking frames have shown. */
     if(scenario==26 && phase==1 && ticks==2 && atomic_load(&s_frames)>=6 && !atomic_load(&s_yields))atomic_fetch_add(&s_yields,1);   /* inside the pace wait */
     /* 29: the camera's view opens, 30: a view hides the avatar (its ticks stop), inside a call's paced rest (every
@@ -211,6 +215,10 @@ void vTaskDelay(TickType_t ticks) {
     if(YIELDS && scenario!=26 && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==26 && phase>=2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==28 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==31 && phase==1 && !paced_from && atomic_load(&s_frames)>=10) {
+        paced_from=atomic_load(&s_frames);skipped_from=atomic_load(&s_skipped);
+    }
+    if(scenario==31 && paced_from && atomic_load(&s_frames)>=paced_from+240)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==29 && atomic_load(&s_frames)>=12)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should video not stop it */
     if(scenario==30 && changed_at && clock_us-changed_at>2000000 && selected==MUSE_AVATAR_PERSONAL) {
         loaded_hidden=atomic_load(&s_loaded);selected=MUSE_AVATAR_BUILTIN;   /* 2 s hidden */
@@ -229,6 +237,7 @@ static void start_worker(void) {
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2 || scenario==24 || scenario==28)decode_cost=70000;
     if(scenario==8 || scenario==25)decode_cost=150000; /* over two frame intervals: decoding never catches up */
+    if(scenario==31)decode_cost=90000;   /* an S3's decode in a call (~11 a second) */
     /* 10: barely room above the 512 KiB reserve for pack, decoder, frames and
      * scratch. 11: a 1.75C online, where playback leaves sync under its
      * 1 MiB reserve until the worker yields. */
@@ -369,6 +378,10 @@ int main(int argc,char **argv) {
     /* A view hiding the avatar inside the rest: no picture is taken; it pauses as any hidden view in a call
      * does, the pack and decoder kept. */
     if(scenario==30) {assert(changed_at && decoded==decoded_at_change && loaded_hidden>0 && !allocations);}
+    /* Sustained paced speaking (240 pictures, about 30 s) with late wake-ups: the pace is the timeline, so the
+     * lateness never piles up into skipped pictures (a frozen avatar). */
+    if(scenario==31) {assert(paced_from && atomic_load(&s_frames)>=paced_from+240 &&
+                             atomic_load(&s_skipped)==skipped_from && !allocations);}
     /* Listening in a call from stopped: tick starts paced playback. */
     if(scenario==28) {assert(atomic_load(&s_frames)>=6 && starts[2]-starts[1]>=125000 && starts[3]-starts[2]>=125000 && !allocations);}
     if(scenario==4) {
@@ -522,8 +535,9 @@ class AvatarMotionRuntime(unittest.TestCase):
 
     def test_call_playback_opt_in(self):
         """CONFIG_MUSE_AVATAR_CALL_PLAYBACK: paced speaking playback, slow-decode rest,
-        sync yield during it, a voice note (not in a call) still pausing, and a video view
-        or a hidden view inside the paced rest taking no further picture."""
+        sync yield during it, a voice note (not in a call) still pausing, a video view
+        or a hidden view inside the paced rest taking no further picture, and sustained
+        paced playback with late wake-ups skipping no picture."""
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
@@ -535,7 +549,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-DCONFIG_MUSE_AVATAR_CALL_PLAYBACK=1', '-I', tmp,
                 str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in (24, 25, 26, 27, 28, 29, 30):
+            for scenario in (24, 25, 26, 27, 28, 29, 30, 31):
                 with self.subTest(scenario=scenario):
                     (stage / 'pack.dat').write_bytes(pack)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
