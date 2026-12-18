@@ -87,6 +87,7 @@ extern "C" {
 }
 #include "muse_chat_priv.h"
 #include "muse_options.h"
+#include "muse_tts.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_DICTATION_FIELD
 #include "muse_link.h"
@@ -365,6 +366,7 @@ struct turn_t {
     /* TTS */
     int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
     bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
+    bool spoken;             /* tts_msg's MP3 comes from the muse_tts.h provider */
     bool taken_back;         /* the reply shown was emptied with nothing in its place: the caption shows nothing */
     uint8_t *mp3;            /* MP3_BUF */
     size_t mp3_len;
@@ -515,6 +517,7 @@ static int s_sent_slot;               /* the SENT_PAGE_S period whose page is up
 #endif
 
 static void mark(mark_t m);
+static void tts_cancel(void);   /* muse_tts.h: drops the provider's request in flight */
 static bool open_note(void);
 static void log_marks(void);
 static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
@@ -1537,6 +1540,7 @@ static void turn_finish(void)
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
     s_turn.silent = false;
+    tts_cancel();
     s_turn.mp3_len = 0;
 #if CONFIG_MUSE_PHOTO_NOTES
     free(s_turn.photo);   /* never sent: the note was cancelled, failed or replaced */
@@ -2575,8 +2579,22 @@ static void empty_done_message(int i)
     m.emptied = true;
     if (m.tts == TTS_QUEUED) {
         m.tts = TTS_NONE;
-    } else if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
-        m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
+    } else if (m.tts == TTS_ACTIVE && s_turn.tts_msg == i) {
+        if (s_turn.silent) {
+            m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
+        } else if (s_turn.spoken) {
+            /* Retracted mid-speech: the provider's fetch stops and what it buffered goes;
+             * what already reached the speaker plays out, and the message ends there. A
+             * row restoring text later speaks afresh (start() is a new request), never
+             * the old audio. */
+            tts_cancel();
+            s_turn.mp3_len = 0;
+            s_turn.mp3_ended = false;
+            m.pcm_end = s_turn.pcm_out;
+            m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
+        }
     }
     if (s_turn.text) {
         muse_chat_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
@@ -3297,6 +3315,96 @@ static bool has_reply_text(void)
 }
 #endif
 
+/* ---- Speaking replies (muse_tts.h) ---- */
+
+static std::atomic<const muse_tts_provider_t *> s_tts{nullptr};
+
+extern "C" void muse_tts_set_provider(const muse_tts_provider_t *provider)
+{
+    if (provider && (!provider->start || !provider->read || !provider->state || !provider->cancel)) {
+        ESP_LOGE(TAG, "TTS provider is missing a function: replies stay text");
+        provider = nullptr;
+    }
+    s_tts.store(provider);
+}
+
+/* Asks the provider to speak message i. True if it took it: the MP3 state is
+ * reset for decode(), which tts_pump() feeds. */
+static bool tts_speak(int i)
+{
+    const muse_tts_provider_t *tts = s_tts.load();
+    const char *text = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+    s_turn.spoken = false;
+    if (!tts || !text || !text[0] || !tts->start(text)) {
+        return false;
+    }
+    s_turn.msgs[i].pcm_frames = 0;
+    s_turn.spoken = true;
+    s_turn.silent = false;
+    s_turn.mp3_len = 0;
+    s_turn.mp3_ended = false;
+    s_turn.kbps = 0;
+    s_turn.down_rate = 0;
+    mp3dec_init(&s_turn.dec);
+    return true;
+}
+
+/* Drops the provider's request in flight, if it's speaking one. */
+static void tts_cancel(void)
+{
+    const muse_tts_provider_t *tts = s_tts.load();
+    if (s_turn.spoken && tts) {
+        tts->cancel();
+    }
+    s_turn.spoken = false;
+}
+
+/* Speaker off (or not spoken): message i is shown in silence, paced to the
+ * text kept. A reply longer than CAPTION_TEXT shows what was kept at reading
+ * pace, not stretched over the whole reply's time (the Watcher keeps the rest
+ * for review). */
+static void pace_shown(msg_t &m, int i)
+{
+    size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+    m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
+    s_turn.silent = true;
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    s_turn.pace_us = now_us();
+#endif
+}
+
+/* Moves the provider's MP3 into s_turn.mp3, leaving MP3_POLL_ROOM free like
+ * the socket path. If it fails before any audio, the message falls back to
+ * silence at reading pace, so the captions still show and the turn ends. */
+static void tts_pump(void)
+{
+    const muse_tts_provider_t *tts = s_tts.load();
+    if (!tts || s_turn.mp3_ended) {
+        return;
+    }
+    muse_tts_state_t st = tts->state();   /* before draining: see muse_tts.h */
+    size_t got = 0, n;
+    while (s_turn.mp3_len + MP3_POLL_ROOM < MP3_BUF &&
+           (n = tts->read(s_turn.mp3 + s_turn.mp3_len, MP3_BUF - MP3_POLL_ROOM - s_turn.mp3_len)) > 0) {
+        s_turn.mp3_len += n;
+        got += n;
+    }
+    if (got) {
+        mark(M_MP3);
+    }
+    msg_t &m = s_turn.msgs[s_turn.tts_msg];
+    if (st == MUSE_TTS_FAILED && !s_turn.mp3_len && s_turn.pcm_out == m.pcm_start) {
+        ESP_LOGW(TAG, "speech failed; showing message %s without it", m.id);
+        s_turn.spoken = false;
+        pace_shown(m, s_turn.tts_msg);
+        return;
+    }
+    bool drained = s_turn.mp3_len + MP3_POLL_ROOM < MP3_BUF;   /* stopped on an empty read, not a full buffer */
+    if (st != MUSE_TTS_RUNNING && drained) {
+        s_turn.mp3_ended = true;   /* decode() drains the rest, then finishes */
+    }
+}
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -3329,33 +3437,27 @@ static void start_tts(void)
             continue;
         }
         /*
-         * Replies are text, shown at reading pace: silence in place of speech
-         * paces the captions and ends the turn. To speak them instead, send
-         * the message's text (s_turn.texts + i * TEXT_MAX, if texts was
-         * allocated; up to TEXT_MAX - 1 bytes) to a TTS API of your choice and
-         * play the MP3 it returns. In place of the silence below: keep
-         * m.tts = TTS_ACTIVE and s_turn.tts_msg = i, set s_turn.silent = false,
-         * m.pcm_start = s_turn.pcm_out, m.pcm_frames = 0, s_turn.mp3_len = 0,
-         * s_turn.mp3_ended = false, s_turn.kbps = 0, s_turn.down_rate = 0 and
-         * mp3dec_init(&s_turn.dec). Then, on this task, pass the MP3 to
-         * tts_data() as it arrives (it buffers up to MP3_BUF and drops the
-         * rest, so hold off while it's full) and set s_turn.mp3_ended at the
-         * end. decode() plays it at the speaker's volume, captions following,
-         * and finishes the message once it's drained.
+         * Replies are text. With a muse_tts.h provider set, the message is
+         * spoken: decode() plays the provider's MP3 at the speaker's volume,
+         * captions following, and finishes the message once it's drained.
+         * Otherwise, or if the provider declines, silence in place of speech
+         * paces the captions and ends the turn.
          */
         m.pcm_start = s_turn.pcm_out;
-        /* Paced to the text kept: a reply longer than CAPTION_TEXT shows what
-         * was kept at reading pace, not stretched over the whole reply's time
-         * (the Watcher keeps the rest for review). */
-        size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
-        m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
-        s_turn.silent = true;
+        /* Speech is the voice session's: a typed (or on-screen) turn's reply has no
+         * task draining its audio, so the provider is never asked for it. */
+        bool voiced = !s_turn.text;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
-        s_turn.pace_us = now_us();
+        voiced = voiced && !s_turn.ui_text;
 #endif
-        ESP_LOGI(TAG, "showing message %s (%u chars)", m.id, (unsigned)m.len);
+        if (voiced && tts_speak(i)) {
+            ESP_LOGI(TAG, "speaking message %s (%u chars)", m.id, (unsigned)m.len);
+        } else {
+            pace_shown(m, i);
+            ESP_LOGI(TAG, "showing message %s (%u chars)", m.id, (unsigned)m.len);
+        }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text) {
             show_ui_reply_page();
@@ -3441,6 +3543,9 @@ static void decode(void)
     if (s_turn.tts_msg < 0) {
         return;
     }
+    if (s_turn.spoken) {
+        tts_pump();
+    }
     if (s_turn.silent) {
         pace_silently();
         return;
@@ -3495,6 +3600,15 @@ static void decode(void)
         m.pcm_frames = s_turn.pcm_out - m.pcm_start + rest;
     }
     if (s_turn.mp3_ended && !s_turn.mp3_len) {
+        if (s_turn.spoken && s_turn.pcm_out == m.pcm_start && !m.emptied) {
+            /* The whole fetch decoded to no audio (metadata only, a truncated first
+             * frame): the message is shown in silence at reading pace, as when the
+             * provider declined, so its captions still show and the turn ends. */
+            ESP_LOGW(TAG, "speech made no audio; showing message %s without it", m.id);
+            s_turn.spoken = false;
+            pace_shown(m, s_turn.tts_msg);
+            return;
+        }
         m.pcm_end = s_turn.pcm_out;
         m.pcm_frames = s_turn.pcm_out - m.pcm_start;
         m.tts = TTS_FINISHED;
