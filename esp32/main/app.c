@@ -5723,13 +5723,13 @@ static void on_button_short_press(void) {
 }
 
 #if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
-// The button's pairing branch above, for a test rig's console: the press is taken as now, so it confirms only a
-// prompt already armed, as a press that began after it would.
+// The button's pairing branch above, for a test rig's console: the press is taken under the prompt's current showing,
+// so it confirms only a prompt already armed and on show, as a press that began after it would.
 const char *app_console_pair_confirm(void) {
     if (!link_pairing_confirmation_required()) return "not_waiting";
     if (!ble_server_has_connection()) return "no_session";
     if (config_setup_state() == CONFIG_SETUP_UNKNOWN) return "setup_unreadable";
-    uint32_t session_generation = link_pairing_confirm_active_session(esp_timer_get_time());
+    uint32_t session_generation = link_pairing_confirm_active_session(link_pairing_confirm_seq());
     if (!session_generation) return "not_confirmed";
     notify_pairing_confirmed(session_generation);
     ESP_LOGI(TAG, "console pair.confirm confirmed active pairing session");

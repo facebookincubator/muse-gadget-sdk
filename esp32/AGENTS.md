@@ -3465,7 +3465,9 @@ its constants.
     `CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE`, which an overlay of the rig's own
     turns on: `@pair.pending`, then `>pair.confirm` is the setup button's
     short press (`app_console_pair_confirm()`), answered
-    `@pair.confirm confirmed` or `@pair.confirm none` (the log says why).
+    `@pair.confirm confirmed`, `@pair.confirm consumed` when a setup waits
+    but its prompt isn't on show yet, or `@pair.confirm none` (the log says
+    why).
     `>crash` is a deliberate panic, for the crash-report path. It's off by
     default and in every board profile, a product build
     (`CONFIG_HOMEHUB_DEV_BUILD` off) can't select it, and a build with it
