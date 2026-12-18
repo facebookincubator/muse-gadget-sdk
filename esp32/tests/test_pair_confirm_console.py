@@ -1,3 +1,16 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 """The test-rig console on boards without the Muse UI (CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE, main/pair_confirm_console.c):
 ">pair.confirm" is the setup button's short press, answered as tools/mg_confirm.py expects, and ">crash" a deliberate
 panic. Only a dev build can have it: no profile turns it on, and a build without the option compiles none of it."""
