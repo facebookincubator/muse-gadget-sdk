@@ -1552,6 +1552,9 @@ static bool s_owner_unpair_deferred, s_setup_unpaired_owner;
 // setup refused before it joined anything has its own.
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
                                    uint32_t session_generation) {
+    // The link this setup ran on, read before anything lets it go: the disconnect below (a failure with no session)
+    // never drops a reconnect.
+    uint32_t link = ble_server_link();
     bool wifi_only = strcmp(stage, "wifi") == 0;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
@@ -1697,7 +1700,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         ble_server_disconnect_pairing_session(session_generation);
     } else {
         link_pairing_reset();
-        ble_server_delayed_disconnect(500);
+        ble_server_delayed_disconnect(link, 500);
     }
 }
 
@@ -5397,6 +5400,7 @@ void app_dismiss_pairing_prompt(void) {
     ble_server_resetup_prompt_ended(true);   // a hello on this link within 10 s shows nothing (release builds)
     setup_window_lock_take();
     uint32_t generation = advance_confirm_generation_locked();   // any timer stops; an earlier dismiss's task skips
+    uint32_t link = ble_server_link();   // before the session: a reconnect after this read is never dropped here
     uint32_t session_generation = link_pairing_session_generation();   // the prompt's session, as it is now
     s_confirm_session_generation = session_generation;
     setup_window_lock_give();
@@ -5405,7 +5409,7 @@ void app_dismiss_pairing_prompt(void) {
         // A takeover's hello is still being answered (or nothing is left behind the prompt): that session ends
         // here, so it never finishes into a new prompt, and the prompt with the link.
         if (session_generation) (void)link_pairing_reset_session(session_generation);
-        ble_server_delayed_disconnect(100);
+        ble_server_delayed_disconnect(link, 100);
         return;
     }
     link_pairing_disarm_confirmation(session_generation);   // no press confirms it from now on

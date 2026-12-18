@@ -195,9 +195,17 @@ void ble_server_send_chunked(const char *data);
 // Allocate the encrypted record counter and send it in the same TX order.
 bool ble_server_send_encrypted_json(const char *json, uint32_t generation);
 
-// Disconnect the BLE client after a delay (ms), giving time for any
-// pending status notification to be sent before the link drops.
-void ble_server_delayed_disconnect(uint32_t ms);
+// The link up now: +1 at every connection, 0 while none is up. A task
+// other than the BLE host's reads it before it lets the phone's session go
+// (resets or answers it) and hands it to ble_server_delayed_disconnect().
+uint32_t ble_server_link(void);
+
+// Disconnect link after a delay (ms), giving time for any pending status
+// notification to be sent before the link drops. Only that link: if it has
+// ended (the phone may be back, on the same handle), nothing is closed.
+// Repeat asks for one link are one disconnect, at the earliest time asked;
+// the terminate runs on the BLE host queue. Any task.
+void ble_server_delayed_disconnect(uint32_t link, uint32_t ms);
 
 // Diagnostic: fully shut down the BLE controller so it stops contending
 // for the shared radio. After this call, BLE cannot be brought back up

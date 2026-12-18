@@ -178,7 +178,8 @@ static void start_confirm_timeout(int to, uint32_t a, uint32_t b) { (void)to; (v
 static uint32_t link_pairing_session_generation(void) { return 1; }
 static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; }
 static void link_pairing_reset(void) {}
-static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; }
+static uint32_t ble_server_link(void) { return 1; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; }
 @FAIL@
 
 static void new_setup_live(void) {
