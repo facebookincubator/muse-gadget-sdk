@@ -20,9 +20,10 @@
  * subscription), else refused, leaving nothing changed; Control writes are numbered as they arrive; a stop_mic written
  * while the queue is full still reaches the protocol, ahead of a start_mic written before it, and an earlier link's
  * stop never reaches the next link, nor a new link's stop the old one, however the host's events fall inside a worker
- * round; a sealed clear is answered with the erase's result. The file under test is included whole (its state is
- * static); the protocol core is a recorder here (what it does with the numbers is the ESP32 harness's,
- * esp32/tests/mg_proto_harness.c). V=1 shows the log.
+ * round; a sealed clear is answered with the erase's result; advertising runs again once a link is gone, whenever
+ * its connection came, and a start the controller refuses or never answers is tried again. The file under test is
+ * included whole (its state is static); the protocol core is a recorder here (what it does with the numbers is the
+ * ESP32 harness's, esp32/tests/mg_proto_harness.c). V=1 shows the log.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -177,9 +178,18 @@ ble_err_t bk_ble_gap_set_scan_rsp_data_raw(uint8_t instance, uint16_t length, co
 	(void)instance, (void)length, (void)scan_rsp_data;
 	return 0;
 }
+/* The controller's advertising: a start it takes begins it, a connection ends it (phone_connect). */
+static bool ctl_adv;
+static int adv_starts;
+static bool adv_pending;                  /* a start the worker is about to wait on */
+static bool adv_answered = true;          /* its completion comes */
+static bk_bt_status_t adv_status;         /* and says this */
+static void (*after_adv)(void);           /* the host task's work after it, before the worker runs again, once */
 ble_err_t bk_ble_gap_adv_start(uint8_t num_adv, const bk_ble_gap_ext_adv_t *ext_adv)
 {
 	(void)num_adv, (void)ext_adv;
+	adv_starts++;
+	adv_pending = true;
 	return 0;
 }
 ble_err_t bk_ble_gap_adv_stop(uint8_t num_adv, const uint8_t *ext_adv_inst)
@@ -218,7 +228,29 @@ int rtos_lock_recursive_mutex(beken_mutex_t *m)
 int rtos_unlock_recursive_mutex(beken_mutex_t *m) { (void)m; return 0; }
 int rtos_init_semaphore(beken_semaphore_t *s, int max) { (void)s, (void)max; return 0; }
 int rtos_set_semaphore(beken_semaphore_t *s) { (void)s; return 0; }
-int rtos_get_semaphore(beken_semaphore_t *s, uint32_t timeout_ms) { (void)s, (void)timeout_ms; return 0; }
+/* The worker's wait for a completion. An advertising start's comes inside it, from the host's task. */
+int rtos_get_semaphore(beken_semaphore_t *s, uint32_t timeout_ms)
+{
+	(void)s, (void)timeout_ms;
+	if (!adv_pending) {
+		return 0;
+	}
+	adv_pending = false;
+	if (!adv_answered) {
+		return -1;
+	}
+	bk_ble_gap_cb_param_t p;
+	memset(&p, 0, sizeof(p));
+	p.adv_start.status = adv_status;
+	ctl_adv = adv_status == BK_BT_STATUS_SUCCESS;
+	gap_cb(BK_BLE_GAP_EXT_ADV_START_COMPLETE_EVT, &p);
+	void (*f)(void) = after_adv;
+	after_adv = NULL;
+	if (f) {
+		f();
+	}
+	return 0;
+}
 int rtos_create_thread(beken_thread_t *t, uint8_t prio, const char *name, beken_thread_function_t fn, uint32_t stack,
 		void *arg)
 {
@@ -362,6 +394,7 @@ static void phone_connect(uint16_t conn)
 	memset(&p, 0, sizeof(p));
 	p.connect.conn_id = conn;
 	p.connect.link_role = 1;   /* we're the peripheral */
+	ctl_adv = false;           /* legacy connectable advertising stops at a connection */
 	gatts_cb(BK_GATTS_CONNECT_EVT, 0, &p);
 }
 
@@ -671,6 +704,76 @@ static void scenario_clock_hold(void)
 	aon_us = 1000000;
 }
 
+/* The worker's round with its advertising step, as worker() ends one. */
+static void worker_adv_round(void)
+{
+	worker_round();
+	adv_round();
+}
+
+static void connect_in_wait(void)
+{
+	phone_connect(21);
+}
+
+static void come_and_go_in_wait(void)
+{
+	phone_connect(22);
+	phone_disconnect(22);
+}
+
+/* With no phone connected the gadget advertises: a connection ends the controller's advertising, and the worker starts
+ * it again once that link is gone, also when the connection came inside the worker's wait for a start's completion
+ * (the host's task ran ahead of it), and when it went there too. A start the controller refuses, or never answers,
+ * isn't taken for advertising: it's tried again the next round. */
+static void scenario_advertising_restarts(void)
+{
+	if (s_conn != 0xFFFF) {
+		phone_disconnect(s_conn);   /* the scenario before left its link up */
+	}
+	worker_adv_round();
+	worker_adv_round();
+	CHECK(ctl_adv && adv_starts == 1, "no link: advertising, started once");
+	phone_connect(20);
+	worker_adv_round();
+	phone_disconnect(20);
+	worker_adv_round();
+	CHECK(ctl_adv && adv_starts == 2, "a link came and went: advertising again");
+	phone_connect(20);
+	worker_adv_round();
+	phone_disconnect(20);
+	after_adv = connect_in_wait;
+	worker_adv_round();
+	CHECK(!ctl_adv && adv_starts == 3 && s_conn == 21, "a central connects inside the wait for a start's completion");
+	worker_adv_round();
+	phone_disconnect(21);
+	worker_adv_round();
+	CHECK(ctl_adv && adv_starts == 4, "and leaves: advertising again");
+	phone_connect(20);
+	worker_adv_round();
+	phone_disconnect(20);
+	after_adv = come_and_go_in_wait;
+	worker_adv_round();
+	worker_adv_round();
+	CHECK(ctl_adv && adv_starts == 6, "one that came and went inside the wait: advertising again");
+	phone_connect(20);
+	worker_adv_round();
+	phone_disconnect(20);
+	adv_status = BK_BT_STATUS_COMMAND_DISALLOWED;
+	worker_adv_round();
+	adv_status = BK_BT_STATUS_SUCCESS;
+	adv_answered = false;
+	worker_adv_round();
+	CHECK(!ctl_adv && adv_starts == 8, "a start the controller refuses, then one it never answers: each tried again");
+	adv_answered = true;
+	worker_adv_round();
+	worker_adv_round();
+	bool on;
+	uint16_t interval_ms;
+	mg_bk_ble_adv_state(&on, &interval_ms);
+	CHECK(ctl_adv && adv_starts == 9 && on, "until one starts: advertising, and not started again");
+}
+
 int main(void)
 {
 	for (int i = 0; i < H_COUNT; i++) {
@@ -689,6 +792,7 @@ int main(void)
 	scenario_ptt_off_wired();
 	scenario_link_gen();
 	scenario_clock_hold();
+	scenario_advertising_restarts();
 	if (fails) {
 		printf("FAIL ble glue writes: %d of %d checks\n", fails, checks);
 		return 1;

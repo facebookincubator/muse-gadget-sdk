@@ -174,7 +174,10 @@ static int notify_on(uint16_t h, const void *data, uint16_t len, uint32_t room)
 }
 
 
+/* s_adv_on is the worker's alone: on once a start's completion says the controller started, off at a stop and at
+ * every connection the worker counts (link_sync), where legacy connectable advertising ends. */
 static bool s_adv_on, s_adv_dirty = true, s_adv_setup_turn;
+static volatile bool s_adv_started;      /* the host's task: what the last start's completion said */
 static uint16_t s_adv_ms = 100;          /* the advertising interval's minimum (the maximum 1.5x), ble.advertise */
 static volatile bool s_adv_params_dirty;
 /* The BLE central (components/mg_linkcmds, docs/linkcmds.md): its GAP events come through the one GAP callback; a
@@ -792,11 +795,13 @@ void mg_ble_link_action(const char *what)
 }
 
 /* ---- advertising ---- */
-static void wait_sync(const char *what)
+static bool wait_sync(const char *what)
 {
 	if (rtos_get_semaphore(&s_sync, SYNC_MS) != BK_OK) {
 		BK_LOGW(TAG, "%s: no completion in %u ms\r\n", what, SYNC_MS);
+		return false;
 	}
+	return true;
 }
 
 static size_t mg_adv_build(uint8_t *b)
@@ -845,10 +850,9 @@ static void adv_start(void)
 		return;
 	}
 	const bk_ble_gap_ext_adv_t ext = {.instance = ADV_INSTANCE, .duration = 0, .max_events = 0};
-	if (bk_ble_gap_adv_start(1, &ext) == 0) {
-		wait_sync("adv start");
+	if (bk_ble_gap_adv_start(1, &ext) == 0 && wait_sync("adv start") && s_adv_started) {
 		s_adv_on = true;
-	} else {
+	} else {   /* refused, or never answered: tried again next round */
 		BK_LOGE(TAG, "advertising didn't start\r\n");
 	}
 }
@@ -988,10 +992,13 @@ static void gap_cb(bk_ble_gap_cb_event_t event, bk_ble_gap_cb_param_t *param)
 	case BK_BLE_GAP_EXT_ADV_PARAMS_SET_COMPLETE_EVT:
 	case BK_BLE_GAP_EXT_ADV_DATA_RAW_SET_COMPLETE_EVT:
 	case BK_BLE_GAP_EXT_SCAN_RSP_DATA_RAW_SET_COMPLETE_EVT:
-	case BK_BLE_GAP_EXT_ADV_START_COMPLETE_EVT:
 	case BK_BLE_GAP_EXT_ADV_STOP_COMPLETE_EVT:
 	case BK_BLE_GAP_ADV_DATA_RAW_SET_COMPLETE_EVT:
 	case BK_BLE_GAP_SCAN_RSP_DATA_RAW_SET_COMPLETE_EVT:
+		rtos_set_semaphore(&s_sync);
+		break;
+	case BK_BLE_GAP_EXT_ADV_START_COMPLETE_EVT:
+		s_adv_started = param->adv_start.status == BK_BT_STATUS_SUCCESS;
 		rtos_set_semaphore(&s_sync);
 		break;
 	case BK_BLE_GAP_CONNECT_COMPLETE_EVT:
@@ -1126,7 +1133,6 @@ static int32_t gatts_cb(bk_gatts_cb_event_t event, bk_gatt_if_t gif, bk_ble_gatt
 		s_sub_nus = s_sub_setup = false;
 		__atomic_store_n(&s_inflight, 0, __ATOMIC_RELEASE);
 		s_conn = cp->connect.conn_id;
-		s_adv_on = false;   /* legacy connectable advertising stops at a connection */
 		__atomic_store_n(&s_conn_seq0, s_ctl_seq, __ATOMIC_RELAXED);   /* this link's Control writes come after it */
 		__atomic_fetch_add(&s_conn_gen, 1, __ATOMIC_ACQ_REL);
 		post(&ev);
@@ -1597,6 +1603,7 @@ static void link_sync(void)
 	uint32_t c = __atomic_load_n(&s_conn_gen, __ATOMIC_ACQUIRE);
 	if (c != s_w_conn_gen) {
 		s_w_conn_gen = c;
+		s_adv_on = false;   /* advertising stopped at that connection, wherever the worker was when it came */
 		if (c != d) {   /* more connects than disconnects: a link is up */
 			link_up();
 		}
