@@ -114,24 +114,25 @@ in it, then its `install.sh` again. Delete each build directory's generated
 
 ### 2. Build
 
-From this directory, set your SDK token, then build:
+Put your SDK token in its own file outside the repository, readable only by
+you: `~/.config/muse-gadgets/sdkconfig.sdk_token` (directory 0700, file
+0600), holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`. Never put it in
+a build directory's `sdkconfig`, in `idf.py menuconfig` or in a file in the
+repository. Then, from this directory:
 
 ```sh
-idf.py menuconfig   # ESP32 Device SDK > Muse Gadgets SDK token
-idf.py build
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;$HOME/.config/muse-gadgets/sdkconfig.sdk_token" build
 ```
 
 This builds for the ESP32-C5 DevKitC-1. The firmware lands in
-`build/muse-gadget.bin`. For another board:
-
-1. Build it once with its command or setup page from [Boards](#boards).
-   `tools/board.sh` builds in `build-<board>/`, and
-   `tools/muse/board.sh dir <board>`, with the same `MUSE_*` settings as the
-   build, prints a UI board's directory.
-2. Set `CONFIG_GADGET_SDK_TOKEN="mgst_…"` in that directory's `sdkconfig`, or
-   run `idf.py -B <dir> menuconfig` with the ESP-IDF that built it (ESP-IDF
-   master for ESP-Mosaico).
-3. Build it again the same way.
+`build/muse-gadget.bin`. For another board, use its command or setup page
+from [Boards](#boards): `tools/board.sh` and `tools/muse/board.sh` add the
+file to every build when it's there (`MUSE_SDK_TOKEN_FRAGMENT` names another
+file), mask the token in their output, and replace the token a build
+directory was configured with when the file's differs. A build by hand keeps
+the token its directory was configured with: after changing the file, delete
+the `CONFIG_GADGET_SDK_TOKEN` line from its `sdkconfig`. An image built with
+the token holds it: don't share the image or its build directory.
 
 A build without a token can get one later over serial: send the line
 `>sdk_token=mgst_…` on the board's console, and it stores the token in NVS,
@@ -370,6 +371,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
 | LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | 4.3 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd43.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -565,8 +567,9 @@ speaker don't have it, and builds without it don't change. With it on:
   the Voice PE when its audio chip reports echo cancellation. ESP32-S3 boards
   with enough PSRAM can opt into [software echo cancellation](docs/software-aec.md)
   to allow hands-free interruption during playback.
-- When you hang up, the "Call ended" message clears within ten seconds.
-  A new message replaces it immediately and keeps its own display time.
+- When you hang up, the "Call ended" message clears ten seconds after it is
+  first on show (a screen that was covered, by Settings say, shows it whole on
+  return). A new message replaces it immediately and keeps its own display time.
 - A call also ends when Muse ends it, after 45 seconds of quiet (not counting
   time Muse is still working on something), or after 15 minutes. Muse may not
   hang up by itself when it says goodbye: press to end the call. If the
@@ -787,6 +790,10 @@ their upstream licenses:
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
+- The ST7701 initialization table in
+  [`components/muse/boards/board_waveshare_p4_lcd43.c`](components/muse/boards/board_waveshare_p4_lcd43.c),
+  from Waveshare's BSP for the board (`waveshare/esp32_p4_wifi6_touch_lcd_4_3`
+  1.0.1), is Apache-2.0, as the comment above it says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see

@@ -175,6 +175,7 @@ class VoiceBoardSelectionTests(unittest.TestCase):
             fake_idf.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = f"{tmp}{os.pathsep}{env['PATH']}"
+            env["MUSE_SDK_TOKEN_FRAGMENT"] = ""   # whatever SDK token file this machine has: none
             for board in (
                 "home-assistant-voice",
                 "seeed-respeaker-lite",

@@ -57,8 +57,8 @@ reference Xiaozhi project's v6.1 installation.
 tools/muse/board.sh build spotpear
 ```
 
-Store the SDK token in
-`build-muse-spotpear-esp32-ai-128/sdkconfig`, never in the board overlay.
+Keep the SDK token in its own file (`../README.md`, Build), never in the
+build's `sdkconfig` or the board overlay.
 Firmware binaries containing the personal token are private artifacts.
 
 ## Hardware validation

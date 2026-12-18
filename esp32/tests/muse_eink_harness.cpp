@@ -71,6 +71,7 @@ static void muse_state_set_caption(const char *, ...) {}
 [[maybe_unused]] static bool muse_link_prompt_current();   /* the prompt on show (prompt_on_show, below) */
 static void muse_input_touch_talk(bool down) { ptt.push_back(down); }
 static void muse_state_poke() { pokes++; }
+static void muse_state_caption_shown() {}
 static bool muse_state_asleep() { return asleep; }
 static void muse_state_set_asleep(bool v) { asleep = v; wakes++; }
 static void xTaskNotifyGive(int) { notifications++; }

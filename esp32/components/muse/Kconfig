@@ -71,6 +71,20 @@ menu "Muse"
             local feedback. This does not provide a personal face or mouth rig.
             No camera view, Wi-Fi listener, or video transport is enabled.
 
+    config MUSE_AVATAR_CALL_PLAYBACK
+        bool "Keep avatar clips moving during voice calls (experimental)"
+        depends on MUSE_AVATAR_ANIMATIONS && MUSE_REALTIME_VOICE
+        default n
+        help
+            Opt-in: during a voice call, the idle clip keeps playing
+            through the listening and speaking phases instead of pausing.
+            Decode starts are paced at the lower of 8 fps and the clip
+            rate, with at least 20 ms of rest after a slow decode, so a
+            16 fps clip plays at half speed and call audio keeps its CPU.
+            Voice notes still pause playback, and the avatar sync yield
+            still stops the clip worker first, as a video view opening does.
+            Off by default: listening and speaking pause decoding, as before.
+
     config MUSE_AVATAR_ANIMATIONS_PACK
         string "Clip pack built into the app (development)"
         depends on MUSE_AVATAR_ANIMATIONS
@@ -324,6 +338,9 @@ menu "Muse"
         config MUSE_BOARD_WAVESHARE_P4_LCD35
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (ESP32-P4 + C6)"
             depends on IDF_TARGET_ESP32P4
+        config MUSE_BOARD_WAVESHARE_P4_LCD43
+            bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (ESP32-P4 + C6, 480x800 MIPI-DSI)"
+            depends on IDF_TARGET_ESP32P4
 
         config MUSE_BOARD_DEOTALAND_ROROLEE
             bool "Deotaland RoRoLee (ESP32-S3, 240x120 AMOLED, three buttons, no touch)"
@@ -447,6 +464,7 @@ menu "Muse"
         default "ai_passport" if MUSE_BOARD_AI_PASSPORT
         default "wxm_wg1200" if MUSE_BOARD_WXM_WG1200
         default "waveshare_p4_lcd35" if MUSE_BOARD_WAVESHARE_P4_LCD35
+        default "waveshare_p4_lcd43" if MUSE_BOARD_WAVESHARE_P4_LCD43
         default "deotaland_rorolee" if MUSE_BOARD_DEOTALAND_ROROLEE
         default "viewe_smartring_plus" if MUSE_BOARD_VIEWE_SMARTRING_PLUS
         default "waveshare_s3_lcd19" if MUSE_BOARD_WAVESHARE_S3_LCD19
@@ -484,7 +502,7 @@ menu "Muse"
     # (the Watcher's USB-C goes to a CH342) or the chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || MUSE_BOARD_WAVESHARE_P4_LCD43 || !SOC_USB_SERIAL_JTAG_SUPPORTED
 
     # A board overlay can raise this for a quiet speaker (the CoreS3 sets
     # 100; the BLE gadget profiles 50). Used only until a volume is saved: a

@@ -115,6 +115,7 @@ before adding a feature to one.
 | LilyGO T-Embed CC1101 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101` | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-S3-Touch-LCD-3.49 V2 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd349` | `tools/muse/board.sh build lcd349` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd35` | `tools/muse/board.sh build p4lcd35` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | `esp32p4` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd43` | `tools/muse/board.sh build p4lcd43` |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-spotpear-esp32-ai-128` | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus` | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2` | manual |
@@ -137,11 +138,20 @@ like most WS2812s: turn the option off in `idf.py menuconfig`, or in
 
 ## Build
 
-Every application build needs the user's SDK token (`mgst_…`, from gadgets.muse.ai >
-Account > SDK tokens). Ask for it, then set `CONFIG_GADGET_SDK_TOKEN="mgst_…"`
-in that build directory's `sdkconfig` (or with `idf.py menuconfig`) before
-building. Without it the build warns, and the gadget will stop pairing once
-Muse requires tokens. Never commit the token or print it in full. The firmware
+Every application build needs the owner's SDK token (`mgst_…`, from
+gadgets.muse.ai > Account > SDK tokens). It lives in its own file outside the
+repository, `~/.config/muse-gadgets/sdkconfig.sdk_token`, readable only by
+its owner, holding one line, `CONFIG_GADGET_SDK_TOKEN="mgst_…"`.
+`tools/board.sh` and `tools/muse/board.sh` add it to every build when it's
+there (`MUSE_SDK_TOKEN_FRAGMENT` names another file; empty, none) and mask it
+in their output; a build by hand adds it last to `SDKCONFIG_DEFAULTS`
+(`README.md`, Build). If you don't have it, ask the person for the path to
+that file, never for the token itself: one pasted into chat stays in the
+transcript. Never put it in a build directory's `sdkconfig`, in
+`idf.py menuconfig`, in a tracked file, a commit, a log or chat. An image
+built with it holds the token: don't upload or share the image or its build
+directory. Without it the build warns, and the gadget will stop pairing once
+Muse requires tokens. Never print the token in full. The firmware
 logs no token characters, only whether it has one, its length and a SHA-256
 prefix (`token_fp_text()`, `main/token_fp.h`), and the bench tools print every
 record and every line of a gadget's console or log through `tools/redact.py`,
@@ -182,8 +192,8 @@ Without a port it uses the only matching serial port, and fails if it finds
 none or more than one. If `idf.py` is not on `PATH`, it sources `export.sh`
 from `$IDF_PATH`, `~/esp/esp-idf-v6.0.3`, `~/esp/esp-idf-v6` or `~/esp/esp-idf`.
 The Sticky's Muse and Link status profiles build in `build-reterminal-sticky/`
-and `build-reterminal-sticky-link/`. Set the SDK token in the chosen build
-directory through `idf.py -B <dir> menuconfig`.
+and `build-reterminal-sticky-link/`. The SDK token comes from its own file
+(Build, above).
 
 ### Home Assistant Voice Preview Edition
 
@@ -212,7 +222,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -344,7 +354,7 @@ flash size and status backend.
    | CH340 (`1a86:7522`) | Elecrow CrowPanel Advance 4.3 V1.3 |
    | CH9102 | M5Stack StickC Plus2, or an M5Stack Core2 |
    | CP2104 (`10c4:ea60`) | M5Stack Core2 (it shipped with either bridge) |
-   | CH343 (`1a86:55d3`), "USB Single Serial" | Seeed reTerminal Sticky, Waveshare ESP32-S3-Touch-LCD-7, ESP32-S3-Touch-LCD-1.28 or ESP32-P4-WIFI6-Touch-LCD-3.5: `chip-id` and `flash-id` tell them apart (the P4 is an `esp32p4`; 8 MB of PSRAM on the Sticky and the 7-inch, 2 MB on the 1.28-inch; 32 MB of flash on the Sticky, which `flash-id` shows) |
+   | CH343 (`1a86:55d3`), "USB Single Serial" | Seeed reTerminal Sticky, Waveshare ESP32-S3-Touch-LCD-7, ESP32-S3-Touch-LCD-1.28, ESP32-P4-WIFI6-Touch-LCD-3.5 or ESP32-P4-WIFI6-Touch-LCD-4.3: `chip-id` and `flash-id` tell them apart (the P4s are `esp32p4`, 16 MB of flash on the 3.5 and 32 MB on the 4.3; 8 MB of PSRAM on the Sticky and the 7-inch, 2 MB on the 1.28-inch; 32 MB of flash on the Sticky, which `flash-id` shows) |
    | CH342, two `usbmodem` ports | SenseCAP Watcher: the S3 console is the one ending in `3`, the other is the Himax camera |
 
 3. **Ask the chip.** When you can write to the port (this resets the board):
@@ -378,7 +388,7 @@ flash size and status backend.
    | `wheel` | Seeed SenseCAP Watcher |
    | `knob` | LilyGO T-Embed CC1101 or OpenGND S1 — tell them apart by the `muse: board:` line a reset logs |
    | `boot` (`BOOT` on the C6 1.8 since the v1.0 UI) | Waveshare ESP32-C6-Touch-AMOLED-1.8 or 2.06, the ESP32-S3-Touch-AMOLED-1.75, 1.8, 2.06, 1.43C or 1.43, the LilyGO T-Display-S3 AMOLED 1.75, the Elecrow CrowPanel Advance 4.3, the Guition JC3248W535, the Waveshare ESP32-S3-Touch-LCD-1.85B or 3.49, the VN ESP32-S3 1.83-inch NV3023, the Deotaland RoRoLee, the Waveshare ESP32-S3-Touch-LCD-1.9, the Waveshare ESP32-S3-Touch-LCD-3.5, the Espressif ESP32-S3-BOX-3, the Freenove FNK0104B or the SpotPear ESP32-AI-1.28 v1.0 — tell the C6 boards by their target (`esp32c6`), and each board by the `muse: board:` line a reset logs |
-   | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 — tell the P4 by its target (`esp32p4`), and the S3 boards by the `muse: board:` line a reset logs |
+   | `BOOT` | Waveshare ESP32-S3-Touch-LCD-1.46 or 1.85C, or the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 or 4.3 — tell the P4s by their target (`esp32p4`) and each other by `flash-id` (16 MB on the 3.5, 32 MB on the 4.3), and the S3 boards by the `muse: board:` line a reset logs |
    | `screen` | Waveshare ESP32-S3-Touch-LCD-7 or ESP32-S3-Touch-LCD-1.28 — tell them apart by the `muse: board:` line a reset logs |
    | `screen microphone` | OSTB EchoEar-2ST, Espressif ESP-VoCat v1.2, or VIEWE SmartRing-Plus — tell them apart by the `muse: board:` line a reset logs |
    | `middle` | M5Stack Core2 |

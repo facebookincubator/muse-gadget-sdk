@@ -75,6 +75,7 @@ typedef struct {
     bool paired;           /* set up with an app */
     bool token;            /* a device token is stored: else "Open Muse app" and the name */
     bool talks;            /* a press reaches Muse: Speaker and the hold region */
+    bool on_show;          /* the home is the visible tile (not under Settings): captions run their window */
     const char *name;      /* this gadget's BLE name, shown until paired */
 } muse_home_state_t;
 
