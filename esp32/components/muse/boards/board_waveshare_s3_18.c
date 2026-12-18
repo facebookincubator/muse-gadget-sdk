@@ -48,7 +48,8 @@
 static const char *TAG = "board";
 
 #define BOOT_GPIO GPIO_NUM_0
-#define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
+#define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms while awake */
+#define PMU_REST_MS 200         /* longest wait for a latched power-key event */
 #define DRAW_BUF_LINES 112      /* four bands to the screen (muse_lcd_bands.h) */
 #define LCD_CHUNK_BYTES (BSP_LCD_H_RES * 8 * 2)
 #define EXIO_RESET (IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1 | IO_EXPANDER_PIN_NUM_2)
@@ -206,18 +207,26 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
-/* PWR reaches only the PMU, so it's polled over I2C and there's no
- * wait_buttons: the input task polls every 50 ms while the display is paused. */
+/* Only the input task calls poll_buttons and wait_buttons. BOOT can
+ * interrupt light sleep. The PMU latches PWR edges until we read them. */
+static unsigned pmu_tick;
+
 static unsigned poll_buttons(void)
 {
-    static unsigned tick;
     unsigned ev = muse_gpio_button_poll(&s_boot);
-    if (tick++ % PMU_KEY_EVERY == 0) {
+    if (pmu_tick++ % PMU_KEY_EVERY == 0) {
         unsigned key = muse_pmu_poll_key();
         ev |= (key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
               (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0);
     }
     return ev;
+}
+
+static void wait_buttons(int timeout_ms)
+{
+    int wait_ms = timeout_ms < PMU_REST_MS ? timeout_ms : PMU_REST_MS;
+    muse_gpio_buttons_wait((muse_gpio_button_t *const[]){ &s_boot }, 1, wait_ms);
+    pmu_tick = 0;   /* read PWR on every return, including an early BOOT wake */
 }
 
 static const muse_board_t s_board = {
@@ -243,6 +252,7 @@ static const muse_board_t s_board = {
     .audio_init = audio_init,
     .mic_slot = 0,              /* one mic, on the left slot */
     .poll_buttons = poll_buttons,
+    .wait_buttons = wait_buttons,
     .read_power = muse_pmu_read_power,
     .power_off = muse_pmu_power_off,
 };
