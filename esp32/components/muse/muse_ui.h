@@ -57,6 +57,12 @@ bool muse_ui_has_hold_region(void);
  * the controls that time their own holds (the home's Call button and hold
  * region) ask this. LVGL task. */
 bool muse_ui_touch_swiped(void);
+/* From any task: the touch now down is a swipe, as muse_ui_touch_swiped()
+ * last found it on the LVGL task (at its touch-down and at LVGL's read
+ * period while it's down). A board's own hold on the face starts no talk
+ * then: the swipe is the gesture's, the pairing prompt's back gesture at
+ * its lift included. */
+bool muse_ui_swiping(void);
 
 /* Bench and renderer: shows "face", "status", "settings" or
  * "settings/<page>" ("sound", "display", "talk", "about"...). LVGL task. */

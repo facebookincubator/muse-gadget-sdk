@@ -24,7 +24,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARDS = ("board_waveshare_s3_146.c", "board_waveshare_s3_143c.c", "board_waveshare_s3_185c.c")
-# The 1.85C has no scroll check (a slow swipe off the face still talks there).
+# The 1.85C has no scroll check of its own (its swipe check, case 9, takes a drag off the face).
 SCROLL_CHECKED = ("board_waveshare_s3_146.c", "board_waveshare_s3_143c.c")
 
 
@@ -58,7 +58,7 @@ static unsigned pwr_edges;
 static lv_indev_t indev, *s_touch_indev = &indev;
 static lv_obj_t tileview;
 static TickType_t now;
-static bool pressed, scrolling, volume_swiping, face = true;
+static bool pressed, scrolling, volume_swiping, swiping, face = true;
 static TickType_t xTaskGetTickCount(void) { return now; }
 static unsigned boot_edges;   /* BOOT's edges, each once */
 static unsigned muse_gpio_button_poll(muse_gpio_button_t *b) {
@@ -72,6 +72,8 @@ static int lv_indev_get_state(lv_indev_t *i) { (void)i; return pressed; }
 __attribute__((unused)) static lv_obj_t *lv_indev_get_scroll_obj(lv_indev_t *i) { (void)i; return scrolling ? &tileview : NULL; }
 static bool muse_ui_face_active(void) { return face; }
 __attribute__((unused)) static bool muse_ui_volume_swiping(void) { return volume_swiping; }
+/* The touch is a swipe (muse_ui_swiping: past the slop, whether or not anything scrolls with it). */
+__attribute__((unused)) static bool muse_ui_swiping(void) { return swiping; }
 /* The panel's touch or an injected one (muse_touch.c), and whether an injected press may talk (a no-person image). */
 static bool real = true, no_person;
 static int talk_downs, talk_ups;
@@ -202,6 +204,20 @@ static void boot_and_face_in_one_poll(void) {
     boot_edges = MUSE_BTN_TALK_RELEASE;
     assert(step(10) == MUSE_BTN_TALK_RELEASE);
 }
+/* A slow swipe on the face, past the slop with nothing scrolling (the pairing card's back gesture, a drag the tiles
+ * don't take), held past the threshold: no hold, so it never talks nor confirms a first setup; its lift is the
+ * gesture's. The next touch holds and talks. */
+static void slow_swipe_held_never_talks(void) {
+    pressed = true;
+    assert(step(10) == 0);
+    swiping = true;          /* past the slop at 100 ms */
+    assert(step(100) == 0);
+    assert(step(600) == 0);  /* held well past the threshold */
+    pressed = false;
+    assert(step(10) == 0);   /* no talk started, so no release either */
+    swiping = false;         /* the next touch-down */
+    hold_talks();
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -214,6 +230,7 @@ int main(int argc, char **argv) {
     case 6: mixed_touch_never_own(); break;
     case 7: handed_over_control_ends_nothing(); break;
     case 8: boot_and_face_in_one_poll(); break;
+    case 9: slow_swipe_held_never_talks(); break;
     default: return 2;
     }
     return 0;
@@ -271,6 +288,9 @@ class WaveshareTouchHold(unittest.TestCase):
 
     def test_boot_pressed_in_the_poll_the_face_hold_talks_in_is_not_lost(self):
         self.run_case("8")
+
+    def test_slow_swipe_held_on_the_face_never_talks(self):
+        self.run_case("9")
 
     def test_press_starting_off_face_never_talks(self):
         self.run_case("2")

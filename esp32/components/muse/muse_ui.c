@@ -3046,6 +3046,8 @@ static void drop_held_touch(void)
 /* ---- a swipe that starts on a control is a swipe (muse_swipe.h) ---- */
 
 static bool s_swipe_told;   /* this touch's "a swipe" line went */
+/* The touch now down is a swipe (muse_ui_touch_swiped's, at its last sample): read from any task (muse_ui_swiping). */
+static volatile bool s_swiping;
 /* The prompts' showing as this touch went down (as s_ok_seq: a finger's where it was last read lifted, an injected
  * touch's made then): the back gesture dismisses only a prompt on show before its finger went down. */
 static uint32_t s_swipe_seq;
@@ -3061,6 +3063,7 @@ static void swipe_sample(void)
     lv_point_t p;
     lv_indev_get_point(s_swipe_indev, &p);
     muse_swipe_sample(&s_swipe, true, p.x, p.y);
+    s_swiping = s_swipe.swiped || lv_indev_get_scroll_obj(s_swipe_indev);
 }
 
 static void swipe_down(lv_indev_t *indev)
@@ -3072,6 +3075,7 @@ static void swipe_down(lv_indev_t *indev)
     }
     s_swipe.down = false;   /* a new touch, whatever the last lift's sample was */
     muse_swipe_sample(&s_swipe, true, p.x, p.y);
+    s_swiping = false;
     s_swipe_told = false;
     s_swipe_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
 }
@@ -3083,6 +3087,7 @@ static void swipe_lift(void)
 {
     bool swiped = muse_ui_touch_swiped();
     s_swipe.down = false;
+    s_swiping = false;
     bool dismissed = false;
     if (swiped && muse_link_state() == MUSE_LINK_CONFIRM && muse_link_confirm_dismiss_touch(s_swipe_seq, &dismissed)
         && dismissed) {
@@ -3102,6 +3107,11 @@ bool muse_ui_touch_swiped(void)
 {
     swipe_sample();
     return s_swipe.swiped || (s_swipe_indev && s_swipe.down && lv_indev_get_scroll_obj(s_swipe_indev));
+}
+
+bool muse_ui_swiping(void)
+{
+    return s_swiping;
 }
 
 /* Before a click, short click or long press reaches the control under a

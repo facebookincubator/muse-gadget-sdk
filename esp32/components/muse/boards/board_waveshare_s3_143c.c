@@ -522,8 +522,9 @@ static unsigned poll_buttons(void)
         tp_talking = false;
     } else if (pressed && tp_down && tp_on_face && !tp_talking) {
         tp_real = tp_real && muse_touch_real();
-        if (lv_indev_get_scroll_obj(s_touch_indev) || muse_ui_volume_swiping() || !muse_ui_face_active()) {
-            tp_on_face = false;
+        if (lv_indev_get_scroll_obj(s_touch_indev) || muse_ui_volume_swiping() || muse_ui_swiping() ||
+            !muse_ui_face_active()) {
+            tp_on_face = false;   /* a swipe owns this touch (the pairing prompt's back gesture, at its lift) */
         } else if ((xTaskGetTickCount() - tp_press_tick) >= pdMS_TO_TICKS(TOUCH_HOLD_MS)) {
             /* An injected touch (the console's or the Nordic UART's !IN press=) stays injected: never the gadget's
              * own talk press, which opens a client's start_mic and confirms. It talks through the UI's path, where
