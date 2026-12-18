@@ -86,7 +86,8 @@ static struct {
 	volatile bool dot_visible, cam_visible;
 	uint32_t mic_gen, cam_gen;      /* a change of the mic dot or the camera indicator: an older frame never acks it */
 	/* the pairing prompt on the lit panels: 0 not yet, 1 there, -1 there and gone again (covered by a warning, a
-	 * failed frame); the long gesture's ring: 0 not yet, 1 there (gone again: the scene's spent) */
+	 * failed frame) until a frame of it lands again (1); the long gesture's ring: 0 not yet, 1 there (gone again: the
+	 * scene's spent) */
 	int8_t prompt_seen, hold_seen;
 	/* Link setup's showing (aitoy_ui_set_prompt_seq), and the board's shown handed to the keys: the showing while
 	 * the prompt is on the lit panels (prompt_seen 1), else 0 */
@@ -413,8 +414,10 @@ static void track(void)
 	if (ait_scene_prompt()) {
 		/* a frame drawn before a warning took the screen arms nothing once it's up */
 		bool vis = U.lit && ait_scene_shown_prompt() && !ait_scene_warning_up();
-		if (vis && U.prompt_seen == 0) {
-			U.prompt_seen = 1;   /* its frame landed: the keys take the showing (keys_shown) */
+		if (vis && U.prompt_seen != 1) {
+			/* its frame landed, the first or the next after it was gone: the keys take the showing, from 0 (a new
+			 * baseline: a key held while it was gone needs a release) */
+			U.prompt_seen = 1;
 		} else if (!vis && U.prompt_seen == 1) {
 			U.prompt_seen = -1;
 		}
@@ -914,6 +917,9 @@ void aitoy_ui_warning(const char *text, uint32_t ms)
 	if (text && *text && ait_scene_prompt() && U.prompt_seen == 1) {
 		U.prompt_seen = -1;   /* it owns the screen from now, before its frame: a press only dismisses the prompt */
 		keys_shown();
+		/* both panels drawn again, the prompt too if the warning goes before its frame: that frame shows it again */
+		ait_scene_redraw(0);
+		ait_scene_redraw(1);
 	}
 	if (text && *text && (!U.want_on || ait_scene_wants_dark())) {
 		U.want_on = true;   /* it owns the screen: a dark one lights for it, as for a prompt */
@@ -973,6 +979,11 @@ void aitoy_ui_set_prompt(bool on)
 		U.prompt_seen = 0;
 		ait_scene_set_prompt(on, now_ms());
 		keys_shown();
+		if (on) {
+			/* both panels drawn again, an earlier prompt's picture still on them too: that frame shows this one */
+			ait_scene_redraw(0);
+			ait_scene_redraw(1);
+		}
 	}
 	if (on && (!U.want_on || ait_scene_wants_dark())) {
 		U.want_on = true;   /* a prompt lights a dark screen, as the mic dot does */

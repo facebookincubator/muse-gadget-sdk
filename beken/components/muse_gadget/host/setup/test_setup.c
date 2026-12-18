@@ -22,7 +22,8 @@
  * node id kept; the owner's settings and card follow the set that stands (an owner record compared at boot and after
  * every change of the set: a setup, the first one included, a re-setup, an unpair, a reset), whatever step a restart
  * cut; the S1 reset and the app's clear wipe the networks, an open journal's copies and a record that didn't load
- * included, so no boot puts them back. The file under test is included whole (its
+ * included, so no boot puts them back; a key press confirms a prompt only while the eyes show it, through the real
+ * eyes (aitoy_ui.c, eyes/eyes_host.c) and the keys' debouncer. The file under test is included whole (its
  * records are static); the Link setup core and its store are the real ones. V=1 shows the log.
  */
 #include <stdarg.h>
@@ -32,6 +33,8 @@
 
 #include "../../mg_bk_setup.c"
 #include "aitoy_keys.h"
+#include "aitoy_ui.h"
+#include "eyes/eyes_host.h"
 #include "mgls_util.h"
 
 static int fails, checks;
@@ -506,23 +509,32 @@ const char *mg_bk_store_sdk_token(size_t *len)
 	return "none";
 }
 
-static int ui_shown;          /* mg_bk_ui_prompt_shown: 1 on the lit eyes, 0 not yet (none once the prompt is over) */
+/* The eyes as mg_bk_board.c wires them, the eyes on: the real aitoy_ui.c (eyes/eyes_host.c runs its task in
+ * eyes_run()), whose prompt tracker gives the keys the board's shown (aitoy_keys_show, below). */
 static uint32_t ui_seq;       /* mg_bk_ui_prompt_seq: the showing the eyes were last told */
 void mg_bk_ui_prompt(bool on)
 {
-	if (!on) {
-		ui_shown = 0;
+	if (on) {
+		aitoy_ui_set_confirm_key(mg_bk_set_up() ? "S3" : NULL);
 	}
+	aitoy_ui_set_prompt(on);
 }
 
 void mg_bk_ui_prompt_seq(uint32_t seq)
 {
 	ui_seq = seq;
+	aitoy_ui_set_prompt_seq(seq);
 }
 
 int mg_bk_ui_prompt_shown(void)
 {
-	return ui_shown;
+	return aitoy_ui_prompt_shown();
+}
+
+/* The eyes' task runs: the prompt's frame lands on both lit panels, and they give the keys its showing. */
+static bool eyes_show(void)
+{
+	return eyes_run(0) > 0 && mg_bk_ui_prompt_shown() == 1;
 }
 
 void mg_bk_ui_setup_event(int ev)
@@ -876,6 +888,8 @@ static void fresh(void)
 	k_read_fails = false;
 	held = false;
 	now_ms = failed_read_ms = 0;
+	aitoy_ui_set_prompt(false);   /* the eyes too start with none up */
+	(void)eyes_run(0);
 	boot();
 	undo_calls = endpoint_forgets = proof_resets = load_fails = 0;
 	network_forgets = card_wipes = settings_forgets = live_forgets = storage_asks = 0;
@@ -2475,7 +2489,7 @@ static void prompt_press_after_shown(void)
 	bool took = mg_bk_setup_press(MG_BK_KEY_OTHER, seq);
 	ph_poll();
 	CHECK(took && mgls_confirm_armed(&s_ls) && !s_confirmed, "its showing before the eyes show it: swallowed");
-	ui_shown = 1;
+	CHECK(eyes_show(), "its frame on both lit panels");
 	const struct {
 		uint32_t up;
 		const char *what;
@@ -2492,7 +2506,7 @@ static void prompt_press_after_shown(void)
 	took = mg_bk_setup_press(MG_BK_KEY_OTHER, seq);
 	ph_poll();
 	CHECK(took && !mgls_confirm_armed(&s_ls) && s_confirmed, "seen up while this showing was on the eyes: confirms");
-	CHECK(ui_seq == 0 && ui_shown == 0, "the eyes hear the showing end with the prompt");
+	CHECK(ui_seq == 0 && mg_bk_ui_prompt_shown() == 0, "the eyes hear the showing end with the prompt");
 	mg_bk_setup_disconnected();
 }
 
@@ -2502,7 +2516,20 @@ static void prompt_press_after_shown(void)
  * up_seq (mg_bk_board.c on_key). Samples every 5 ms. ---- */
 enum { KEY_S1 = 1 << AITOY_KEY_S1, KEY_S2 = 1 << AITOY_KEY_S2, KEY_S3 = 1 << AITOY_KEY_S3 };
 static int key_took;          /* the last press: 1 Link setup's, 0 the firmware's (talk, volume), -1 none since */
-static uint32_t keys_told;
+static bool show_due, show_zero;   /* aitoy_keys.c's hand-over: a value for the next sample, a 0 among them */
+static uint32_t show_val;
+
+void aitoy_keys_show(uint32_t shown)
+{
+	show_val = shown;
+	show_zero = show_zero || shown == 0;
+	show_due = true;
+}
+
+void aitoy_keys_set_log(bool on)
+{
+	(void)on;
+}
 
 static void keys_cb(const aitoy_key_info_t *k, void *arg)
 {
@@ -2516,18 +2543,22 @@ static void keys_cb(const aitoy_key_info_t *k, void *arg)
 static void keys_start(uint64_t *t)
 {
 	ait_keys_core_init(keys_cb, NULL);
-	keys_told = 0;
+	show_due = true;   /* the eyes' shown now, to the new debouncer */
+	show_zero = false;
 	key_took = -1;
 	*t = 1000;
 }
 
-/* One sample at *t with these keys down, the board's shown handed over first if it changed; *t moves 5 ms on. */
+/* One sample at *t with these keys down, the board's shown handed over first if the eyes gave one (a 0 between two
+ * values too, as aitoy_keys.c's take_show); *t moves 5 ms on. */
 static void keys_at(uint64_t *t, uint8_t down)
 {
-	uint32_t shown = ui_shown == 1 ? ui_seq : 0;
-	if (shown != keys_told) {
-		keys_told = shown;
-		ait_keys_core_show(shown);
+	if (show_due) {
+		if (show_zero) {
+			ait_keys_core_show(0);
+		}
+		ait_keys_core_show(show_val);
+		show_due = show_zero = false;
 	}
 	ait_keys_core_sample(*t, down);
 	*t += 5;
@@ -2554,7 +2585,7 @@ static void prompt_key_held_before(void)
 	keys_for(&t, 100, KEY_S3);   /* S3 down long before any prompt */
 	CHECK(key_took == 0, "a press with no prompt is the firmware's");
 	CHECK(ph_hello(false) && mgls_confirm_armed(&s_ls), "a first setup's prompt is up");
-	ui_shown = 1;   /* on the lit eyes: the next sample is the baseline, S3 read down there */
+	CHECK(eyes_show(), "on the lit eyes: the next sample is the baseline, S3 read down there");
 	key_took = -1;
 	keys_for(&t, 300, KEY_S3);
 	ph_poll();
@@ -2571,7 +2602,7 @@ static void prompt_key_held_before(void)
 	keys_for(&t, 100, 0);
 	CHECK(ph_hello(false) && mgls_confirm_armed(&s_ls), "a first setup's prompt is up, not on the eyes yet");
 	keys_at(&t, KEY_S3);   /* S3's first down sample: the press begins before the eyes show the prompt */
-	ui_shown = 1;
+	CHECK(eyes_show(), "then on the lit eyes");
 	keys_for(&t, 40, KEY_S3);   /* its debounce ends after the baseline: reported while the prompt shows */
 	ph_poll();
 	CHECK(key_took == 1 && mgls_confirm_armed(&s_ls) && !s_confirmed, "a press begun before the baseline: swallowed");
@@ -2601,7 +2632,7 @@ static void prompt_key_after_shown(void)
 		CHECK(ait_keys_core_idle(), "the keys idle, every key settled up");
 		t += 2000;   /* the poller asleep */
 		CHECK(ph_hello(false) && mgls_confirm_armed(&s_ls), "a first setup's prompt is up");
-		ui_shown = 1;
+		CHECK(eyes_show(), "on the lit eyes");
 		keys_at(&t, 0);   /* the showing's wake: the baseline, every key up */
 		if (late) {
 			while (!ait_keys_core_idle()) {
@@ -2636,7 +2667,7 @@ static void prompt_key_resetup(void)
 	keys_for(&t, 100, 0);
 	CHECK(ph_hello(false) && mgls_confirm_armed(&s_ls), "a re-setup's prompt is up, not on the eyes yet");
 	keys_at(&t, KEY_S2);   /* the talk key's press begins before the eyes show it */
-	ui_shown = 1;
+	CHECK(eyes_show(), "then on the lit eyes");
 	keys_for(&t, 40, KEY_S2);
 	ph_poll();
 	CHECK(key_took == 1 && mgls_confirm_armed(&s_ls) && !s_confirmed, "the talk key held from before: swallowed");
@@ -2655,13 +2686,104 @@ static void prompt_key_resetup(void)
 	keys_start(&t);
 	keys_for(&t, 100, 0);
 	CHECK(ph_hello(false) && mgls_confirm_armed(&s_ls), "a re-setup's prompt again");
-	ui_shown = 1;
+	CHECK(eyes_show(), "on the lit eyes (no frame since the last one went: drawn again over its picture)");
 	keys_at(&t, 0);
 	keys_for(&t, 40, KEY_S3);
 	ph_poll();
 	CHECK(key_took == 1 && !mgls_confirm_armed(&s_ls) && s_confirmed && strstr(ph_status(), "pairing_confirmed"),
 	      "S3 pressed after it showed: confirms the re-setup");
 	keys_for(&t, 40, 0);
+	mg_bk_setup_disconnected();
+}
+
+/* The prompt hidden after it showed (a warning over it from when it's set, a frame that didn't reach a panel) gives the
+ * keys 0, and a press then dismisses it. Once its frame lands on both lit panels again the keys take its showing again
+ * with a new baseline (xplat/mg_link_setup/INTEGRATION.md section 5): a press after that confirms, one begun while it
+ * was hidden is swallowed, and a key held through it confirms nothing until released and pressed again. A warning gone
+ * before its frame (an update stopped as it began installing) draws the prompt again. */
+static void prompt_key_hidden(void)
+{
+	uint64_t t;
+
+	for (int step = 0; step < 4; step++) {
+		static const char *const what[] = { "a press under the warning", "a press after the warning",
+						    "a press begun under the warning", "a key held through the warning" };
+		fresh();
+		keys_start(&t);
+		keys_for(&t, 100, 0);
+		if (step == 3) {
+			keys_for(&t, 100, KEY_S3);   /* S3 down from before the prompt */
+		}
+		CHECK(ph_hello(false) && eyes_show(), "a first setup's prompt on the lit eyes");
+		aitoy_ui_warning("Storage fault", 10000);
+		CHECK(mg_bk_ui_prompt_shown() == -1 && eyes_run(0) > 0 && mg_bk_ui_prompt_shown() == -1,
+		      "a warning over it: hidden from when it's set, and after its frame");
+		key_took = -1;
+		if (step == 0) {
+			keys_for(&t, 40, KEY_S3);
+			ph_poll();
+			CHECK(key_took == 1 && !mgls_confirm_armed(&s_ls) && !s_confirmed &&
+				      strstr(ph_status(), "pairing_confirm_timeout"),
+			      "a press under the warning: dismisses the prompt");
+			keys_for(&t, 40, 0);
+			(void)eyes_run(10000);
+			mg_bk_setup_disconnected();
+			continue;
+		}
+		keys_for(&t, 100, step == 3 ? KEY_S3 : 0);
+		if (step == 2) {
+			keys_at(&t, KEY_S3);   /* S3's first down sample, under the warning */
+		}
+		CHECK(eyes_run(10000) > 0 && mg_bk_ui_prompt_shown() == 1, "the warning over: the prompt on both panels again");
+		keys_at(&t, step == 1 ? 0 : KEY_S3);   /* the showing's wake: the baseline */
+		if (step >= 2) {
+			keys_for(&t, 300, KEY_S3);
+			ph_poll();
+			CHECK(mgls_confirm_armed(&s_ls) && !s_confirmed, what[step]);
+			keys_for(&t, 40, 0);
+			key_took = -1;
+		}
+		keys_for(&t, 40, KEY_S3);
+		ph_poll();
+		CHECK(key_took == 1 && !mgls_confirm_armed(&s_ls) && s_confirmed && strstr(ph_status(), "pairing_confirmed"),
+		      step == 1 ? "S3 pressed after the prompt came back: confirms" : "released and pressed again: confirms");
+		keys_for(&t, 40, 0);
+		mg_bk_setup_disconnected();
+	}
+
+	/* a warning gone before its frame: the prompt drawn again, and a press after it confirms */
+	fresh();
+	keys_start(&t);
+	keys_for(&t, 100, 0);
+	CHECK(ph_hello(false) && eyes_show(), "a first setup's prompt on the lit eyes");
+	aitoy_ui_warning("Installing, don't remove", 3000);
+	aitoy_ui_warning(NULL, 0);
+	CHECK(mg_bk_ui_prompt_shown() == -1, "hidden from when the warning was set");
+	CHECK(eyes_run(0) > 0 && mg_bk_ui_prompt_shown() == 1, "the warning gone before its frame: the prompt drawn again");
+	keys_at(&t, 0);
+	keys_for(&t, 40, KEY_S3);
+	ph_poll();
+	CHECK(key_took == 1 && !mgls_confirm_armed(&s_ls) && s_confirmed, "S3 pressed after that frame: confirms");
+	keys_for(&t, 40, 0);
+	mg_bk_setup_disconnected();
+
+	/* the mic dot's frame fails on its panel, and so does its channel's first rebuild: hidden until the channel is
+	 * back and the frame lands (500 ms on) */
+	fresh();
+	keys_start(&t);
+	keys_for(&t, 100, 0);
+	CHECK(ph_hello(false) && eyes_show(), "a first setup's prompt on the lit eyes");
+	eyes_fail(0, 2);   /* panel 0, the dot's */
+	aitoy_ui_set_mic(true);
+	CHECK(eyes_run(0) > 0 && mg_bk_ui_prompt_shown() == -1, "the dot's frame didn't reach its panel: hidden");
+	keys_for(&t, 100, 0);
+	CHECK(eyes_run(500) > 0 && mg_bk_ui_prompt_shown() == 1, "its channel back, the frame drawn again: shown again");
+	keys_at(&t, 0);
+	keys_for(&t, 40, KEY_S3);
+	ph_poll();
+	CHECK(key_took == 1 && !mgls_confirm_armed(&s_ls) && s_confirmed, "S3 pressed after that frame: confirms");
+	keys_for(&t, 40, 0);
+	aitoy_ui_set_mic(false);
 	mg_bk_setup_disconnected();
 }
 
@@ -2801,14 +2923,13 @@ static void setup_unreadable_held(void)
 	      "reads recover: unset again, first-setup hello admitted");
 
 	/* an armed prompt when the store turns unreadable: even the confirm key (S3) only dismisses */
-	ui_shown = 1;
+	CHECK(eyes_show(), "the prompt on the lit eyes");
 	s_store.cur = -2;
 	bool took = mg_bk_setup_press(MG_BK_KEY_CONFIRM, ui_seq);
 	CHECK(took && ui_seq == 0, "unknown state: the press dismisses, its showing over at once");
 	ph_poll();
 	CHECK(took && !s_confirmed && !mgls_confirm_armed(&s_ls),
 	      "unknown state with an armed prompt: confirm key only dismisses, never confirms");
-	ui_shown = 0;
 	mg_bk_setup_disconnected();
 
 	/* unset device whose unpair mark can't be read: hello refused until the mark reads clear */
@@ -2864,6 +2985,7 @@ static void owner_retry_past_half_wrap(void)
 
 int main(void)
 {
+	eyes_start();
 	header_that_stays();
 	failed_save();
 	take_back_failed();
@@ -2911,6 +3033,7 @@ int main(void)
 	prompt_key_held_before();
 	prompt_key_after_shown();
 	prompt_key_resetup();
+	prompt_key_hidden();
 	stored_node_id();
 	legacy_set_names_no_id();
 	setup_unreadable_held();

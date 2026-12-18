@@ -15,7 +15,7 @@
 
 # Host checks for the BK7258 glue's portable pieces: the token proof against the protocol's vectors, Link setup's
 # flash records (setup/test_setup.c: a commit's journal, a Forget, and the owner record the card and the settings
-# follow, on a flash that fails on demand; a key press on its prompt through the keys' debouncer), the GATT writes
+# follow, on a flash that fails on demand; a key press on its prompt through the eyes and the keys' debouncer), the GATT writes
 # (ble/test_ble.c: acknowledged only once queued, Control's numbering, a stop_mic behind a full queue, a responding's
 # hold bound to its proof; on the SDK's Bluetooth types),
 # the wired console's line (line/test_line.c), key-entered SAFE mode at boot (safe_key/test_safe_key.c), the console words that store the owner's settings from a Nordic UART
@@ -90,14 +90,28 @@ for f in mg_link_setup mgls_util mgls_store mg_token_proof crypto/mgls_crypto_bu
 	cc -std=gnu99 -O1 -g $SAN -DMGLS_ENABLE_WIFI=1 -I"$ls/include" -I"$ls/src" -I"$ls/src/crypto" -I"$repo/protocols" \
 		-c "$ls/src/$f.c" -o "$out/ls_${f##*/}.o"
 done
+# The eyes (aitoy_ui.c whole, and the scene it draws) on the host Armino calls in setup/eyes: every SDK header it
+# includes is setup/eyes/armino.h
+ui=$here/../../aitoy_ui
+for h in os/os.h os/mem.h driver/gpio.h driver/pwm.h driver/lcd_spi.h driver/aon_rtc.h driver/dma.h driver/pwr_clk.h \
+	modules/pm.h gpio_driver.h lcd_panel_devices.h cli.h; do
+	mkdir -p "$out/eyes_inc/$(dirname "$h")"
+	echo '#include "armino.h"' > "$out/eyes_inc/$h"
+done
+for f in "$ui/aitoy_ui.c" "$ui/ait_scene.c" "$ui/ait_gfx.c" "$ui/ait_font.c" "$ui/ait_cam_icon.c" \
+	"$here/setup/eyes/eyes_host.c"; do
+	# shellcheck disable=SC2086
+	cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-missing-field-initializers -I"$out/eyes_inc" \
+		-I"$here/setup/eyes" -I"$here/setup/stub" -I"$ui" -I"$ui/include" -c "$f" -o "$out/eyes_$(basename "$f" .c).o"
+done
 ble=$repo/esp32/components/muse_gadget_ble
 # shellcheck disable=SC2086
 cc -std=gnu99 -O1 -g $SAN -Wall -Wextra -Werror -Wno-unused-parameter -DMGLS_ENABLE_WIFI=1 -I"$here/setup/stub" \
 	-I"$here/../include" -I"$here/.." -I"$here/../compat" -I"$ble" -I"$ble/include" -I"$ble/smp" -I"$ble/haptics" \
 	-I"$ble/seal" -I"$repo/esp32/components/muse_vstream/include" -I"$repo/xplat/mg_device_session/include" \
 	-I"$repo/xplat/libsbc/include" -I"$repo/xplat/lc3fx/include" -I"$repo/protocols" -I"$ls/include" -I"$ls/src" \
-	-I"$here/../../mg_wifi/include" -I"$here/../../mg_wifi/core" -I"$here/../../aitoy_ui/include" \
-	"$here/setup/test_setup.c" "$here/../../aitoy_ui/ait_keys_core.c" "$out"/ls_*.o -o "$out/setup"
+	-I"$here/../../mg_wifi/include" -I"$here/../../mg_wifi/core" -I"$ui/include" \
+	"$here/setup/test_setup.c" "$ui/ait_keys_core.c" "$out"/ls_*.o "$out"/eyes_*.o -lm -pthread -o "$out/setup"
 "$out/setup"
 sdk_inc=${BEKEN_SDK_ROOT:-$HOME/beken-sdk}/bk_avdk_smp/ap/include
 if [ -f "$sdk_inc/components/bluetooth/bk_dm_gatts.h" ]; then

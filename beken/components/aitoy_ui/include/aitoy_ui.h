@@ -123,9 +123,9 @@ void aitoy_ui_set_confirm_key(const char *key_name);
 /* A pairing prompt is up (Link setup's "press to pair"): PAIR_CONFIRM's screens over every face while on (the state
  * underneath goes on; only a warning covers it), and it lights a dark screen. aitoy_ui_prompt_shown(): 1 once a
  * frame of it completed on both lit panels; 0 not yet; -1 it was there and left (a warning over it, a frame that
- * didn't reach the panel). aitoy_ui_set_prompt_seq(): Link setup's showing (mgls_prompt_seq(), 0 while none can be
- * confirmed); while the prompt is on the lit panels (1) the keys take it as the board's shown (aitoy_keys_show), and
- * 0 otherwise, in the same step as each change. */
+ * didn't reach the panel), 1 again once a frame of it lands again. aitoy_ui_set_prompt_seq(): Link setup's showing
+ * (mgls_prompt_seq(), 0 while none can be confirmed); while the prompt is on the lit panels (1) the keys take it as the
+ * board's shown (aitoy_keys_show), and 0 otherwise, in the same step as each change. */
 void aitoy_ui_set_prompt(bool on);
 void aitoy_ui_set_prompt_seq(uint32_t seq);
 int aitoy_ui_prompt_shown(void);

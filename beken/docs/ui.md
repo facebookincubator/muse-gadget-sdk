@@ -107,7 +107,8 @@ capture's end with no assistant state yet is `THINKING`.
   dark screen and keeps it on, and `ui test` waits while it's up. A pair
   prompt waits under it, not shown and so not armed; one that was already
   shown counts as hidden from the moment the warning is set, before its
-  frame (a press dismisses it).
+  frame (a press dismisses it), and as shown again once its frame lands
+  after the warning.
 - **Pair prompt**: `PAIR_CONFIRM`'s screens over every face while Link
   setup waits for a press, a closed face included (the state underneath goes
   on); only a warning covers it. It lights a dark screen, and
@@ -228,9 +229,10 @@ What the keys do (`on_key()` in `mg_bk_board.c`):
   pressed just before) keeps what it had, so its press confirms nothing,
   however late it is reported: release it and press again. On a first setup
   any key confirms; on a re-setup only S3 confirms, and S1, or S2 seen up
-  since it showed, dismisses the prompt. A press after the prompt was shown
-  and then hidden (a warning over it, a frame that didn't reach the panel)
-  dismisses it.
+  since it showed, dismisses the prompt. A press while the prompt is hidden
+  after it showed (a warning over it, a frame that didn't reach the panel)
+  dismisses it; when its frame lands again the keys take its showing again,
+  with a new baseline, so a key held while it was hidden needs a release.
 - A press while a vibration test plays stops the test and does nothing else.
 
 ## Console words
