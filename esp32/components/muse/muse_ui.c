@@ -729,6 +729,10 @@ static uint16_t s_strip_background[STRIPS] PIXEL_UI_PSRAM;
 #if CONFIG_MUSE_AVATAR_SYNC
 static const muse_avatar_image_t *s_strip_images[STRIPS];
 static muse_avatar_transform_t s_strip_transform[STRIPS];
+#if MUSE_RING_BACKDROP
+static bool ring_behind_avatar(const muse_avatar_image_t *image);
+static bool s_strip_behind[STRIPS];   /* once per open: the check walks the frame's edges */
+#endif
 static muse_avatar_transform_t s_avatar_transform={1000,1000,0,MUSE_AVATAR_BILINEAR};
 static float s_avatar_reaction_start=-10.0f,s_avatar_last_happy;
 static uint32_t s_avatar_happy_seq;
@@ -767,6 +771,9 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 #endif
                 s_strip_images[i] = muse_avatar_acquire();
             s_strip_transform[i] = s_avatar_transform;
+#if MUSE_RING_BACKDROP
+            s_strip_behind[i] = s_strip_images[i] && ring_behind_avatar(s_strip_images[i]);
+#endif
             s_strip_background[i] = 0;
 #if CONFIG_MUSE_UI_THEME
             /* Keep the image's own backdrop steady while its character bops,
@@ -802,6 +809,31 @@ static bool ring_background(const uint16_t *pixels, const uint8_t *alpha, int x)
     return alpha ? !alpha[x] : (pixels[x] & 0xf79eu) == 0;
 }
 
+/* Background pixels from `at` on, `step` apart, at most `count`. */
+static int ring_run(const uint16_t *pixels, int at, int step, int count)
+{
+    int n = 0;
+    while (n < count && ring_background(pixels, NULL, at + n * step)) ++n;
+    return n;
+}
+
+/* avatar_clips.py pads a clip that isn't square with black bars on two
+ * opposite edges `a` and `b`, so the frame's corners are those bars. Walk
+ * from each corner along the side to the picture: its corner there is dark
+ * when the black reaches the far edge, or runs over a 16 px macroblock (as
+ * far as the codec's noise in a bar reaches) past the shortest walk.
+ * Returns the dark corners, or -1 when either edge isn't black end to end. */
+static int ring_letterbox(const uint16_t *pixels, int a, int b, int along, int length, int across, int depth)
+{
+    if (ring_run(pixels, a, along, length) < length || ring_run(pixels, b, along, length) < length) return -1;
+    int end = along * (length - 1), dark = 0;
+    int run[4] = {ring_run(pixels, a, across, depth), ring_run(pixels, a + end, across, depth),
+                  ring_run(pixels, b, -across, depth), ring_run(pixels, b + end, -across, depth)};
+    int shortest = LV_MIN(LV_MIN(run[0], run[1]), LV_MIN(run[2], run[3]));
+    for (int i = 0; i < 4; ++i) dark += run[i] == depth || run[i] > shortest + 16;
+    return dark;
+}
+
 /* Keep the original stacking for opaque images with a coloured backdrop.
  * A waving hand may occupy one of the four corners. */
 static bool ring_behind_avatar(const muse_avatar_image_t *image)
@@ -810,6 +842,11 @@ static bool ring_behind_avatar(const muse_avatar_image_t *image)
     const muse_avatar_pixels_t *src = &image->data;
     if (!src->pixels || !src->width || !src->height) return false;
     int last = src->width - 1, bottom = src->width * (src->height - 1);
+    int dark = ring_letterbox(src->pixels, 0, bottom, 1, src->width, src->width, src->height);
+    if (dark < 0) dark = ring_letterbox(src->pixels, 0, last, src->width, src->height, 1, src->width);
+    /* A bust on a dark backdrop clear of the sides has black side columns
+     * too, so a letterboxed picture needs three coloured corners. */
+    if (dark >= 0) return dark >= 2;
     return ring_background(src->pixels, NULL, 0) + ring_background(src->pixels, NULL, last) +
            ring_background(src->pixels, NULL, bottom) + ring_background(src->pixels, NULL, bottom + last) >= 3;
 }
@@ -910,7 +947,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
 #if MUSE_RING_BACKDROP
-            if (personal && ring_behind_avatar(s_strip_images[i])) {
+            if (personal && s_strip_behind[i]) {
                 ring_mask(buf, &s_strip_images[i]->data, alpha, &s_strip_transform[i],
                           dsc->header.w, full->x1, y1);
             }

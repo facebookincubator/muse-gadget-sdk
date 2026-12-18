@@ -142,6 +142,37 @@ static void check_ring(void) {
     muse_avatar_select(MUSE_AVATAR_BUILTIN);frame_tick(NULL);
     assert(lv_obj_get_index(s_ring)>lv_obj_get_index(s_canvas) && !refs);
 }
+
+/* A 4:3 clip as avatar_clips.py pads it to a square: black bars above and
+ * below, with the codec's faint noise near the picture. A bright picture
+ * leaves the ring in front where it crosses the picture beside the face. */
+static void check_ring_letterbox(void) {
+    enum { N=48, BAR=6 };
+    static uint16_t box[N*N];
+    for(int i=0;i<N*N;i++) box[i]=i/N<BAR || i/N>=N-BAR?0:0x867d;
+    box[(BAR-2)*N]=box[(BAR-1)*N+20]=0x0002;
+    moving.data=(muse_avatar_pixels_t){box,N,N};
+    matte=NULL;motion_missing=false;
+    muse_avatar_select(MUSE_AVATAR_PERSONAL);frame_tick(NULL);
+    lv_draw_buf_t *shot=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+    assert(shot);
+    uint16_t *row=(uint16_t *)(shot->data+108*shot->header.stride);
+    uint16_t left=row[50],right=row[317];
+    lv_draw_buf_destroy(shot);
+    lv_obj_set_hidden(s_ring,true);
+    shot=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+    assert(shot);
+    row=(uint16_t *)(shot->data+108*shot->header.stride);
+    assert(left!=row[50] && right!=row[317]);
+    lv_obj_set_hidden(s_ring,false);
+    lv_draw_buf_destroy(shot);
+    /* The same bars around a dark backdrop keep the figure in front. */
+    for(int i=0;i<N*N;i++) box[i]=i%N>=16 && i%N<32 && i/N>=20 && i/N<N-BAR?0xfd00:0;
+    frame_tick(NULL);
+    assert(lv_obj_get_index(s_ring)<lv_obj_get_index(s_canvas));
+    muse_avatar_select(MUSE_AVATAR_BUILTIN);frame_tick(NULL);
+    assert(!refs);
+}
 #endif
 
 static lv_point_t finger;
@@ -169,6 +200,7 @@ int main(void) {
 #ifdef TEST_S3_18_RING
     check_ring_mask_follows_the_renderer();
     check_ring();
+    check_ring_letterbox();
     lv_deinit();
     return 0;
 #endif
