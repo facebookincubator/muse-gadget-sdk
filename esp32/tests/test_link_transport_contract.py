@@ -126,7 +126,7 @@ class LinkTransportContractTest(unittest.TestCase):
 
     def test_muse_vm_credentials_respect_the_binding(self) -> None:
         source = APP_C.read_text()
-        task = _function_body(source, "static void hatch_vm_task(")
+        task = _function_body(source, "static void vm_credentials_task(")
         self.assertIn("binding == CONFIG_DEVICE_KEY_UNUSABLE", task)
         bound = _function_body(task, "if (binding == CONFIG_DEVICE_KEY_PRESENT) {")
         self.assertIn("vm_find_bound(vms, count, bound_vm_id)", bound)

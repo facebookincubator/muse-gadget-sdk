@@ -727,8 +727,8 @@ static void aux_button(bool pressed, bool edge)
         swallow = true;
         muse_state_set_caption("RESETTING MUSE...");
         wg1200_buzzer_beep(120);
-        muse_settings_set_hatch_token("", false);
-        muse_settings_set_hatch_vm("");
+        muse_settings_set_device_token("", false);
+        muse_settings_set_vm_id("");
         muse_link_reset_setup();   /* wipes pairing and Wi-Fi, then restarts */
         return;
     }
@@ -2382,7 +2382,7 @@ static bool read_line(char *buf, size_t cap)
     return whole;
 }
 
-#if CONFIG_MUSE_HATCH
+#if CONFIG_MUSE_VOICE_SESSION
 #define CHAT_OVER_SERIAL "true"
 
 /*
@@ -2395,7 +2395,7 @@ static size_t s_chat_len;
 
 static void chat_line(char *piece, bool last, bool whole)
 {
-    size_t n = muse_hatch_unescape(piece);
+    size_t n = muse_chat_unescape(piece);
     if (!s_chat) {
         s_chat = heap_caps_malloc(CHAT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_chat_len = 0;
@@ -2404,15 +2404,15 @@ static void chat_line(char *piece, bool last, bool whole)
     if (err) {
         free(s_chat);
         s_chat = NULL;
-        muse_hatch_console("error", err, NULL);
+        muse_chat_console("error", err, NULL);
         return;
     }
     memcpy(s_chat + s_chat_len, piece, n);
     s_chat_len += n;
     s_chat[s_chat_len] = '\0';
-    muse_hatch_console("ack", NULL, "\"bytes\":%u", (unsigned)s_chat_len);
+    muse_chat_console("ack", NULL, "\"bytes\":%u", (unsigned)s_chat_len);
     if (last) {
-        muse_hatch_text_turn(s_chat);   /* frees it */
+        muse_chat_text_turn(s_chat);   /* frees it */
         s_chat = NULL;
     }
 }
@@ -2422,7 +2422,7 @@ static void chat_cancel(void)
 {
     free(s_chat);
     s_chat = NULL;
-    muse_hatch_text_cancel();
+    muse_chat_text_cancel();
 }
 #else
 #define CHAT_OVER_SERIAL "false"   /* no PSRAM: replies come over Link, and only short ones */
@@ -2600,7 +2600,7 @@ static void x25519_selftest_task(void *arg)
 
 static bool console_command(char *line, bool whole)
 {
-#if CONFIG_MUSE_HATCH
+#if CONFIG_MUSE_VOICE_SESSION
     if (whole && muse_options_console(line)) {
         muse_state_poke();
         muse_state_set_asleep(false);
@@ -3564,7 +3564,7 @@ static bool console_command(char *line, bool whole)
             char *json = cJSON_PrintUnformatted(resp);
             if (json) {
                 printf("@weather %s\n", json);
-                free(json);
+                cJSON_free(json);
             }
             cJSON_Delete(resp);
         }
@@ -3587,7 +3587,7 @@ static bool console_command(char *line, bool whole)
             char *json = cJSON_PrintUnformatted(resp);
             if (json) {
                 printf("@boot.weatherxm %s\n", json);
-                free(json);
+                cJSON_free(json);
             }
             cJSON_Delete(resp);
         }
@@ -3637,7 +3637,7 @@ static bool console_command(char *line, bool whole)
     if (strncmp(line, "chat", 4) != 0) {
         return false;
     }
-#if CONFIG_MUSE_HATCH
+#if CONFIG_MUSE_VOICE_SESSION
     if (!strcmp(line, "chat.cancel")) {
         chat_cancel();
         return true;
@@ -3650,7 +3650,7 @@ static bool console_command(char *line, bool whole)
     return false;
 #else
     (void)whole;
-    muse_hatch_console("error", "THIS BOARD CAN'T CHAT OVER SERIAL", NULL);
+    muse_chat_console("error", "THIS BOARD CAN'T CHAT OVER SERIAL", NULL);
     return true;
 #endif
 }

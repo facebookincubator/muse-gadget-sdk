@@ -92,7 +92,7 @@ static void recorded_on_ota(const char *url, bool force, uint32_t g) {
 static struct { void (*on_ota)(const char *, bool, uint32_t); } s_cb = {recorded_on_ota};
 static void secure_free_str(char *s) { if (s) { memset(s, 0, strlen(s)); free(s); } }
 static void stack_monitor_record(void *p) { (void)p; }
-static void vTaskDelete(void *p) { assert(!p); }
+static void helper_task_delete(void *p) { assert(!p); }
 #include "ble_ota.inc"
 
 static int remote_callbacks, remote_live, remote_id;

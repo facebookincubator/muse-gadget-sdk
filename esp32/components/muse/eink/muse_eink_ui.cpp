@@ -545,9 +545,9 @@ static void read_face(float now)
     f.ble = b.state != MUSE_BLE_OFF;
     f.ble_connected = b.state == MUSE_BLE_CONNECTED;
 
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    bool paired = h.state != MUSE_HATCH_NOT_SET;
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    bool paired = h.state != MUSE_CHAT_NOT_SET;
     if (!paired) {
         const char *shown = b.name;
         if ((int)strlen(shown) * text_width(FONT_UNSCII16, "M") > g_w) {

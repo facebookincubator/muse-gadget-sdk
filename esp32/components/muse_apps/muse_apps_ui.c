@@ -44,8 +44,13 @@
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
-#if LV_USE_TJPGD
-#include "src/libs/tjpgd/tjpgd.h"
+/* JPEG: LVGL's TJpgDec under private names (muse_apps_tjpgd.h), never the global jd_prepare/jd_decomp that the face
+ * and display.draw_url take from the ROM. Not in the simulator, whose LVGL has no JPEG decoder. */
+#ifdef ESP_PLATFORM
+#include "muse_apps_tjpgd.h"
+#define APPS_JPEG 1
+#else
+#define APPS_JPEG 0
 #endif
 /* An image's cached decode and header, keyed by its descriptor: dropped
  * before the descriptor's memory goes (both caches are off on these boards). */
@@ -1578,6 +1583,25 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 }
 
 #if LV_USE_LODEPNG
+/* What a PNG's image data inflates to: its scanlines, each a filter byte and ceil(w * bpp / 8) bytes, in each of
+ * Adam7's seven passes when it's interlaced. */
+static uint64_t png_scanlines(unsigned w, unsigned h, unsigned bpp, bool adam7)
+{
+    if (!adam7) {
+        return (uint64_t)h * (1 + ((uint64_t)w * bpp + 7) / 8);
+    }
+    static const uint8_t IX[7] = {0, 4, 0, 2, 0, 1, 0}, IY[7] = {0, 0, 4, 0, 2, 0, 1};
+    static const uint8_t DX[7] = {8, 8, 4, 4, 2, 2, 1}, DY[7] = {8, 8, 8, 4, 4, 2, 2};
+    uint64_t total = 0;
+    for (int i = 0; i < 7; i++) {
+        uint64_t pw = ((uint64_t)w + DX[i] - IX[i] - 1) / DX[i], ph = ((uint64_t)h + DY[i] - IY[i] - 1) / DY[i];
+        if (pw && ph) {
+            total += ph * (1 + (pw * bpp + 7) / 8);
+        }
+    }
+    return total;
+}
+
 static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, image_t **out)
 {
     unsigned w = 0, h = 0;
@@ -1587,6 +1611,8 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     /* LVGL's lodepng unfilters into a buffer of 4 bytes a pixel before it
      * converts: 16-bit channels (up to 8 bytes a pixel) would overrun it. */
     unsigned depth = st.info_png.color.bitdepth;
+    unsigned bpp = lodepng_get_bpp(&st.info_png.color);
+    bool adam7 = st.info_png.interlace_method != 0;
     lodepng_state_cleanup(&st);
     if (err || !w || !h || w > 0xFFFF || h > 0xFFFF || depth > 8) {
         return GADGET_ERR_ARG;
@@ -1594,10 +1620,32 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
     if ((uint64_t)w * h > max_pixels) {
         return GADGET_ERR_NO_MEMORY;
     }
+    /* Bounded before it inflates: the scanlines the header declares (its
+     * width, height, colour type, depth and interlacing) and nothing else;
+     * lodepng itself checks a picture's size only once it has inflated all
+     * of it. It stops after the deflate block or symbol that passes the
+     * limit, its buffer grown by half each time it fills, so for a file whose
+     * image data inflates past its scanlines the inflate buffer reaches at
+     * most 1.5 x (its scanlines + one 64 KB block), whatever its data (beside
+     * lodepng's copy of the file's image data). No text chunks, a colour
+     * profile of 64 KB at most. */
+    unsigned hw = w, hh = h;
+    uint64_t rows = png_scanlines(w, h, bpp, adam7);
+    if (!bpp || rows > SIZE_MAX / 2) {
+        return GADGET_ERR_ARG;
+    }
+    lodepng_state_init(&st);
+    st.info_raw.colortype = LCT_RGBA;
+    st.info_raw.bitdepth = 8;
+    st.decoder.zlibsettings.max_output_size = (size_t)rows;
+    st.decoder.read_text_chunks = 0;
+    st.decoder.remember_unknown_chunks = 0;
+    st.decoder.max_icc_size = 64 * 1024;   /* (0 would mean any size) */
     /* LVGL's lodepng hands back a draw buffer (RGBA bytes, rows of its
      * stride), not the bare pixels upstream's does. */
     lv_draw_buf_t *decoded = NULL;
-    err = lodepng_decode32((unsigned char **)&decoded, &w, &h, data, len);
+    err = lodepng_decode((unsigned char **)&decoded, &w, &h, &st, data, len);
+    lodepng_state_cleanup(&st);
     if (err || !decoded) {
         if (decoded) {
             lv_draw_buf_destroy(decoded);
@@ -1605,7 +1653,7 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
         return err == 83 ? GADGET_ERR_NO_MEMORY : GADGET_ERR_ARG;   /* 83: lodepng's out of memory */
     }
     uint32_t stride = decoded->header.stride;
-    if (!w || !h || (uint64_t)w * h > max_pixels || decoded->header.w != w || decoded->header.h != h ||
+    if (w != hw || h != hh || decoded->header.w != w || decoded->header.h != h ||
         stride < 4 * w || (uint64_t)stride * h > decoded->data_size) {
         lv_draw_buf_destroy(decoded);
         return GADGET_ERR_ARG;
@@ -1640,12 +1688,12 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
 }
 #endif
 
-#if LV_USE_TJPGD
+#if APPS_JPEG
 typedef struct {
     const uint8_t *data;
     size_t len, at;
     uint16_t *px;
-    uint32_t w;
+    uint32_t w, h;
 } jpeg_io_t;
 
 static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
@@ -1664,6 +1712,9 @@ static int jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
 {
     jpeg_io_t *io = jd->device;
     const uint8_t *p = bitmap;   /* B, G, R: LVGL's TJpgDec */
+    if (r->left > r->right || r->top > r->bottom || r->right >= io->w || r->bottom >= io->h) {
+        return 0;   /* a block outside the image: the decode stops (the face's and the camera's clip theirs) */
+    }
     for (unsigned y = r->top; y <= r->bottom; y++) {
         uint16_t *row = io->px + (size_t)y * io->w;
         for (unsigned x = r->left; x <= r->right; x++, p += 3) {
@@ -1680,7 +1731,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         return GADGET_ERR_NO_MEMORY;
     }
     jpeg_io_t io = {.data = data, .len = len};
-    JDEC jd;
+    JDEC jd = {0};
     int32_t result = GADGET_ERR_ARG;
     image_t *img = NULL;
     if (jd_prepare(&jd, jpeg_in, pool, JPEG_POOL, &io) == JDR_OK && jd.width && jd.height) {
@@ -1691,6 +1742,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         } else {
             io.px = (uint16_t *)img->dsc.data;
             io.w = jd.width;
+            io.h = jd.height;
             if (jd_decomp(&jd, jpeg_out, 0) == JDR_OK) {
                 result = 0;
             } else {
@@ -1714,7 +1766,7 @@ static int32_t decode(const uint8_t *data, size_t len, uint32_t max_pixels, imag
         return decode_png(data, len, max_pixels, out);
     }
 #endif
-#if LV_USE_TJPGD
+#if APPS_JPEG
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
         return decode_jpeg(data, len, max_pixels, out);
     }

@@ -340,6 +340,8 @@ class CommandsThatDecideTheDataApplyInLine(unittest.TestCase):
 #define BLE_ATT_ERR_INSUFFICIENT_AUTHOR 0x08
 #define BLE_ATT_ERR_UNLIKELY 0x0e
 #define BLE_ATT_ERR_INSUFFICIENT_RES 0x11
+/* Mbed TLS */
+static void mbedtls_platform_zeroize(void *p, size_t n) { volatile unsigned char *q = p; while (n--) *q++ = 0; }
 struct os_mbuf { uint8_t d[BLE_ATT_MTU_MAX]; uint16_t n; };
 #define OS_MBUF_PKTLEN(om) ((om)->n)
 struct ble_gatt_access_ctxt { uint8_t op; struct os_mbuf *om; };

@@ -999,8 +999,10 @@ static void draw_alert(int x, int y)
 /*
  * Screen pixel -> grid cell, with 0x80 set on a cell's last screen pixel. When
  * cells are 3+ pixels, that edge is drawn dimmer so the pixel grid shows.
+ * Pixels past the map (a size over MUSE_PIXEL_MAX_PX) repeat its last row and
+ * column.
  */
-#define MAP_MAX 512
+#define MAP_MAX MUSE_PIXEL_MAX_PX
 static uint8_t s_map[MAP_MAX];
 static int s_size;
 
@@ -1018,25 +1020,36 @@ void muse_pixel_set_size(int px)
 void muse_pixel_scale(uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1)
 {
     int n = x1 - x0 + 1;
-    const uint8_t *xmap = &s_map[x0];
+    int last = s_size > 0 ? s_size - 1 : 0;
+    /* Columns from the map; any past it take its last column. */
+    int mapped = x0 > last ? 0 : (x1 < last ? x1 : last) - x0 + 1;
+    const uint8_t *xmap = &s_map[x0 < last ? x0 : last];
     const uint16_t *prev = NULL;
     uint8_t prev_m = 0;
     for (int y = y0; y <= y1; y++, dst += stride_px) {
-        uint8_t m = s_map[y];
+        uint8_t m = s_map[y < last ? y : last];
         if (prev && m == prev_m) {
             memcpy(dst, prev, n * sizeof(uint16_t));
             continue;
         }
         const uint8_t *row = &s_fb[(m & 0x7f) * W];
         if (m & 0x80) {
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < mapped; i++) {
                 dst[i] = s_pal_dim[row[xmap[i] & 0x7f]];
             }
         } else {
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < mapped; i++) {
                 uint8_t xm = xmap[i];
                 uint8_t c = row[xm & 0x7f];
                 dst[i] = xm & 0x80 ? s_pal_dim[c] : s_pal[c];
+            }
+        }
+        if (mapped < n) {
+            uint8_t xm = s_map[last];
+            uint8_t c = row[xm & 0x7f];
+            uint16_t edge = (m | xm) & 0x80 ? s_pal_dim[c] : s_pal[c];
+            for (int i = mapped; i < n; i++) {
+                dst[i] = edge;
             }
         }
         prev = dst;

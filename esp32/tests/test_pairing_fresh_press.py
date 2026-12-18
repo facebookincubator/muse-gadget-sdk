@@ -3854,8 +3854,8 @@ typedef enum { MUSE_WIFI_OFF, MUSE_WIFI_NO_NETWORK, MUSE_WIFI_NOT_NEARBY, MUSE_W
 typedef struct { muse_wifi_state_t state; } muse_wifi_status_t;
 typedef enum { MUSE_BLE_OFF, MUSE_BLE_ADVERTISING, MUSE_BLE_CONNECTED } muse_ble_state_t;
 typedef struct { muse_ble_state_t state; uint32_t passkey; char name[32]; } muse_ble_status_t;
-typedef enum { MUSE_HATCH_NOT_SET, MUSE_HATCH_READY } muse_hatch_state_t;
-typedef struct { muse_hatch_state_t state; } muse_hatch_status_t;
+typedef enum { MUSE_CHAT_NOT_SET, MUSE_CHAT_READY } muse_chat_state_t;
+typedef struct { muse_chat_state_t state; } muse_chat_status_t;
 typedef struct { int battery_pct; bool usb, charging; } muse_power_t;
 enum FontId { FONT_UNSCII16 };
 static uint32_t passkey;   /* the phone's pairing passkey, while it's on show */
@@ -3864,7 +3864,7 @@ static void muse_ble_status(muse_ble_status_t *b) {
     *b = {MUSE_BLE_CONNECTED, passkey, {}};
     strcpy(b->name, "MuseGadget-STICKY-ABC123");
 }
-static void muse_hatch_status(muse_hatch_status_t *h) { h->state = MUSE_HATCH_NOT_SET; }   /* a first setup */
+static void muse_chat_status(muse_chat_status_t *h) { h->state = MUSE_CHAT_NOT_SET; }   /* a first setup */
 static int text_width(FontId, const char *t, int = 0) { return 8 * (int)strlen(t); }
 static int fake_mic(void) { return 0; }
 static bool finger, read_fails;   /* on the panel, for the board's touch read; the read fails */

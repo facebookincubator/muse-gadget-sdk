@@ -56,6 +56,47 @@ def test_refresh_never_presents_the_access_token_or_doubles_the_prefix(sent):
         assert [header for header, _ in sent] == ["Bearer hatch_refresh:raw-r"]
 
 
+def test_a_refresh_that_never_reached_the_api_whole_says_so(monkeypatch):
+    # urllib raises URLError only while connecting and sending: nothing used the token, so it can go again.
+    calls = []
+
+    def fake_open(req, timeout):
+        calls.append(1)
+        raise muse_api.urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)
+    assert calls == [1]   # one attempt: a refresh is never sent again within a call
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("timed out"), ConnectionResetError(54, "reset"),
+                                     http.client.RemoteDisconnected("closed")])
+def test_a_refresh_with_no_answer_after_it_went_may_have_rotated(monkeypatch, failure):
+    # Raised while waiting for the answer: the API may have rotated the pair, and its answer is lost.
+    calls = []
+
+    def fake_open(req, timeout):
+        calls.append(1)
+        raise failure
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, muse_api.NO_ANSWER)
+    assert calls == [1]
+
+
+def test_a_200_without_tokens_may_have_rotated(monkeypatch):
+    monkeypatch.setattr(muse_api, "_open", lambda req, timeout: io.BytesIO(b'{"payload": {}}'))
+    assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, muse_api.NO_ANSWER)
+
+
+@pytest.mark.parametrize("status, rotated", [
+    (None, False), (307, False), (400, False), (403, False), (429, False), (503, False),
+    (muse_api.NO_ANSWER, True), (500, True), (502, True), (504, True),
+])
+def test_which_failed_refreshes_may_have_rotated_the_pair(status, rotated):
+    assert muse_api.may_have_rotated(status) is rotated
+
+
 def test_a_rejected_refresh_reports_401(monkeypatch):
     def fake_open(req, timeout):
         raise muse_api.urllib.error.HTTPError(req.full_url, 401, "", {}, io.BytesIO(b""))
@@ -77,7 +118,8 @@ def test_short_http_body_is_a_retryable_failure(monkeypatch, operation):
     if operation == "fetch":
         assert muse_api.fetch_vms_with_status("a") == ([], None)
     else:
-        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)
+        # The answer to a refresh that went: the API may have rotated the pair (muse_api.may_have_rotated()).
+        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, muse_api.NO_ANSWER)
 
 
 @pytest.mark.parametrize("operation", ["fetch", "refresh"])
@@ -93,7 +135,8 @@ def test_invalid_response_encoding_is_a_retryable_failure(monkeypatch, operation
     if operation == "fetch":
         assert muse_api.fetch_vms_with_status("a") == ([], None)
     else:
-        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)
+        # The answer to a refresh that went: the API may have rotated the pair (muse_api.may_have_rotated()).
+        assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, muse_api.NO_ANSWER)
 
 
 def test_wake_names_the_vm_with_the_device_token(monkeypatch):

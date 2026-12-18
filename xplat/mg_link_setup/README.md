@@ -90,7 +90,7 @@ measured 403 B and 1,396 B).
 
 **RAM**
 
-| | Bytes |
+| Allocation | Bytes |
 |---|---|
 | `mgls_t` (permanent) | 44 on rv32 / Cortex-M (48 with `MGLS_ENABLE_WIFI`) |
 | `mgtp_t` (permanent, or per connection) | 40 |

@@ -94,7 +94,7 @@ void led_status_show_animation(void) {
     s_animation++;
 }
 
-bool muse_hatch_turn_caption(size_t played, char *out, size_t cap) {
+bool muse_chat_turn_caption(size_t played, char *out, size_t cap) {
     if (!s_reply) return false;
     bool more = s_reply_more && played >= VOICE_MIC_RATE / 10;
     snprintf(out, cap, "%s", more ? s_reply_more : s_reply);

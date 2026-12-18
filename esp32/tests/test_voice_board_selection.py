@@ -28,12 +28,14 @@ PRODUCT_SOURCES = {
     "VOICE_PE": "voice_board.c",
     "RESPEAKER_LITE": "voice_board_respeaker_lite.c",
     "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
+    "SATELLITE1": "voice_board_satellite1.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
 }
 PRODUCT_STATUS = {
     "VOICE_PE": "VOICE_RING",
     "RESPEAKER_LITE": "RESPEAKER_LITE",
     "RESPEAKER_XVF3800": "NONE",
+    "SATELLITE1": "SATELLITE1",
     "WAVESHARE_154G": "WAVESHARE_EPD154G",
 }
 
@@ -103,6 +105,10 @@ class VoiceBoardSelectionTests(unittest.TestCase):
             for status in (None, "VOICE_RING", "RESPEAKER_LITE")
         ]
         cases += [
+            ("SATELLITE1", status)
+            for status in (None, "NONE", "VOICE_RING", "RESPEAKER_LITE")
+        ]
+        cases += [
             ("WAVESHARE_154G", status)
             for status in (None, "NONE", "VOICE_RING", "RESPEAKER_LITE")
         ]
@@ -146,6 +152,15 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         self.assertEqual(config_boards, set(PRODUCT_SOURCES) | {"UNSPECIFIED"})
         self.assertEqual(selector_boards, set(PRODUCT_SOURCES))
 
+    def test_satellite1_prefers_psram_for_wifi_and_lwip(self):
+        # Pairing died at stage 'vm': the HTTPS request to Muse's VM failed
+        # with mbedtls_ssl_setup -0x008D (out of memory) while the internal
+        # heap sat at 0K — the Wi-Fi driver's heap and lwIP's pools ate the
+        # last of it. The TLS buffers themselves are already in PSRAM, so
+        # the overlay has to move the Wi-Fi/lwIP heap there too.
+        text = (ROOT / "devices" / "sdkconfig.satellite1").read_text()
+        self.assertIn("CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y\n", text)
+
     def test_board_helper_syntax_usage_and_real_command_wiring(self):
         helper = ROOT / "tools" / "board.sh"
         subprocess.run(["bash", "-n", str(helper)], check=True, timeout=10)
@@ -164,6 +179,7 @@ class VoiceBoardSelectionTests(unittest.TestCase):
                 "home-assistant-voice",
                 "seeed-respeaker-lite",
                 "seeed-respeaker-xvf3800",
+                "satellite1",
             ):
                 with self.subTest(board=board):
                     self.assertIn(board, usage.stdout)

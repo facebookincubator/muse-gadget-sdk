@@ -100,6 +100,11 @@ def send(board, data, put=None, install=None, file=None):
     """Uploads data; then runs it, or with put writes it to that path on the VM, or with
     install ("[ID[:ICON:COLOR]] [NAME]") installs it, or with file keeps it as that file
     on the gadget."""
+    # Each name ends up in one console line: refuse a line break in it before anything is uploaded (the board
+    # would take what follows it as a command of its own; Board.write_line refuses it too, but only at the end).
+    for name in (put, install, file):
+        if name and ("\r" in name or "\n" in name):
+            raise BoardError("%r has a line break, which the console would take as two commands" % name)
     text = base64.b64encode(data).decode()
     f = command(board, "app.begin")
     if not f.get("ok"):

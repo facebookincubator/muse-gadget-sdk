@@ -287,6 +287,61 @@ test("a board without the console times out, closes the port and changes nothing
   assert.deepEqual(port.commands, [">status"]);
 });
 
+// A clock whose timers fire a millisecond before the time they were set for, as a busy runner's can: each timer
+// longer than 1 ms moves Date.now() on by its delay less 1 ms (a 1 ms one by 1 ms), then fires on the next turn of
+// the event loop.
+async function withEarlyTimers(fn) {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  let now = realNow();
+  Date.now = () => now;
+  globalThis.setTimeout = (callback, ms = 0, ...args) =>
+    realSetTimeout(() => { now += ms > 1 ? ms - 1 : 1; callback(...args); }, 0);
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+  }
+}
+
+test("a timer that fires early never sends another status query", async () => {
+  await withEarlyTimers(async () => {
+    const port = new Port();
+    port.onWrite = () => {};
+    const session = new DeviceSettingsSession(port);
+    await assert.rejects(session.connect({ readyTimeout: 20 }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(port.commands, [">status"]);
+  });
+});
+
+test("status goes once per 2.5 s of the wait, and a board that answers a later one connects", async () => {
+  await withEarlyTimers(async () => {
+    const silent = new Port();
+    silent.onWrite = () => {};
+    await assert.rejects(new DeviceSettingsSession(silent).connect({ readyTimeout: 6000 }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(silent.commands, [">status", ">status", ">status"]);
+    // Opening restarted this one: it answers only the second query.
+    const restarted = new Port();
+    restarted.onWrite = (command) => (restarted.commands.length >= 2 ? restarted.status() : undefined);
+    const session = new DeviceSettingsSession(restarted);
+    const status = await session.connect({ readyTimeout: 6000 });
+    assert.equal(status.board, restarted.state.board);
+    assert.deepEqual(restarted.commands, [">status", ">status"]);
+    await session.close();
+  });
+});
+
+test("a wait that isn't a positive number sends one query and gives up", { timeout: 5000 }, async () => {
+  for (const readyTimeout of [NaN, 0, -1]) {
+    const port = new Port();
+    port.onWrite = () => {};
+    const session = new DeviceSettingsSession(port);
+    await assert.rejects(session.connect({ readyTimeout }), { code: "CONNECT_TIMEOUT" });
+    assert.deepEqual(port.commands, [">status"], String(readyTimeout));
+  }
+});
+
 test("bad status lines are rejected", () => {
   assert.equal(parseStatus("some log"), null);
   assert.throws(() => parseStatus("@status {bad}"), { code: "STATUS" });

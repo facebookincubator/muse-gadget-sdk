@@ -491,6 +491,9 @@ jobs:
           - board: muse-lilygo-t-embed-cc1101
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
+          - board: muse-m5stack-cardputer-v11
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11"
           # The opt-in CJK caption font (sdkconfig.muse-cjk and -cjk-noto): Unifont
           # on an LVGL board, Noto on an LVGL board, and the e-paper UI, which
           # keeps Unifont under the Noto overlay.
@@ -506,6 +509,9 @@ jobs:
           - board: reterminal-e1002-daily
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
+          - board: satellite1
+            target: esp32s3
+            overlays: ";devices/sdkconfig.satellite1"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
@@ -628,7 +634,7 @@ jobs:
 
   # The web flasher: a page on GitHub Pages that flashes the boards in
   # web-flasher/boards.json from Chrome or Edge over Web Serial (ESP Web Tools).
-  # PRs assemble it to check it; runs on main (a push or a dispatch) deploy it.
+  # PRs assemble it to check it; runs on main (a push or a dispatch) of the public repository deploy it.
   web-flasher:
     name: Assemble web flasher
     needs: build
@@ -668,7 +674,11 @@ jobs:
   deploy-web-flasher:
     name: Deploy web flasher
     needs: web-flasher
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    # Only the public repository publishes the flasher: a fork or a private copy of it never deploys its firmware
+    # to Pages (a private repository's site can still be public).
+    if: >-
+      github.repository == 'facebookincubator/muse-gadget-sdk' && !github.event.repository.private &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
