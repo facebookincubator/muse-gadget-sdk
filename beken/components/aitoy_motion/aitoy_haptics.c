@@ -24,7 +24,10 @@
  * Safety: the core refuses an on step over 500 ms and keeps both duty budgets (5 s in 10 s, 20 s a minute);
  * here the PWM duty never passes AH_DUTY_MAX_PCT (70 %: LDO_3V3 also feeds the panels) and a one-shot timer
  * turns the motor off 600 ms after an on step nothing ended (a stalled task can't leave it running).
- * Every core call is under mg_lock, as on the ESP32: the statuses go out through mg_proto.
+ * Every core call is under mg_lock, as on the ESP32: the statuses go out through mg_proto. The safety stop runs on
+ * the timer task, which never waits for mg_lock (the progress watchdog ticks on that task, and a step that starts
+ * or stops the timer under mg_lock waits on that task's queue): the motor and what it was last told (s_motor)
+ * change together under s_motor_lock instead, which both sides hold only for the PWM write.
  */
 #include <stdio.h>
 #include <string.h>
@@ -67,7 +70,7 @@ static const mgh_caps_t s_caps = {
 static mgh_t s_mgh;
 static mght_t s_mght;
 static bool s_ready, s_pwm_ok;
-static volatile bool s_motor;           /* what the motor was last told */
+static volatile bool s_motor;           /* what the motor was last told: written with the motor, under s_motor_lock */
 static uint8_t s_strength;              /* the playing pattern's, 0-100 */
 static uint8_t s_pending;               /* the strength of the request about to play */
 static uint16_t s_played_seen;
@@ -79,31 +82,44 @@ static volatile uint32_t s_safety_trips;
 
 /* ---- the motor ------------------------------------------------------------------ */
 
+/* Under s_motor_lock: the motor and s_motor change together. Were a safety stop to cross a step's start between the
+ * two, the motor would run on with s_motor false, and nothing would end that: the step's end would find nothing to
+ * change, and the safety stop would take the motor for off. */
 static void motor_write(bool on, uint8_t strength)
 {
+	s_motor = on;
 	if (!s_pwm_ok) {
 		return;
 	}
 	pwm_period_duty_config_t c = {0};
 	c.period_cycle = MOTOR_PERIOD;
 	c.duty_cycle = on ? MOTOR_PERIOD * ah_duty_pct(strength) / 100u : 0;   /* 0: the pin is driven low */
-	rtos_lock_mutex(&s_motor_lock);
 	bk_pwm_set_period_duty(MOTOR_PWM, &c);
 	bk_pwm_start(MOTOR_PWM);
+}
+
+static void motor_off(void)
+{
+	rtos_lock_mutex(&s_motor_lock);
+	motor_write(false, 0);
 	rtos_unlock_mutex(&s_motor_lock);
 }
 
+/* On the timer task. */
 static void safety_cb(void *l, void *r)
 {
 	(void)l;
 	(void)r;
-	if (!s_motor) {
-		return;
+	rtos_lock_mutex(&s_motor_lock);
+	bool stopped = s_motor;
+	if (stopped) {
+		motor_write(false, 0);   /* whatever the core thinks: its next tick catches up */
+		s_safety_trips++;
 	}
-	motor_write(false, 0);   /* whatever the core thinks: its next tick catches up */
-	s_motor = false;
-	s_safety_trips++;
-	SAY("@vib safety stop: on %u ms with no step end\r\n", (unsigned)SAFETY_MS);
+	rtos_unlock_mutex(&s_motor_lock);
+	if (stopped) {
+		SAY("@vib safety stop: on %u ms with no step end\r\n", (unsigned)SAFETY_MS);
+	}
 }
 
 /* ---- the core's board side (mg_ble.c's, on this board) ---------------------------- */
@@ -150,11 +166,15 @@ static void haptic_drive(uint32_t next_ms)
 	if (started) {
 		s_strength = s_pending;
 	}
+	rtos_lock_mutex(&s_motor_lock);
 	/* a new on step (or a new pattern mid-step) renews the safety stop too */
 	bool renew = on && s_motor && (started || s_mgh.step != s_step_seen);
-	if (on != s_motor || renew) {
-		s_motor = on;
+	bool change = on != s_motor || renew;
+	if (change) {
 		motor_write(on, s_strength);
+	}
+	rtos_unlock_mutex(&s_motor_lock);
+	if (change) {   /* outside the lock: the timer task takes these, and may be waiting for the lock itself */
 		if (on) {
 			rtos_oneshot_reload_timer(&s_safety);
 		} else {
@@ -535,7 +555,7 @@ void aitoy_haptics_all_off(void)
 	haptic_send(s, mgh_interrupt(&s_mgh, mg_haptic_reason_none, now, s));
 	haptic_drive(0);
 	mg_unlock();
-	motor_write(false, 0);
+	motor_off();
 	s_ready = false;   /* nothing starts again before the deep sleep */
 }
 
@@ -554,7 +574,7 @@ int aitoy_haptics_init(void)
 		return -2;
 	}
 	bk_gpio_disable_pull(MOTOR_GPIO);   /* R53 10K holds Q2's base low; the driver's pull-up would fight it */
-	motor_write(false, 0);
+	motor_off();
 	if (rtos_init_oneshot_timer(&s_safety, SAFETY_MS, safety_cb, NULL, NULL) != BK_OK) {
 		return -3;
 	}

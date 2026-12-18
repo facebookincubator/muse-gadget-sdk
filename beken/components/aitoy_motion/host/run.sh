@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Host checks for components/aitoy_motion/core, the power off across an owner change (test_power.c) and the axis map
-# words across one (test_motion.c), under ASan/UBSan where they run
+# Host checks for components/aitoy_motion/core, the power off across an owner change (test_power.c), the axis map
+# words across one (test_motion.c) and the vibration motor against its safety stop (test_haptics.c), under ASan/UBSan
+# where they run
 # here: a probe is built and run first, and a sanitizer that can't run says so
 # and the checks run without it (SAN= turns them off, or sets other flags).
 #
@@ -63,3 +64,14 @@ $cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter $san -I"$here/
 	-I"$xp/libsbc/include" -I"$xp/lc3fx/include" -I"$here/../../../../protocols" "$here/test_motion.c" \
 	"$here/../core/aitoy_motion_core.c" -lm -o "$out/test_motion"
 "$out/test_motion"
+# the motor against its safety stop (aitoy_haptics.c over the haptics core, its OS layer and PWM from stub_haptics/)
+# shellcheck disable=SC2086
+$cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter $san -I"$here/stub_haptics" -I"$here/stub" \
+	-I"$here/.." -I"$here/../include" -I"$here/../core" -I"$here/../../aitoy_ui/include" \
+	-I"$here/../../muse_gadget/include" -I"$here/../../muse_gadget" -I"$here/../../muse_gadget/compat" \
+	-I"$here/../../muse_gadget/host/store/stub" -I"$ble" -I"$ble/include" -I"$ble/smp" -I"$ble/haptics" -I"$ble/seal" \
+	-I"$here/../../../../esp32/components/muse_vstream/include" -I"$xp/mg_device_session/include" \
+	-I"$xp/libsbc/include" -I"$xp/lc3fx/include" -I"$here/../../../../protocols" "$here/test_haptics.c" \
+	"$here/../core/aitoy_motion_core.c" "$ble/haptics/mg_haptics.c" "$ble/haptics/mg_haptic_test.c" -lm \
+	-o "$out/test_haptics"
+"$out/test_haptics"
