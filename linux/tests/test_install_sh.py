@@ -2096,6 +2096,37 @@ def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     assert "rc-service" not in out
 
 
+@pytest.mark.parametrize("original", ["[GATT]\nExchangeMTU = 517\n", "", None])
+def test_bluez_keeps_the_first_main_conf_backup(tmp_path, original):
+    conf = tmp_path / "main.conf"
+    backup = tmp_path / "main.conf.pre-musegadget"
+    if original is not None:
+        conf.write_text(original)
+        conf.chmod(0o640)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ false; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+"""
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "ExchangeMTU = 256" in conf.read_text()
+    if original is None:
+        assert not backup.exists()
+        return
+    assert backup.read_text() == original
+    assert backup.stat().st_mode & 0o777 == 0o640
+    conf.write_text("[General]\nName = updated\n[GATT]\nExchangeMTU = 512\n")
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "Name = updated" in conf.read_text()
+    assert "ExchangeMTU = 256" in conf.read_text()
+    assert backup.read_text() == original
+
+
 # --- BlueZ on dinit ------------------------------------------------------------
 
 DINIT_BLUETOOTHD = """type = process
