@@ -4,7 +4,7 @@ Guidance for anyone reviewing a pull request here, human or automated. Keep revi
 
 ## Scope first
 
-- If a PR is clearly out of scope for this repository (ESP32, Linux, and Zephyr SDKs, `xplat/`, web flasher, test apps, protocols, and skills), say so at the top and keep the rest short.
+- If a PR is clearly out of scope for this repository (ESP32, Linux, and Zephyr SDKs, `xplat/`, `android/lc3-kotlin`, Android/iOS test apps, `avatar_pixel/`, `web-flasher/`, `protocols/`, `skills/`, `tools/`, and `.github/`), say so at the top and keep the rest short.
 
 ## What blocks a merge
 
@@ -20,12 +20,13 @@ Guidance for anyone reviewing a pull request here, human or automated. Keep revi
 
 ## Skip what CI already checks
 
-Don't re-run or re-litigate checks covered by `.github/workflows/`:
+Don't re-run or re-litigate checks covered by `.github/workflows/` — when that workflow ran and passed at the PR head (`avatar-pixel.yml`, `lc3-kotlin.yml`, and `xplat.yml` are path-filtered). Always review changes to workflows, tests, or checkers themselves:
 
 - ESP32 board-matrix firmware builds, host tests, UI simulator (Linux with sanitizers, macOS), Android/iOS test app host tests, and web flasher assembly (`esp32.yml`).
 - Linux client `pytest` suite (Python 3.9 and latest, installer, wake-word) and `shellcheck` on `linux/install.sh` (`linux.yml`).
-- Zephyr host C tests (`zephyr.yml`), `xplat` library and codec host/target/fuzz tests with `-Werror` and ASan/UBSan (`xplat-libraries.yml`, `xplat.yml`), and `android/lc3-kotlin` conformance tests (`lc3-kotlin.yml`).
-- Web flasher Node tests and vendored package checks (`web-flasher-tests.yml`), `avatar_pixel` `black`/`flake8`/tests (`avatar-pixel.yml`), and credential prefix checks via `tools/check_token_prefixes.py` (`token-prefixes.yml`).
+- Zephyr host C tests (`zephyr.yml`), `xplat` library host tests with `-Werror` and ASan/UBSan (`xplat-libraries.yml`), and `android/lc3-kotlin` conformance tests (`lc3-kotlin.yml`).
+- `xplat` audio codecs (`liblc3`/`lc3fx`/`libsbc`): host tests and decoder fuzzing under ASan/UBSan, plus compile-only Arm/RISC-V target builds (`xplat.yml`); video decoders (`tinyh264`, `libvpx_vp8`) get compile-only target builds there, not host or fuzz sanitizer runs.
+- Web flasher Node tests and vendored package checks (`web-flasher-tests.yml`), `avatar_pixel` `black`/`flake8`/tests (`avatar-pixel.yml`), and identifier/file-name naming lint via `tools/check_token_prefixes.py` (`token-prefixes.yml` — skips string literals and Markdown; not a secret scanner).
 
 ## Nits
 
