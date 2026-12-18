@@ -119,6 +119,8 @@ void muse_state_caption_shown(void);
 /* Whether the line's caption is an owner's (set_caption_owned): one that
  * must stay on show, which research activity never covers. */
 bool muse_state_caption_is_owned(void);
+/* How many times a caption has been written, the same text included. */
+uint32_t muse_state_caption_writes(void);
 
 /*
  * What Muse itself is doing, from the chat stream's agent.status: the face

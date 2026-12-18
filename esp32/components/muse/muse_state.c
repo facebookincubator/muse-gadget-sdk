@@ -55,6 +55,7 @@ static uint32_t s_caption_version;   /* the UI's redraws: only a change of text 
 /* The owned caption's token (muse_state_set_caption_owned), until any other
  * caption is set, the same text or a hint too; 0: none (s_lock). */
 static uint32_t s_caption_owner, s_caption_owners;
+static volatile uint32_t s_caption_writes; /* every caption write, the same text included */
 static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none running */
 static volatile int64_t s_hint_dur_us;     /* a hint not yet pulled by a display: its stay, once pulled */
 static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
@@ -169,6 +170,7 @@ static uint32_t set_caption(int64_t dur_us, bool owned, const char *fmt, va_list
     xSemaphoreTake(s_format_lock, portMAX_DELAY);
     format_caption(fmt, ap);
     portENTER_CRITICAL(&s_lock);
+    s_caption_writes++;
     if (strcmp(s_caption_buf, s_caption) != 0) {
         memcpy(s_caption, s_caption_buf, sizeof(s_caption));
         s_caption_version++;
@@ -269,6 +271,16 @@ void muse_state_caption_shown(void)
     }
     s_hint_dur_us = 0;
     portEXIT_CRITICAL(&s_lock);
+}
+
+/* How many times a caption has been written, the same text included: a
+ * repeated write is news (the user asked again) even when nothing redraws. */
+uint32_t muse_state_caption_writes(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t n = s_caption_writes;
+    portEXIT_CRITICAL(&s_lock);
+    return n;
 }
 
 /* Whether the line's caption is an owner's (muse_state_set_caption_owned):

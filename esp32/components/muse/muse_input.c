@@ -462,7 +462,7 @@ static void power_off(void)
     ESP_LOGE(TAG, "power-off failed (%s)", esp_err_to_name(err));
     muse_voice_cancel_shutdown();
     muse_state_set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("Couldn't power off");
+    (void)muse_state_set_caption_owned("Couldn't power off");   /* a failure research never covers */
 }
 
 static void restart(void)

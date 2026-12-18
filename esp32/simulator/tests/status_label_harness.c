@@ -83,6 +83,21 @@ static void check_local_caption_priority(void)
     assert(muse_state_replace_caption(t, ""));
     update_status(MUSE_MODE_IDLE, 5.5f);
     assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+    /* A caption already on the line when research began is covered, but asking
+     * for it AGAIN (the same bytes: a repeated wheel turn) is news and takes
+     * the line back. */
+    show_ready();
+    muse_state_set_caption("No reply yet");
+    update_status(MUSE_MODE_IDLE, 6.0f);
+    muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
+    update_status(MUSE_MODE_IDLE, 6.5f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+    muse_state_set_caption("No reply yet");
+    update_status(MUSE_MODE_IDLE, 7.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "No reply yet"));
+    muse_state_set_caption("%s", "");
+    update_status(MUSE_MODE_IDLE, 7.5f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
 }
 
 static void show_ready(void)

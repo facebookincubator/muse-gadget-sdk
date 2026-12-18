@@ -3859,7 +3859,8 @@ static void update_chrome(float now)
             .token = muse_link_token_stored(),
             .talks = mic,
             .on_show = (!s_tv || lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face)) &&
-                       !muse_passcode_ui_covering() && !(s_image_dsc.data && !image_held_off()),
+                       !muse_passcode_ui_covering() && !muse_options_ui_open() &&
+                       !(s_image_dsc.data && !image_held_off()),
             .name = b.name,
         };
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -4185,8 +4186,8 @@ static void update_status(muse_mode_t mode, float now)
      * disconnects); anything written while it shows - a board's own warning,
      * a hint, a reply, review - takes the line at once. */
     static bool was_activity;
-    static bool s_covering;              /* activity covers (or covered) the line this busy phase */
-    static uint32_t s_covered_version;   /* the caption version it covers */
+    static bool s_covering;             /* activity covers (or covered) the line this busy phase */
+    static uint32_t s_covered_writes;   /* the caption write count it covers (a repeated write is news) */
     bool busy_line = presence == MUSE_PRESENCE_BUSY && !s_home && answer < 0 &&
                      !muse_passcode_ui_locked_face() && !muse_state_hint_pending() &&
                      !muse_state_caption_is_owned();
@@ -4194,9 +4195,9 @@ static void update_status(muse_mode_t mode, float now)
         s_covering = false;
     } else if (!s_covering) {
         s_covering = true;
-        s_covered_version = s_caption_version;
+        s_covered_writes = muse_state_caption_writes();
     }
-    bool activity = busy_line && (!caption[0] || s_caption_version == s_covered_version);
+    bool activity = busy_line && (!caption[0] || muse_state_caption_writes() == s_covered_writes);
     if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
     if (activity != was_activity || (activity && presence_changed)) fresh = true;
     was_activity = activity;
