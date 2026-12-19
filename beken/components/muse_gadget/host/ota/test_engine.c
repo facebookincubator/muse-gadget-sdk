@@ -505,6 +505,79 @@ static void test_flash_faults(void)
 	free(raw.p);
 }
 
+/* The writer's pacing: each sector it stores is one burst of flash requests (512 bytes each, as the board's flash
+ * client sends them) that ends in one pause (SECTOR_PAUSE_MS, 2 ms), so no two sectors' requests run back to back.
+ * Into a blank partition the erased check reads the whole sector (8 requests), then the program (8) and the read-back
+ * (8); into one an earlier package left dirty the check stops at its first request, then the erase. The package
+ * written that way installs. */
+static void test_pacing(void)
+{
+	blob_t pkg = load("large.rbl"), raw = load("large.bin");
+	for (int dirty = 0; dirty < 2; dirty++) {
+		const char *what = dirty ? "dirty partition" : "blank partition";
+		uint32_t resume = 0, sectors = 0, off_pace = 0;
+		sim_req_t sum = {0}, first = {0}, full = {0};
+		boot_factory();
+		if (dirty) {
+			memset(sim_flash + CONFIG_OTA_PARTITION_OFFSET + 4096, 0x00, CONFIG_OTA_PARTITION_SIZE - 4096);
+		}
+		env_from(&raw);
+		CHECK(be->begin(NULL, pkg.n, &resume) == MG_SMP_EOK, "%s: begin", what);
+		for (uint32_t off = 0; off < pkg.n; off += 4096) {
+			uint32_t k = pkg.n - off < 4096 ? pkg.n - off : 4096, req = (k + 511) / 512;
+			sim_req_reset();
+			CHECK(be->write(NULL, off, pkg.p + off, k) == MG_SMP_EOK, "%s: write at %u", what, off);
+			sim_req_t q = sim_req();
+			if (!off) {
+				first = q;   /* the first sector stays in RAM until the commit */
+				continue;
+			}
+			if (off == 4096) {
+				full = q;
+			}
+			if (q.reads != (dirty ? 1u : 8u) + req || q.programs != req || q.erases != (unsigned)dirty ||
+			    q.pauses != 1 || q.pause_ms != 2 || !q.last_pause) {
+				if (!off_pace) {
+					printf("  %s, sector at %u: %u read, %u program, %u erase requests, %u pauses (%u ms), "
+					       "last a pause %d\n", what, off, q.reads, q.programs, q.erases, q.pauses, q.pause_ms,
+					       q.last_pause);
+				}
+				off_pace++;
+			}
+			sectors++;
+			sum.reads += q.reads;
+			sum.programs += q.programs;
+			sum.erases += q.erases;
+			sum.pause_ms += q.pause_ms;
+		}
+		CHECK(!first.reads && !first.programs && !first.erases && !first.pauses, "%s: the first sector stays in RAM",
+		      what);
+		CHECK(off_pace == 0, "%s: %u of %u sectors not one burst of %s requests ending in one 2 ms pause", what,
+		      off_pace, sectors, dirty ? "1 + 8 read, 1 erase, 8 program" : "8 + 8 read, 8 program");
+		printf("  pacing %s: per 4 KiB sector %u read, %u program and %u erase requests, then a %u ms pause; %u "
+		       "sectors stored: %u requests, %u ms of pauses over %u bytes\n", what, full.reads, full.programs,
+		       full.erases, full.pause_ms, sectors, sum.reads + sum.programs + sum.erases, sum.pause_ms, pkg.n);
+		g_done = 1000;
+		int rc = be->finish(NULL);
+		while (rc == MG_SMP_PENDING && mg_bk_ota_service()) {
+		}
+		if (rc == MG_SMP_PENDING) {
+			rc = g_done;
+		}
+		memset(g_rec, 0, sizeof(g_rec));
+		memcpy(g_rec, "MGS1", 4);
+		g_rec[4] = 1;
+		CHECK(rc == MG_SMP_EOK && mg_bk_ota_record_put(NULL, 0, g_rec, sizeof(g_rec)) == MG_SMP_EOK &&
+			      be->commit(NULL, true) == MG_SMP_EOK,
+		      "%s: verified and marked (%d)", what, rc);
+		int b = reboot(-1);
+		CHECK(b == BL_INSTALLED && installed(&raw) && sim_bad_programs() == 0 && sim_violations() == 0,
+		      "%s: installs (%s)", what, sim_bl_name(b));
+	}
+	free(pkg.p);
+	free(raw.p);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -551,6 +624,7 @@ int main(int argc, char **argv)
 	test_envelope_id();
 	test_memory();
 	test_flash_faults();
+	test_pacing();
 	sweep("new.rbl", "new.bin", 21);
 	sweep("tiny.rbl", "tiny.bin", 22);
 	sweep("aligned.rbl", "aligned.bin", 0);

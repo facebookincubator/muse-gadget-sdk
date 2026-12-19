@@ -2516,6 +2516,7 @@ static void prompt_press_after_shown(void)
  * up_seq (mg_bk_board.c on_key). Samples every 5 ms. ---- */
 enum { KEY_S1 = 1 << AITOY_KEY_S1, KEY_S2 = 1 << AITOY_KEY_S2, KEY_S3 = 1 << AITOY_KEY_S3 };
 static int key_took;          /* the last press: 1 Link setup's, 0 the firmware's (talk, volume), -1 none since */
+static int key_presses;       /* presses since keys_start */
 static bool show_due, show_zero;   /* aitoy_keys.c's hand-over: a value for the next sample, a 0 among them */
 static uint32_t show_val;
 
@@ -2537,8 +2538,11 @@ static void keys_cb(const aitoy_key_info_t *k, void *arg)
 	if (k->event == AITOY_KEY_DOWN) {
 		int role = k->key == AITOY_KEY_S2 ? MG_BK_KEY_TALK : k->key == AITOY_KEY_S3 ? MG_BK_KEY_CONFIRM : MG_BK_KEY_OTHER;
 		key_took = mg_bk_setup_press(role, k->up_seq);
+		key_presses++;
 	}
 }
+
+static uint64_t word_until[AITOY_KEY_COUNT];   /* the bench build's `key` word's keys (word(), below) */
 
 static void keys_start(uint64_t *t)
 {
@@ -2546,6 +2550,8 @@ static void keys_start(uint64_t *t)
 	show_due = true;   /* the eyes' shown now, to the new debouncer */
 	show_zero = false;
 	key_took = -1;
+	key_presses = 0;
+	memset(word_until, 0, sizeof(word_until));
 	*t = 1000;
 }
 
@@ -2785,6 +2791,114 @@ static void prompt_key_hidden(void)
 	keys_for(&t, 40, 0);
 	aitoy_ui_set_mic(false);
 	mg_bk_setup_disconnected();
+}
+
+/* ---- the bench build's `key` word (ait_keys_word.c, built as a bench build's) as aitoy_keys.c applies it: its keys
+ * added to what the GPIOs read at each sample from the line's time on, so the Lab presses over the cable ---- */
+static void word(uint64_t t, const char *line)
+{
+	char buf[32], reply[128], *argv[4];
+	int argc = 0, k = -1;
+	uint64_t until = 0;
+	snprintf(buf, sizeof(buf), "%s", line);
+	for (char *w = strtok(buf, " "); w && argc < 4; w = strtok(NULL, " ")) {
+		argv[argc++] = w;
+	}
+	int r = ait_keys_word(argc, argv, t, &k, &until, reply, sizeof(reply));
+	if (r != 1) {
+		printf("  %s: %d: %s\n", line, r, reply);
+	}
+	CHECK(r == 1 && k >= 0 && k < AITOY_KEY_COUNT, "the key word's line applied");
+	if (r == 1) {
+		word_until[k] = until;
+	}
+}
+
+/* Samples every 5 ms for ms with only the word's keys down. */
+static void word_for(uint64_t *t, uint32_t ms)
+{
+	for (uint64_t end = *t + ms; *t < end;) {
+		keys_at(t, ait_keys_held(word_until, *t));
+	}
+}
+
+/* The Lab's rows for a pairing prompt back on the eyes, pressed with the `key` word: a re-setup's prompt covered by a
+ * warning (`ui warn`) for its 3 s with no press, then on the lit eyes again, confirms with one `key s3`; S3 held with
+ * `key s3 down` from before the prompt, through the warning and the prompt's return, confirms nothing, nor does its
+ * release (`key s3 up`), and the next `key s3` confirms; a prompt lights a dark screen (`ui screen 0` before it) and
+ * `key s3` confirms it, and `ui screen 0` while it's up doesn't hide it. */
+static void prompt_key_word(void)
+{
+	uint64_t t;
+
+	for (int held = 0; held < 2; held++) {
+		fresh();
+		mgls_credentials_t o = cred_named(K_OLD, "old");
+		CHECK(ls_commit(NULL, &o) == 0 && mg_bk_set_up(), "set up");
+		keys_start(&t);
+		word_for(&t, 100);
+		if (held) {
+			word(t, "key s3 down");
+			word_for(&t, 100);
+			CHECK(key_presses == 1 && key_took == 0, "key s3 down with no prompt: the firmware's press");
+		}
+		CHECK(ph_hello(false) && eyes_show(), "a re-setup's prompt on the lit eyes");
+		word_for(&t, 100);   /* the showing's wake: the baseline, S3 up (or held) there */
+		aitoy_ui_warning("Covered", 3000);   /* ui warn Covered */
+		CHECK(eyes_run(0) > 0 && mg_bk_ui_prompt_shown() == -1, "covered by the warning: hidden");
+		word_for(&t, 2000);
+		CHECK(eyes_run(3000) > 0 && mg_bk_ui_prompt_shown() == 1, "the warning over after 3 s: on the eyes again");
+		word_for(&t, 100);   /* the showing's wake again: a new baseline */
+		int presses = key_presses;
+		if (!held) {
+			t += 2000;   /* the poller asleep until the next line */
+		} else {
+			word_for(&t, 2000);   /* S3 still held: the poller looks every 5 ms */
+			word(t, "key s3 up");
+			word_for(&t, 100);
+			ph_poll();
+			CHECK(key_presses == presses && mgls_confirm_armed(&s_ls) && !s_confirmed,
+			      "held through the warning, then key s3 up: no press, nothing confirmed");
+		}
+		word(t, "key s3");
+		word_for(&t, 300);
+		ph_poll();
+		CHECK(key_presses == presses + 1 && key_took == 1 && !mgls_confirm_armed(&s_ls) && s_confirmed &&
+			      strstr(ph_status(), "pairing_confirmed"),
+		      held ? "then key s3: one press, confirms" : "key s3 after the prompt came back: one press, confirms");
+		mg_bk_setup_disconnected();
+	}
+
+	/* a dark screen: the prompt lights it, and `ui screen 0` while it's up leaves it on the eyes */
+	for (int during = 0; during < 2; during++) {
+		fresh();
+		mgls_credentials_t o = cred_named(K_OLD, "old");
+		CHECK(ls_commit(NULL, &o) == 0 && mg_bk_set_up(), "set up");
+		keys_start(&t);
+		word_for(&t, 100);
+		if (!during) {
+			aitoy_ui_screen(false);   /* ui screen 0 */
+			(void)eyes_run(1000);
+			CHECK(!aitoy_ui_screen_is_on(), "ui screen 0: dark");
+		}
+		CHECK(ph_hello(false) && eyes_show(), during ? "a re-setup's prompt on the lit eyes"
+							     : "a re-setup's prompt lights the dark screen");
+		if (during) {
+			aitoy_ui_screen(false);   /* ui screen 0 */
+			(void)eyes_run(1000);
+			CHECK(mg_bk_ui_prompt_shown() == 1 && aitoy_ui_screen_is_on(), "ui screen 0 under the prompt: still shown");
+		}
+		word_for(&t, 100);
+		t += 2000;
+		word(t, "key s3");
+		word_for(&t, 300);
+		ph_poll();
+		CHECK(key_presses == 1 && key_took == 1 && s_confirmed && strstr(ph_status(), "pairing_confirmed"),
+		      during ? "key s3: confirms" : "key s3 on the prompt that lit the screen: confirms");
+		mg_bk_setup_disconnected();
+		aitoy_ui_screen(true);
+		(void)eyes_run(1000);
+	}
 }
 
 /* The node id the gadget goes by is the one its stored set names (mgls_stored_node_id with the set's flags), never
@@ -3034,6 +3148,7 @@ int main(void)
 	prompt_key_after_shown();
 	prompt_key_resetup();
 	prompt_key_hidden();
+	prompt_key_word();
 	stored_node_id();
 	legacy_set_names_no_id();
 	setup_unreadable_held();

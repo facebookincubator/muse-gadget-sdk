@@ -77,6 +77,8 @@ void *mg_bk_ota_port_alloc(uint32_t n, bool dma);
 void mg_bk_ota_port_free(void *p);
 void mg_bk_ota_port_log(const char *line);
 const mg_bk_image_id_t *mg_bk_ota_port_self(void);
+/* Sleeps this long (the board: rtos_delay_milliseconds): the writer's pause after each sector it stores. */
+void mg_bk_ota_port_pause(uint32_t ms);
 
 /* ---- the engine ---- */
 extern const mg_smp_backend_t mg_bk_ota_backend;

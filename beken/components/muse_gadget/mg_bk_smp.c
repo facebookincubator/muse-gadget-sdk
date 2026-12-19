@@ -147,6 +147,11 @@ void mg_bk_ota_port_log(const char *line)
 	BK_LOGI(TAG, "%s\r\n", line);
 }
 
+void mg_bk_ota_port_pause(uint32_t ms)
+{
+	rtos_delay_milliseconds(ms);   /* outside mg_lock: port_write holds it only around each erase and program */
+}
+
 const mg_bk_image_id_t *mg_bk_ota_port_self(void)
 {
 	return &mg_bk_image_id;

@@ -235,6 +235,19 @@ What the keys do (`on_key()` in `mg_bk_board.c`):
   with a new baseline, so a key held while it was hidden needs a release.
 - A press while a vibration test plays stops the test and does nothing else.
 
+A bench build presses keys over the cable with the `key` word on the wired
+consoles (`ait_keys_word.c`): the poller reads the key down as if its contact
+were closed, through the same 5 ms sampling, debounce and up evidence as a
+finger's press, so the rows above run without a hand.
+
+| Word | What it does |
+|---|---|
+| `key <s1\|s2\|s3> [ms]` | the key down for ms (120 by default, at most 60000), then up: one press, unless shorter than the 20 ms debounce |
+| `key <s1\|s2\|s3> down`, `key <s1\|s2\|s3> up` | the key held down until `up`: hold marks, the 60 s stuck report and a pairing prompt's baseline see it held |
+
+A release build answers `key: a bench build word (tools/build.sh --bench)`
+and reads only the GPIOs.
+
 ## Console words
 
 `ui` on the wired consoles (the UART shell and the USB serial console). The
@@ -257,7 +270,8 @@ answers a bench word with `ui <word> is a bench build word`; the bench build
 | `ui name <AIT1-XXXXXX>`, `ui key <S1\|S2\|S3>` | the name and the confirm key on the screens | bench |
 | `ui batt <pct> [charger]`, `ui vol <0-100>`, `ui wifi <0\|1\|2> [rssi]` | the status line's values | bench |
 | `ui cap <text\|->`, `ui bounce`, `ui hold <power\|reset\|none> [total_ms] [held_ms]` | a caption, the tap bounce, a hold ring | bench |
-| `ui screen <0\|1>`, `ui bright <1-100>` | screen power and backlight brightness | bench |
+| `ui warn <text\|->` | a warning for 3 s, as an update's (over a pair prompt too: it hides it until the warning's gone); `-` takes it down | bench |
+| `ui screen <0\|1>`, `ui bright <1-100>` | screen power (a pair prompt, a warning, the mic dot and the camera indicator keep it on) and backlight brightness | bench |
 | `ui demo` | walks every state, 3.5 s each | bench |
 
 ## API

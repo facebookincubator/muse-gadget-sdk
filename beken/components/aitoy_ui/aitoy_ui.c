@@ -1115,6 +1115,7 @@ static void usage(void)
 	LOGI("ui name <AIT1-XXXXXX>       ui key <S1|S2|S3>\n");
 	LOGI("ui batt <pct> [charger]     ui vol <0-100>\n");
 	LOGI("ui cap <text|->             ui bounce           ui hold <power|reset|none> [total_ms] [held_ms]\n");
+	LOGI("ui warn <text|->            a warning over everything for 3 s (- takes it down)\n");
 	LOGI("ui screen <0|1>             ui bright <1-100>   ui wifi <0|1|2> [rssi]\n");
 	LOGI("ui demo                     walk every state\n");
 #endif
@@ -1173,6 +1174,13 @@ static int bench_word(int argc, char **argv)
 		char buf[64];
 		join_args(buf, sizeof(buf), argc, argv);
 		aitoy_ui_caption(strcmp(buf, "-") ? buf : NULL, 0);
+	} else if (!strcmp(w, "warn")) {
+		char buf[64];
+		join_args(buf, sizeof(buf), argc, argv);
+		if (!buf[0]) {
+			return -1;
+		}
+		aitoy_ui_warning(strcmp(buf, "-") ? buf : NULL, 3000);   /* the update's own length */
 	} else if (!strcmp(w, "bounce")) {
 		aitoy_ui_bounce();
 	} else if (!strcmp(w, "hold")) {
@@ -1213,7 +1221,7 @@ static int bench_console(int argc, char **argv)
  * them, 0 for any other word. */
 static const char *const bench_words[] = {
 	"state", "level", "mic", "link", "name", "key", "batt", "vol", "wifi",
-	"cap", "bounce", "hold", "screen", "bright", "demo",
+	"cap", "warn", "bounce", "hold", "screen", "bright", "demo",
 };
 
 static int bench_console(int argc, char **argv)

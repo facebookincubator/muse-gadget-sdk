@@ -48,6 +48,15 @@ const char *sim_log_find(const char *needle);   /* the first such line, or "" */
 void sim_log_clear(void);
 unsigned sim_bad_programs(void);  /* programs that needed a 0 bit to become 1 (a missing erase) */
 void sim_clear_counters(void);
+/* The requests the board's flash client would send for the engine's flash calls since sim_req_reset() (it sends every
+ * read and program as 512-byte requests, flash_client.c), the writer's pauses (mg_bk_ota_port_pause), and whether the
+ * last of these calls was a pause. */
+typedef struct {
+	unsigned reads, programs, erases, pauses, pause_ms;
+	bool last_pause;
+} sim_req_t;
+void sim_req_reset(void);
+sim_req_t sim_req(void);
 
 /* The bootloader region: a bootloader image with its partition table, CRC-16
  * per 32 bytes as the chip stores it; or the first 0x11000 bytes of a real

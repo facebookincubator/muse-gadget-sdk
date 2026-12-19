@@ -135,7 +135,12 @@ UART download).
   `ota: update refused: the package isn't signed` for no signature block)
   before a byte reaches flash. The rest streams into the ota partition,
   each sector checked erased, programmed and read back (a mismatch gets one
-  more erase and program); the first sector stays in RAM.
+  more erase and program), then a 2 ms pause; the first sector stays in RAM.
+  The pause is for the CP: every flash read and program goes to its flash
+  server as 512-byte requests over the IPC channel Beken's AP-to-CP
+  heartbeat shares, and the CP asserts (`IPC[1]heartbeat timeout`, then
+  `Assert at: mb_ipc_task`) after 6 s without one, so the writer never runs
+  two sectors' requests back to back (about 1 s over a 2 MB package).
 - **Test or confirm write:** the engine runs the bootloader's install in RAM:
   decrypt and inflate (never past the stated size), then the signature with
   this image's key (`ota: update refused: the signature doesn't verify with
@@ -213,7 +218,9 @@ key), and the engine is built with its public half.
   the bootloader never installs anything partial, the old image runs, the
   record is the old one, the new one or absent, never torn, and the next
   update installs; flash that reports success and isn't (erases that do
-  nothing, dropped programs).
+  nothing, dropped programs); the writer's pacing: each sector one burst of
+  flash requests (counted as the board's flash client sends them) ending in
+  one pause, into a blank partition and a dirty one.
 - `test_ota.py`: the SMP core over the engine and the bootloader model,
   driven by the conformance client (`smp/conformance/smplink.py`) through the
   Muse apps' Android and iOS update flows: MTU 23 and 517, resume after a
