@@ -5080,8 +5080,8 @@ extern "C" int64_t muse_session_call_open(bool media, const char *path, const ch
     if (!s_connected) {
         return 0;
     }
-    return open_stream(media ? K_CALL : K_END_CALL, "POST", path, content_type,
-                       media ? "application/x-ndjson" : "application/json", body, end_body);
+    return open_stream_on(true, media ? K_CALL : K_END_CALL, "POST", path, content_type,
+                          media ? "application/x-ndjson" : "application/json", body, end_body);
 }
 
 extern "C" bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool end_body)

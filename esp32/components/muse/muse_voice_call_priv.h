@@ -32,8 +32,8 @@ extern "C" {
 /* The most body one inbound frame can carry (the session's reassembly scratch). */
 #define MUSE_SESSION_FRAME_MAX (64 * 1024)
 
-/* Opens a POST stream: the media (`media`) or an end-call. Returns its id, or
- * 0 if the connection failed. */
+/* Opens a POST stream on the Gadget API (SERVICE_GADGET): the media (`media`)
+ * or an end-call. Returns its id, or 0 if the connection failed. */
 int64_t muse_session_call_open(bool media, const char *path, const char *content_type, const char *body, bool end_body);
 bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool end_body);
 void muse_session_call_reset(int64_t id);

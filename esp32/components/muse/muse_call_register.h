@@ -18,10 +18,10 @@
 
 /*
  * A voice call's hold on the device's commands. Muse takes the device that registered on a call's own connection as
- * the calling device: it reads that registration once, when it admits the call (POST /voice/realtime), to list the
- * device's commands for the call, and Muse's commands during the call go there. The voice session's call runs on its
- * own connection, not Link's, so before the call starts the session opens POST /api/gadget/control there and sends
- * Link's own link.register (same node, commands and metadata), and waits for the answer, at most
+ * the calling device: it reads that registration once, when it admits the call (POST /api/gadget/voice/calls), to
+ * list the device's commands for the call, and Muse's commands during the call go there. The voice session's call
+ * runs on its own connection, not Link's, so before the call starts the session opens POST /api/gadget/control there
+ * and sends Link's own link.register (same node, commands and metadata), and waits for the answer, at most
  * MUSE_CR_REGISTER_WAIT_US from the start's first link.register: registered then, the call lists the device's
  * commands. While the call runs it answers the link.invoke frames that come there.
  *

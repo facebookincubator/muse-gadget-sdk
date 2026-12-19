@@ -2015,8 +2015,7 @@ bool muse_vc_set_admission_kind(const char *kind, const char *timezone)
 {
     const char *k = kind ? kind : "";
     const char *z = timezone ? timezone : "";
-    if (strlen(k) >= sizeof(s_adm_kind) || strlen(z) >= sizeof(s_adm_tz) || !admission_chars(k, false) ||
-        !admission_chars(z, true)) {
+    if ((k[0] && strcmp(k, MUSE_VC_KIND_MCU_WEARABLE)) || strlen(z) >= sizeof(s_adm_tz) || !admission_chars(z, true)) {
         return false;
     }
     memcpy(s_adm_kind, k, strlen(k) + 1);
@@ -2024,21 +2023,45 @@ bool muse_vc_set_admission_kind(const char *kind, const char *timezone)
     return true;
 }
 
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
+bool muse_vc_admission(const char *call_id, bool greeting, char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
-    char dev[MUSE_VC_ID_MAX * 6];
-    if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev))) {
+    if (!muse_vc_json_escape(call_id, id, sizeof(id))) {
         return false;
     }
     /* The kind and the zone hold only characters JSON needn't escape (muse_vc_set_admission_kind). */
     int n = snprintf(out, cap,
                      "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
-                     "%s%s%s%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     "%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s}\n",
                      id, s_adm_kind[0] ? ",\"device\":\"" : "", s_adm_kind, s_adm_kind[0] ? "\"" : "",
-                     dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", s_adm_tz[0] ? ",\"timezone\":\"" : "",
-                     s_adm_tz, s_adm_tz[0] ? "\"" : "", greeting ? "true" : "false", screen ? "" : ",\"screen\":false");
+                     s_adm_tz[0] ? ",\"timezone\":\"" : "", s_adm_tz, s_adm_tz[0] ? "\"" : "",
+                     greeting ? "true" : "false");
     return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_call_path(const char *prefix, const char *call_id, char *out, size_t cap)
+{
+    size_t o = strlen(prefix);
+    if (o >= cap) {
+        return false;
+    }
+    memcpy(out, prefix, o);
+    for (const unsigned char *c = (const unsigned char *)call_id; *c; c++) {
+        bool plain = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+                     *c == '-' || *c == '.' || *c == '_' || *c == '~';
+        if (o + (plain ? 1 : 3) >= cap) {
+            return false;
+        }
+        if (plain) {
+            out[o++] = (char)*c;
+        } else {
+            out[o++] = '%';
+            out[o++] = "0123456789ABCDEF"[*c >> 4];
+            out[o++] = "0123456789ABCDEF"[*c & 15];
+        }
+    }
+    out[o] = '\0';
+    return true;
 }
 
 static bool end_body(const char *call_id, const char *thread_id, int64_t started, int64_t ended_wall_ms, char *out,

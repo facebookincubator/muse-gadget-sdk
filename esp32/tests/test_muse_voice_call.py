@@ -294,50 +294,68 @@ class VoiceCallCore(unittest.TestCase):
                 got = list(struct.unpack('<%dh' % (len(out) // 2), out))
                 self.assertEqual(got, expected, (in_rate, out_rate, piece))
 
+    # The fields POST /api/gadget/voice/calls takes in its admission record; it refuses a call naming any other.
+    GADGET_ADMISSION = {'type', 'call_id', 'call_media_type', 'proactive_greeting_enabled', 'timezone', 'location',
+                        'wakeword_verification_config', 'device'}
+
     def test_admission_record(self):
+        # The Gadget API's record: the device is the connection's (its device key), never named in it.
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
-        record = self.run_mode('admission', call_id, 'gadget-00a1b2', 1, 1)
+        record = self.run_mode('admission', call_id, 1)
         self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
         self.assertEqual(json.loads(record), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': True})
-        self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0, 0)), {
+            'proactive_greeting_enabled': True})
+        self.assertEqual(json.loads(self.run_mode('admission', call_id, 0)), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'proactive_greeting_enabled': False, 'screen': False})
-        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
+            'proactive_greeting_enabled': False})
+        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 0))['call_id'], 'a"b')
+
+    def test_the_calls_paths(self):
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        self.assertEqual(self.run_mode('callpath', call_id, 512).splitlines(), [
+            '/api/gadget/voice/calls?call_id=' + call_id, '/api/gadget/voice/calls/end?call_id=' + call_id])
+        self.assertEqual(self.run_mode('callpath', 'a b&c', 512).splitlines(), [
+            '/api/gadget/voice/calls?call_id=a%20b%26c', '/api/gadget/voice/calls/end?call_id=a%20b%26c'])
+        # One byte short of the end-call's path and its NUL: refused, never cut.
+        end = '/api/gadget/voice/calls/end?call_id=' + call_id
+        self.assertEqual(self.run_mode('callpath', call_id, len(end)).splitlines(),
+                         ['/api/gadget/voice/calls?call_id=' + call_id, '!'])
 
     def test_admission_kind_and_zone(self):
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
         base = {'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-                'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False}
+                'proactive_greeting_enabled': False}
 
         def run(*sets):
-            *oks, record = self.run_mode('admkind', call_id, 'gadget-00a1b2', *sets).splitlines()
+            *oks, record = self.run_mode('admkind', call_id, *sets).splitlines()
             return [ok == '1' for ok in oks], json.loads(record)
 
-        # Set: the record names the kind and the zone, beside the device id.
-        oks, record = run('room-audio', 'America/Los_Angeles')
-        self.assertEqual((oks, record), ([True], {**base, 'device': 'room-audio', 'timezone': 'America/Los_Angeles'}))
-        self.assertEqual(run('room-audio', '-')[1], {**base, 'device': 'room-audio'})
+        # Set: the record names the kind (the one the Gadget API takes) and the zone.
+        oks, record = run('mcu-wearable', 'America/Los_Angeles')
+        self.assertEqual((oks, record), ([True], {**base, 'device': 'mcu-wearable', 'timezone': 'America/Los_Angeles'}))
+        self.assertEqual(run('mcu-wearable', '-')[1], {**base, 'device': 'mcu-wearable'})
         self.assertEqual(run('-', 'Etc/GMT+8')[1], {**base, 'timezone': 'Etc/GMT+8'})
         # Unset again ("" or NULL): the record is the default one, no kind and no zone.
-        self.assertEqual(run('room-audio', 'UTC', '', '')[1], base)
-        self.assertEqual(run('room-audio', 'UTC', '-', '-')[1], base)
-        # Refused values change nothing: the earlier setting stays.
-        for kind, zone in (('Room-Audio', 'UTC'), ('room audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
-                           ('room-audio', 'Europe/Lon"don'), ('room-audio', 'z' * 64), ('room-audio', 'A\\b')):
-            oks, record = run('room-audio', 'UTC', kind, zone)
-            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'room-audio', 'timezone': 'UTC'}),
+        self.assertEqual(run('mcu-wearable', 'UTC', '', '')[1], base)
+        self.assertEqual(run('mcu-wearable', 'UTC', '-', '-')[1], base)
+        # Refused values change nothing: the earlier setting stays. Any other kind is one the Gadget API refuses.
+        for kind, zone in (('room-audio', 'UTC'), ('audio-wearable', 'UTC'), ('app', 'UTC'), ('MCU-wearable', 'UTC'),
+                           ('a"b', 'UTC'), ('k' * 32, 'UTC'), ('mcu-wearable', 'Europe/Lon"don'),
+                           ('mcu-wearable', 'z' * 64), ('mcu-wearable', 'A\\b')):
+            oks, record = run('mcu-wearable', 'UTC', kind, zone)
+            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'mcu-wearable', 'timezone': 'UTC'}),
                              (kind, zone))
-        # The longest of each still fits the record.
-        oks, record = run('k' * 31, 'Z' * 63)
-        self.assertEqual((oks, record['device'], record['timezone']), ([True], 'k' * 31, 'Z' * 63))
+        # The longest zone still fits the record.
+        oks, record = run('mcu-wearable', 'Z' * 63)
+        self.assertEqual((oks, record['device'], record['timezone']), ([True], 'mcu-wearable', 'Z' * 63))
+        self.assertLessEqual(set(record), self.GADGET_ADMISSION)
 
     def test_every_admission_field_is_in_the_protocol_doc(self):
         # protocols/DEVICE.md, "A voice call's admission", names every field a record can carry.
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
-        *_, full = self.run_mode('admkind', call_id, 'gadget-00a1b2', 'room-audio', 'UTC').splitlines()
-        fields = (set(json.loads(full)) | set(json.loads(self.run_mode('admission', call_id, '', 0, 0)))) - {'type'}
+        *_, full = self.run_mode('admkind', call_id, 'mcu-wearable', 'UTC').splitlines()
+        fields = (set(json.loads(full)) | set(json.loads(self.run_mode('admission', call_id, 0)))) - {'type'}
         doc = (ROOT.parent / 'protocols/DEVICE.md').read_text()
         self.assertTrue("## A voice call's admission" in doc, 'protocols/DEVICE.md has no admission section')
         section = doc.split("## A voice call's admission", 1)[1].split('\n## ', 1)[0]
@@ -474,7 +492,7 @@ class VoiceCallSession(unittest.TestCase):
     def check_end_call(self, ops, call_id):
         ends = [o for o in ops if o['op'] == 'end_call']
         self.assertEqual(len(ends), 1)
-        self.assertEqual(ends[0]['path'], '/voice/end-call')
+        self.assertEqual(ends[0]['path'], '/api/gadget/voice/calls/end?call_id=' + call_id)
         self.assertTrue(ends[0]['end'])
         body = json.loads(ends[0]['body'])
         self.assertEqual(body['call_id'], call_id)
@@ -782,17 +800,17 @@ class VoiceCallSession(unittest.TestCase):
         ops = self.run_case('happy')
         media = ops[0]
         self.assertEqual(media['op'], 'media')
-        self.assertTrue(media['path'].startswith('/voice/realtime?call_id='))
+        self.assertTrue(media['path'].startswith('/api/gadget/voice/calls?call_id='))
         call_id = media['path'].split('=', 1)[1]
         self.assertFalse(media['end'])   # the body stays open
         # The admission record, then the capability offer: end_call_stop.
         self.assertTrue(media['body'].endswith('\n') and media['body'].count('\n') == 2)
         first, offer = media['body'].splitlines()
         self.assertEqual(json.loads(offer), {'type': 'hatch.voice.capability.offer', 'end_call_stop': 1})
-        # The whole record: no device class, on every board, and no screen key from a build with a screen.
+        # The whole record: no device class, on every board, and no device: the connection names it.
         self.assertEqual(json.loads(first), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False})
+            'proactive_greeting_enabled': False})
         appends = [o for o in ops if o['op'] == 'send' and o['body']]
         self.assertEqual(len(appends), 25)
         for op in appends:
@@ -809,18 +827,22 @@ class VoiceCallSession(unittest.TestCase):
         self.assertEqual(ops[half], {**ops[half], 'op': 'send', 'id': media['id'], 'end': True, 'body': ''})
         self.assertEqual(len(ops), half + 1)
 
-    def test_a_build_without_a_screen_says_so_at_admission(self):
-        # The Voice PE's build draws on no screen. Link's voice build with a
-        # display backend (the e-paper 1.54G's) has one, as the full UI does.
+    def test_every_build_admits_its_call_with_the_gadget_apis_fields(self):
+        # The Voice PE's build draws on no screen; Link's voice build with a display backend (the e-paper 1.54G's)
+        # has one, as the full UI does. The Gadget API's admission has no screen field: every build's record is the
+        # same, and the call goes on the Gadget API (SERVICE_GADGET, muse_chat_session.cpp).
         voice_pe = ['-I', str(FAKES / 'voice_pe')]
-        for name, config, screen in (('call_voice_pe', voice_pe, {'screen': False}),
-                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {})):
+        for name, config in (('call_voice_pe', voice_pe),
+                             ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'])):
             with self.subTest(name):
                 media = self.run_case('happy', self.build_call(name, *config))[0]
                 call_id = media['path'].split('=', 1)[1]
                 self.assertEqual(json.loads(media['body'].splitlines()[0]), {
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-                    'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
+                    'proactive_greeting_enabled': False})
+        session = (MUSE / 'muse_chat_session.cpp').read_text()
+        opened = session[session.index('extern "C" int64_t muse_session_call_open('):]
+        self.assertIn('open_stream_on(true, media ? K_CALL : K_END_CALL, "POST", path,', opened[:opened.index('\n}\n')])
 
     def test_the_call_waits_for_the_devices_registration_on_its_connection(self):
         ops = self.run_case('register_gate')

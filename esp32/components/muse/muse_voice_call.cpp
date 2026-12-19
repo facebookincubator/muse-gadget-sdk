@@ -106,12 +106,6 @@ static const char *TAG = "muse_call";
 #else
 #define GREETING false
 #endif
-/* The build draws on a screen: the full UI, or one of Link's display backends. */
-#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_DISPLAY
-#define SCREEN true
-#else
-#define SCREEN false
-#endif
 
 /* A start, written by the voice task before it publishes the generation
  * (s_gen) that names it. Only the newest start matters: the session takes
@@ -687,6 +681,16 @@ static void cleanup_failed(int64_t now, const char *why)
 }
 
 /* Sends the pending end-call if the session is connected. */
+/* POST /api/gadget/voice/calls/end?call_id= with its body: the stream, or 0 (not connected, or an id too long). */
+static int64_t end_call_open(const char *call_id, const char *body)
+{
+    char path[sizeof(MUSE_VC_END_CALL_PATH) + 3 * MUSE_VC_CALL_ID_MAX];
+    if (!muse_vc_call_path(MUSE_VC_END_CALL_PATH, call_id, path, sizeof(path))) {
+        return 0;
+    }
+    return muse_session_call_open(false, path, "application/json", body, true);
+}
+
 static void cleanup_send(int64_t now)
 {
     if (!s_cleanup.active || s_cleanup_id) {
@@ -697,7 +701,7 @@ static void cleanup_send(int64_t now)
         return;
     }
     s_cleanup_len = 0;
-    int64_t id = muse_session_call_open(false, "/voice/end-call", "application/json", s_cleanup.body, true);
+    int64_t id = end_call_open(s_cleanup.call_id, s_cleanup.body);
     if (!id) {
         s_cleanup.next_us = now + CLEANUP_IDLE_US;   /* not connected yet */
         return;
@@ -766,7 +770,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
             end_call_settled("body too long");
         } else {
             s_end_len = 0;
-            s_end_id = muse_session_call_open(false, "/voice/end-call", "application/json", body, true);
+            s_end_id = end_call_open(s_call.call_id, body);
             if (!s_end_id) {
                 return false;   /* the connection is gone: the call's kept for the next one */
             }
@@ -1507,13 +1511,12 @@ static bool begin_call(uint32_t gen)
     char id[37];
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
-    const char *device = muse_voice_call_device_id();
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
     const bool greeting = muse_voice_call_greeting();
 #else
     const bool greeting = GREETING;
 #endif
-    if (!muse_vc_admission(id, device ? device : "", greeting, SCREEN, admission, sizeof(admission)) ||
+    if (!muse_vc_admission(id, greeting, admission, sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;
@@ -1566,7 +1569,7 @@ static bool begin_call(uint32_t gen)
         return true;
     }
     char path[96];
-    snprintf(path, sizeof(path), "/voice/realtime?call_id=%s", id);
+    muse_vc_call_path(MUSE_VC_CALL_PATH, id, path, sizeof(path));   /* (a UUID: it fits) */
     s_media_id = muse_session_call_open(true, path, "application/x-ndjson; charset=utf-8", admission, false);
     if (!s_media_id) {
         take(muse_vc_call_lost(&s_call, now));

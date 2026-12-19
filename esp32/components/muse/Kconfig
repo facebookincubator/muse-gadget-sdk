@@ -948,11 +948,12 @@ if MUSE_REALTIME_VOICE
         default "hatch-web"
         help
             Sent as app_id when the voice session connects, which is where
-            Muse's VM takes the app identity for every request on that
-            connection: calls, and voice notes and typed messages too (it
-            drops a per-request x-app-id). A call is refused without one. A
-            positive 64-bit app ID, or "hatch-web", the web app's. Empty
-            sends none. Builds without calls send none either.
+            Muse's VM takes the app identity for the requests on that
+            connection: dictation, voice notes and typed messages (it drops
+            a per-request x-app-id). A call on the Gadget API is the gadget's
+            own app, whatever this says. A positive 64-bit app ID, or
+            "hatch-web", the web app's. Empty sends none. Builds without
+            calls send none either.
 
     config MUSE_REALTIME_VOICE_IDLE_S
         int "Hang up after this many quiet seconds"
