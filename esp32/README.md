@@ -220,6 +220,13 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
+## Wi-Fi setup from a phone
+
+On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+[add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
+Confirm the network name on the gadget before joining. The on-screen
+keyboard remains available.
+
 ## Per-network proxy
 
 For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure

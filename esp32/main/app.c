@@ -6368,15 +6368,64 @@ unsigned app_setup_generation(void) {
     return atomic_load_explicit(&s_setup_gen, memory_order_acquire);
 }
 
-bool app_wifi_nap(void) {
-    if (!operation_gate_take(0, "Muse Wi-Fi nap")) return false;
+static void leave_wifi_locked(void) {
     s_muse_resume_vm = s_muse_resume_vm || noise_ctrl_is_running();
     disconnect_vm_transports();
     wifi_mgr_disconnect();
     s_muse_napping = true;
+}
+
+bool app_wifi_nap(void) {
+    if (!operation_gate_take(0, "Muse Wi-Fi nap")) return false;
+    leave_wifi_locked();
     operation_gate_give();
     return true;
 }
+
+#if CONFIG_MUSE_WIFI_PORTAL
+void app_portal_leave_wifi(void) {
+    leave_wifi_locked();
+}
+
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms) {
+    bool known;
+    wifi_known_auth_t saved;
+    if (!wifi_known_lookup(ssid, &known, &saved)) return PORTAL_STORAGE;
+    wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, *password != 0);
+    // As the keyboard's entry (app_wifi_set_credentials): no password never
+    // replaces a saved password-protected network, and leaves one saved with a
+    // kind this build can't name (never joined) as it is, neither open nor a
+    // guessed kind. A password given saves it anew.
+    if (!*password && known &&
+        (saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE || saved == WIFI_KNOWN_AUTH_UNKNOWN))
+        return PORTAL_FAILED;
+    wifi_known_auth_t auth = *password
+        ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
+        : (saved == WIFI_KNOWN_AUTH_OWE || heard == WIFI_KNOWN_AUTH_OWE ? WIFI_KNOWN_AUTH_OWE : WIFI_KNOWN_AUTH_OPEN);
+    if (muse_portal_cancelled()) return PORTAL_CANCELLED;
+    // Verify association and DHCP before changing NVS. The setup gate keeps
+    // normal joins, reset and BLE provisioning out until the trial finishes.
+    if (!wifi_mgr_connect(ssid, password, auth, timeout_ms)) {
+        wifi_mgr_disconnect();
+        return PORTAL_FAILED;
+    }
+    if (muse_portal_cancelled()) {
+        wifi_mgr_disconnect();
+        return PORTAL_CANCELLED;
+    }
+    if (!remember_joined_wifi(ssid, password, joined_kind(ssid, auth))) {
+        wifi_mgr_disconnect();
+        return PORTAL_STORAGE;
+    }
+    (void)wifi_known_trial_end();
+    persist_connected_wifi_channel();
+    s_muse_napping = false;
+    ui_set_wifi(ssid);
+    ui_set_status("wifi_connected");
+    if (config_is_provisioned()) xSemaphoreGive(s_muse_joined);
+    return PORTAL_SAVED;
+}
+#endif
 #endif  // CONFIG_MUSE_ENABLED
 
 #if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE

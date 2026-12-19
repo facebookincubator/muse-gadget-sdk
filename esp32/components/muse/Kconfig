@@ -1088,6 +1088,18 @@ endif
             the video view closes it. WebAssembly apps select it
             (components/muse_apps).
 
+    config MUSE_WIFI_PORTAL
+        bool "Set up Wi-Fi with a phone"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_STANDALONE
+        depends on ESP_WIFI_SOFTAP_SUPPORT && LWIP_DHCPS && SPIRAM
+        select LV_USE_QRCODE
+        default n
+        help
+            Add an on-demand WPA2 hotspot and local setup page to Wi-Fi
+            settings. Scan a QR code, then enter the network password on
+            the phone. Confirm the network on the gadget before joining.
+            The hotspot closes on submission, exit or after three minutes.
+
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"
         depends on MUSE_ENABLED && SPIRAM && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31) && !MUSE_UI_FREEINK

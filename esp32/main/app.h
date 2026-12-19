@@ -88,6 +88,12 @@ int64_t app_wifi_none_nearby_at(void);
 // Drops the VM session and leaves Wi-Fi, so the radio can sleep;
 // app_wifi_join_saved() brings both back. Returns false when busy.
 bool app_wifi_nap(void);
+#include "muse_wifi_portal.h"
+#if CONFIG_MUSE_WIFI_PORTAL
+// Called by the keeper with the setup gate held through radio restoration.
+void app_portal_leave_wifi(void);
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms);
+#endif
 // The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
 // while one runs, so none lands during or after Reset pairing's erase. Take
 // waits up to wait_ms (never from the NimBLE host); true once held.

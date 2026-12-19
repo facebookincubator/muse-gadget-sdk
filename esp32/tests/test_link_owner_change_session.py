@@ -312,6 +312,10 @@ static void muse_keep_vm_session(void) {
 @KEEP@
 }
 
+static void leave_wifi_locked(void) {
+@LEAVE_WIFI@
+}
+
 static bool app_wifi_nap(void) {
 @NAP@
 }
@@ -468,6 +472,7 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                   .replace("@KEEP@", _function_body(app, "static void muse_keep_vm_session(void) {"))
                   .replace("@SETVM@", _function_body(app, "static void set_vm_with_gate_held(const char *url) {"))
                   .replace("@RESETVM@", _function_body(app, "static void reset_default_vm_with_gate_held(void) {"))
+                  .replace("@LEAVE_WIFI@", _function_body(app, "static void leave_wifi_locked(void) {"))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
         session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))

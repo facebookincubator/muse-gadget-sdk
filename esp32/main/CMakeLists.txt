@@ -247,6 +247,11 @@ idf_component_register(
     REQUIRES ${GADGET_REQUIRES}
 )
 
+if(CONFIG_MUSE_WIFI_PORTAL)
+    target_sources(${COMPONENT_LIB} PRIVATE "wifi_portal.c" "portal_wire.c" "portal_server.c")
+    target_add_binary_data(${COMPONENT_LIB} "wifi_portal.html" TEXT)
+endif()
+
 # Apply only to main; the selected component exports the include directories.
 if(control_component)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
