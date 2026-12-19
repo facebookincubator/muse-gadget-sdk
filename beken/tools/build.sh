@@ -127,7 +127,7 @@ want="#define MG_BK_BUILD_ID 0x${bid}u"
 # GCC takes it from the environment, so one tree always builds the same all-app.bin, byte for byte.
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
 	if [ -n "$repo" ]; then
-		SOURCE_DATE_EPOCH=$(git -C "$repo" log -1 --format=%ct)
+		SOURCE_DATE_EPOCH=$(git -C "$repo" log -1 --no-show-signature --format=%ct)   # log.showSignature adds lines
 	else
 		SOURCE_DATE_EPOCH=$(stat -c %Y "$here/tools/build.sh")
 	fi

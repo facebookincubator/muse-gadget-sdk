@@ -96,6 +96,14 @@ expect "uncommitted changes keep the commit's time" "$src" 1234567890
 g -C "$src" add -A
 commit "$src" 1234567999
 expect "a new commit, its time" "$src" 1234567999
+# A signed commit with log.showSignature on: git log prints the signature's check ("No signature" here, with no
+# allowed signers) before the format line.
+ssh-keygen -q -t ed25519 -N '' -C test -f "$t/key" >/dev/null
+GIT_AUTHOR_DATE="@1234568000 +0000" GIT_COMMITTER_DATE="@1234568000 +0000" g -C "$src" -c gpg.format=ssh \
+	-c user.signingkey="$t/key" commit -q -S --allow-empty -m signed
+g -C "$src" config log.showSignature true
+expect "a signed commit with log.showSignature on, its time" "$src" 1234568000
+g -C "$src" config --unset log.showSignature
 touch -d @1111111111 "$t/archive/beken/tools/build.sh"
 expect "outside a git checkout, build.sh's time" "$t/archive" 1111111111
 expect "outside a git checkout, the caller's value" "$t/archive" 1500000000 SOURCE_DATE_EPOCH=1500000000
