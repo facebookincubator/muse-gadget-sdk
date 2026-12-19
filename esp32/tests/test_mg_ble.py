@@ -247,6 +247,59 @@ int main(void) {
         self.assertEqual(n, "8")
 
 
+class CreditFloorLeavesRoomForAReply(unittest.TestCase):
+    """mg_ble.c's msys floors (op_data_room for held audio, op_credit_room for credits), compiled from the glue itself
+    with the stack's free msys count faked: a credit they let go leaves room for a Control reply after it, held audio
+    they let go leaves room for a credit and a reply (credit still goes while held audio waits), and a credit goes
+    whenever a reply still fits after it. NimBLE holds two msys blocks for each notification until the controller
+    takes it: its data (ble_hs_mbuf_from_flat) and the ATT header ble_att_clt_tx_notify prepends."""
+
+    def test_room_for_a_reply_after_a_credit(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+
+        def fn(head: str) -> str:
+            i = ble.index(head)
+            return ble[i:ble.index("\n}\n", i) + 3]
+        defs = "".join(l + "\n" for l in ble.splitlines()
+                       if l.startswith(("#define CREDIT_MSYS_", "#define CAPQ_MSYS_KEEP", "#define MG_MSYS_PER_NOTIFY")))
+        drv = r"""
+#include <stdbool.h>
+#include <stdio.h>
+static int free_blocks;
+static int os_msys_num_free(void) { return free_blocks; }
+@DEFS@
+@DATA@
+@CREDIT@
+int main(void) {
+    for (free_blocks = 0; free_blocks <= 16; free_blocks++) {
+        printf("%d:%d:%d\n", free_blocks, op_data_room(NULL) ? 1 : 0, op_credit_room(NULL) ? 1 : 0);
+    }
+    return 0;
+}
+"""
+        src = (drv.replace("@DEFS@", defs).replace("@DATA@", fn("static bool op_data_room(void *ctx)\n{"))
+               .replace("@CREDIT@", fn("static bool op_credit_room(void *ctx)\n{")))
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                str(Path(t, "d.c")), "-o", str(Path(t, "d"))], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        per_notification = 2
+        credit_at = {}
+        rows = [tuple(int(x) for x in line.split(":")) for line in r.stdout.split()]
+        for free, _, credit in rows:
+            credit_at[free] = bool(credit)
+        for free, data, credit in rows:
+            fits = free - per_notification >= per_notification   # the credit, then a Control reply
+            self.assertEqual(bool(credit), fits, f"{free} msys blocks free: credit {'sent' if credit else 'held'}")
+            if data:   # held audio's notification, then a credit must still go
+                self.assertTrue(credit_at.get(free - per_notification, False),
+                                f"{free} msys blocks free: held audio sent, leaving no room for a credit")
+
+
 class OfflineClipsAfterAForget(unittest.TestCase):
     """mg_ble.c's clip_stale(), compiled from the glue itself with its clock (mg_now_ms) and the marks a setup's
     forget sets (mg_ble_queue_forget), esp_timer faked: a clip recorded before the forget is the last owner's and isn't

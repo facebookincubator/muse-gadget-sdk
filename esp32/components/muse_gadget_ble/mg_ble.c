@@ -2611,7 +2611,10 @@ static bool op_notify(void *ctx, mg_ch_t ch, const uint8_t *data, size_t len)
  * it, and given back once everything has gone.
  */
 #define CAPQ_INTERNAL_KEEP (32 * 1024)
-/* Held audio leaves the stack this many msys blocks for control messages
+/* A notification holds this many msys blocks until the controller takes it: its data (ble_hs_mbuf_from_flat) and
+ * the ATT header ble_att_clt_tx_notify prepends. */
+#define MG_MSYS_PER_NOTIFY 2
+/* Held audio leaves the stack this many msys blocks after its own for control messages
  * (stop_mic, buffer_update, the session): audio waits in the hold buffer, not
  * in the stack's pool. */
 #define CAPQ_MSYS_KEEP 4
@@ -2671,7 +2674,20 @@ static void op_capq_free(void *ctx, void *buf)
 static bool op_data_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CAPQ_MSYS_KEEP;
+    return os_msys_num_free() >= CAPQ_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
+}
+
+/* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave the stack
+ * this many msys blocks after their own for Control replies (stop_mic, the proof's answer, request answers): each
+ * notification the controller hasn't taken yet holds MG_MSYS_PER_NOTIFY, and on a slow link several can wait at once.
+ * Held audio leaves room for a credit and a reply, so credit still goes while held audio waits. */
+#define CREDIT_MSYS_KEEP 2
+_Static_assert(CAPQ_MSYS_KEEP >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY, "held audio leaves a credit room");
+
+static bool op_credit_room(void *ctx)
+{
+    (void)ctx;
+    return os_msys_num_free() >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
 }
 
 /* Logs an end of utterance the outbox delivered since the last call, on
@@ -4305,8 +4321,10 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
     if (ev->type == BLE_GAP_EVENT_NOTIFY_TX && ev->notify_tx.status == 0 && !ev->notify_tx.indication &&
         ev->notify_tx.attr_handle == s_handle[MG_CH_CONTROL]) {
-        /* Reply audio's and video's buffer_updates wait for the last one to leave (mg_proto_stream_tick,
-         * mg_proto_video_tick): a held video credit goes at once, not at the worker's next 5 ms round. */
+        /* NimBLE reports this from inside ble_gatts_notify_custom(), as it queues the notification, not once
+         * it's on air (mg_proto counts each Control send before it). Reply audio's and video's buffer_updates
+         * wait for it (mg_proto_stream_tick, mg_proto_video_tick): a video credit held for it goes at once, not
+         * at the worker's next 5 ms round. */
         mg_lock();
         mg_proto_control_sent(&s_proto);
         bool video = s_proto.video.active;
@@ -5132,6 +5150,7 @@ static void worker(void *arg)
          * a Live call's depth is capped at 100 ms, and a pending notification keeps a ready link
          * listening at every event), so the worker looks every 5 ms while one plays. */
         bool video = mg_proto_video_active(&s_proto);
+        bool video_credit_owed = mg_proto_video_credit_waiting(&s_proto);   /* no room for it at the last tick */
         bool session = mg_proto_session_pump(&s_proto);   /* what a full stack held back */
         /* A capture's held audio and its end (mg_capq_t): sent as the link takes them, every 5 ms; a
          * token proof answer the stack refused goes ahead of it (busy after 1 s). */
@@ -5180,12 +5199,13 @@ static void worker(void *arg)
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
         if (video) {
             int64_t t = esp_timer_get_time();
-            bool still = s_ui_stream && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
+            bool still = s_ui_stream && !video_credit_owed && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
                          t - s_last_touch_us > UI_TOUCH_FAST_US;
             if (!still && !busy) {
                 busy = s_ui_stream ? "UI stream" : "video stream";
             }
-            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. */
+            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. One whose credit found no room
+             * keeps them until it goes (the client waits for it before the next frame). */
             if (still) {
                 video = false;
             }
@@ -5255,8 +5275,8 @@ static void worker(void *arg)
                 ESP_LOGW(TAG, "throughput test: ended, the link took nothing for %u ms", (unsigned)MG_TP_STALL_MS);
             }
         }
-        /* Video credit first: when both are due in one pass it takes the one in-flight slot, and a
-         * whole-buffer reply's on-change update waits for it. */
+        /* Video credit first: when both are due in one pass it goes ahead of a whole-buffer reply's
+         * on-change update in the stack's queue. */
         if (video) {
             mg_lock();
             mg_proto_video_tick(&s_proto);    /* credits as the decoder frees room */
@@ -6241,6 +6261,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     ops.capq_alloc = op_capq_alloc;   /* a capture's audio held for a slow link (mg_capq_t) */
     ops.capq_free = op_capq_free;
     ops.data_room = op_data_room;
+    ops.credit_room = op_credit_room;
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
     ops.video_begin = op_video_begin;
     ops.video_end = op_video_end;

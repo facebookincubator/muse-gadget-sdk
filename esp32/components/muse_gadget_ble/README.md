@@ -375,7 +375,10 @@ gestures were sent once, lost if the stack was full. Now:
   and the worker's 5 ms rounds (5 ms while anything is held, and the link
   counts as busy with push-to-talk capture until it's empty), whole frames,
   as many as fit a notification. Held audio leaves the stack 4 msys blocks
-  (`CAPQ_MSYS_KEEP`), so a control message always finds one. Nothing in it
+  after its own (`CAPQ_MSYS_KEEP`), room for a credit and a Control reply, and
+  credits 2 after theirs (`CREDIT_MSYS_KEEP`; a notification holds 2,
+  `MG_MSYS_PER_NOTIFY`: its data and NimBLE's ATT header), so a control
+  message finds one. Nothing in it
   blocks the voice task.
 - Control messages wait in place between the audio and are never dropped,
   only retried at every pump until they go or the link drops. Only when the
@@ -786,9 +789,14 @@ Voice PE doesn't offer it yet.
     in-flight allowance 20 ms (underrun)` / `(clean)` as it moves.
 
   A changed credit goes out every 10 ms of playout (the worker looks every
-  5 ms while a stream plays), once the previous buffer_update has left the
-  stack (NimBLE's NOTIFY_TX on Control, `mg_proto_control_sent`; after 40 ms
-  regardless): at most one per connection event, 12 B each. (On the Watcher,
+  5 ms while a stream plays), 12 B each, once the stack has taken the
+  previous buffer_update (NimBLE's NOTIFY_TX on Control,
+  `mg_proto_control_sent`; after 40 ms regardless). NimBLE reports NOTIFY_TX
+  from inside the send, as it queues the notification, not when it goes on
+  air, so this isn't one per connection event: a link slower than 10 ms
+  carries several in one. Credits leave the stack's last 2 msys blocks
+  (`CREDIT_MSYS_KEEP`) for Control replies, after the 2 each one holds: one
+  that finds no room goes at a later round with the whole grant. (On the Watcher,
   an app pausing at queued 100 ms underran 270 times in 70 s on the
   100 ms cadence.) Writes the client sent past the depth are kept, just not
   credited again until the depth falls. A stream that starts before the
@@ -797,13 +805,13 @@ Voice PE doesn't offer it yet.
   notification keeps the peripheral listening at every connection event
   despite its slave latency, so a reply on a ready link (latency 5) arrives
   at every event rather than in bursts every sixth. **The whole-buffer path**
-  (no parameter 6, link active; in a bench test of a reply with video, fixed 15 ms audio updates held the notify slot
-  and made video credit late 5x as often, with no audio gain) updates on
+  (no parameter 6, link active; in a bench test of a reply with video, fixed 15 ms audio updates
+  made video credit late 5x as often, with no audio gain) updates on
   change instead: once 1 KB of room was freed since the last
   (`MG_PLAY_UPDATE_FREED`), or 50 ms on with any change
-  (`MG_PLAY_UPDATE_CHANGE_MS`), never while any Control notification is
-  still in the stack, 250 ms keepalive; the worker runs video credit before
-  it, so when both are due video takes the one in-flight slot. `test_mg_ble`
+  (`MG_PLAY_UPDATE_CHANGE_MS`), never before the stack has taken the last
+  Control notification, 250 ms keepalive; the worker runs video credit before
+  it, so when both are due video goes first in the stack's queue. `test_mg_ble`
   runs a whole-buffer reply beside a 300 kb/s video with 3 KB in flight (the
   vcredit sim): no video credit stall over 40 ms, no longer than video
   alone, and the reply plays with 0 underruns.
@@ -1130,10 +1138,15 @@ the frame format, decoding and drawing are the Wi-Fi path's;
   flight during a reply): once 1 KB has been taken from the ring (the decode
   task tells the worker per frame taken, before decoding it) or 1 KB
   received, else 20 ms after any news (bytes in, room freed, a picture
-  shown), never batched behind a decode or held to 100 ms; at most one in
-  flight per connection event (the next waits for the last one's NOTIFY_TX
-  on Control, `mg_proto_control_sent`, which wakes the worker, or 40 ms), at
-  least every 250 ms for camera video, nothing while a UI stream is still;
+  shown), never batched behind a decode or held to 100 ms; at least 5 ms
+  apart, each once the stack has taken video's own last update
+  (`video.update_seq`: its NOTIFY_TX, `mg_proto_control_sent`, which wakes
+  the worker, or 40 ms; NimBLE reports it from inside the send, so this is
+  no per-connection-event limit), none that would leave the stack fewer than
+  2 msys blocks (`CREDIT_MSYS_KEEP`), at least every 250 ms for camera
+  video, nothing while a UI stream is still (one whose credit found no room
+  keeps the worker's 5 ms rounds until an update carries it, a refused one too,
+  `mg_proto_video_credit_waiting`);
   request_buffer_update is answered at once. `test_mg_ble`: a client keeping
   3 KB in flight until the decoder takes it, a 15 ms link, 0-30 ms of jitter,
   25 fps at 300 kb/s for 60 s, keeps the rate with no stall over 40 ms (the
