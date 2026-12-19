@@ -68,13 +68,15 @@ SITES = {
 
 
 class TlsResumeTest(unittest.TestCase):
-    def test_both_connects_keep_the_ca_bundle(self) -> None:
+    def test_both_connects_keep_their_server_check(self) -> None:
+        # A full handshake, resumption offered or not, checks the server as
+        # always: pinned for Muse's servers (test_muse_server_trust).
         for name, path in SITES.items():
             src = path.read_text()
             with self.subTest(name):
                 offer = src.index("tls_resume_offer(", src.index("esp_tls_cfg_t cfg = {};"))
                 head = src[src.index("esp_tls_cfg_t cfg = {};"):offer]
-                self.assertIn("cfg.crt_bundle_attach = esp_crt_bundle_attach;", head)
+                self.assertRegex(head, r"cfg\.crt_bundle_attach = muse_server_trust_for_host\(\w+\);")
                 self.assertNotIn("skip_common_name", src)
                 self.assertNotIn("use_global_ca_store", src)
 

@@ -1572,7 +1572,7 @@ def test_acknowledgement_requires_a_response_object(response):
         acknowledgement({"ok": True, "status": 200, "response": response})
 
 
-def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
+def test_the_websocket_upgrade_uses_the_pinned_tls_context(monkeypatch):
     from musegadget import link_client, tls
 
     context, seen = object(), {}
@@ -1581,7 +1581,7 @@ def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
         seen.update(options, url=url)
         return "ws"
 
-    monkeypatch.setattr(tls, "client_context", lambda: context)
+    monkeypatch.setattr(tls, "server_context", lambda: context)
     monkeypatch.setattr(link_client, "_connect_within_origin", lambda: connect)
 
     async def scenario():
@@ -1643,7 +1643,7 @@ def test_a_pairing_gone_while_the_connection_opens_sends_no_upgrade(monkeypatch)
                                   device=DEVICE, run_command=lambda *a: {"ok": True},
                                   owner_guard=lambda: checks.append(1) or len(checks) == 1)
             session._url = f"ws://127.0.0.1:{port}/v1/noise?vm_id=vm"
-            monkeypatch.setattr(link_client.tls, "client_context", lambda: None)
+            monkeypatch.setattr(link_client.tls, "server_context", lambda: None)
             with pytest.raises(ConnectionError):
                 await asyncio.wait_for(session.run(asyncio.Event()), 5)
             await asyncio.sleep(0.1)

@@ -38,7 +38,7 @@ pairing and control protocols, so the same app pairs either.
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
-| `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
+| `tls.py` | The TLS contexts: every connection (all go to Muse's servers) trusts only the pinned roots in `data/pinned_roots.pem`, the ESP32 SDK's too (`../esp32/docs/server-certificates.md`); with `MUSEGADGET_CUSTOM_SERVER_HOSTS=1`, the system trust store. The system store is refused while it has a compromised root CA (a retired one only logs a warning) |
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
 | `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |

@@ -613,8 +613,17 @@ an active service and reachable API alone do not establish that connection.
 
 ### Root CAs
 
-musegadget uses the system trust store and checks it for four root CAs
-linked to eMudhra:
+musegadget's connections all go to Muse's own servers, and trust only the
+root CAs Meta's own apps pin for them
+([`src/musegadget/data/pinned_roots.pem`](src/musegadget/data/pinned_roots.pem)),
+not the system trust store. A root a TLS-inspecting proxy or other software
+adds to the system store can't stand in for them, so such a proxy can't reach
+Muse; a plain HTTP CONNECT proxy is fine. Only with
+`MUSEGADGET_CUSTOM_SERVER_HOSTS=1`, for development servers, does musegadget
+use the system trust store.
+
+musegadget also checks the system trust store for four root CAs linked to
+eMudhra:
 
 - **Compromised:** emSign ECC Root CA - G3, whose intermediates' private keys
   became public, and Comodo AAA Services root, which cross-signed them.

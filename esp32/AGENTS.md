@@ -3683,7 +3683,11 @@ For app authoring and the guide to send Muse, see
   reserve (`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL`) on alongside
   `CONFIG_HOMEHUB_DMA_RESERVE_KB`, and warns if it still has the full root CA
   bundle.
-- HTTPS trusts ESP-IDF's common root CAs only (`sdkconfig.defaults`), with
+- HTTPS to Muse's own servers (`muse.ai`, `metaaivm.com`, `meta.ai`) trusts
+  only the pinned roots in `components/muse_server_trust/pinned_roots.pem`;
+  every Muse connection picks its check through that component
+  ([docs/server-certificates.md](docs/server-certificates.md)). Other HTTPS
+  trusts ESP-IDF's common root CAs only (`sdkconfig.defaults`), with
   cross-signed verification so chains that reach one of them through a
   cross-sign still verify. A server whose chain ends at another root (some
   `display.draw_url` image hosts, an OTA URL you host yourself) fails to

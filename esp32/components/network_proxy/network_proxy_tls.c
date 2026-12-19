@@ -16,7 +16,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include "esp_crt_bundle.h"
+#include "muse_server_trust.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
@@ -89,7 +89,9 @@ static int transport_connect(esp_transport_handle_t t, const char *host, int por
     }
     ctx->tls = esp_tls_init();
     if (!ctx->tls) return -1;
-    esp_tls_cfg_t cfg = {.crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = ms};
+    // The server's own check, by the host each connection goes to (redirects
+    // included): pinned for Muse's servers (muse_server_trust.h).
+    esp_tls_cfg_t cfg = {.crt_bundle_attach = muse_server_trust_for_host(host), .timeout_ms = ms};
     if (network_proxy_tls_connect(host, strlen(host), port, &cfg, ctx->tls) == 1) return 0;
     transport_close(t);
     return -1;

@@ -17,6 +17,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import urllib.request
 from types import SimpleNamespace
 
 import pytest
@@ -229,3 +230,17 @@ def test_retry_after_forms():
     assert muse_api.retry_after_s("0000000120") == 120
     for value in (None, "", " ", "-5", "1.5", "١٢"):
         assert muse_api.retry_after_s(value) is None, value
+
+
+def test_api_requests_use_the_pinned_context(monkeypatch):
+    contexts = []
+
+    def build_opener(*handlers):
+        contexts.extend(h._context for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
+        return SimpleNamespace(open=lambda req, timeout: None)
+
+    monkeypatch.setattr(muse_api.urllib.request, "build_opener", build_opener)
+    monkeypatch.setattr(muse_api, "_opener", None)
+    monkeypatch.delenv("MUSEGADGET_CUSTOM_SERVER_HOSTS", raising=False)
+    muse_api._open(urllib.request.Request("https://api.muse.ai/fetch_vms"), 5)
+    assert contexts == [muse_api.tls.pinned_context()]

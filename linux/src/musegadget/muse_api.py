@@ -154,14 +154,14 @@ _opener_lock = threading.Lock()
 
 
 def _open(req: urllib.request.Request, timeout: float):
-    """Send ``req`` through the one opener every API request uses: the shared
-    TLS context, and redirects only within the origin. It reads the proxy
-    settings once, when it is built."""
+    """Send ``req`` through the one opener every API request uses: the pinned
+    TLS context (``tls.server_context()``), and redirects only within the
+    origin. It reads the proxy settings once, when it is built."""
     global _opener
     with _opener_lock:
         if _opener is None:
             _opener = urllib.request.build_opener(
-                urllib.request.HTTPSHandler(context=tls.client_context()), _RedirectWithinOrigin())
+                urllib.request.HTTPSHandler(context=tls.server_context()), _RedirectWithinOrigin())
     return _opener.open(req, timeout=timeout)
 
 

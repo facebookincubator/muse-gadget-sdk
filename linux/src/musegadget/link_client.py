@@ -376,7 +376,7 @@ class LinkSession:
                 ping_interval=PING_INTERVAL_S,
                 ping_timeout=PING_INTERVAL_S,
                 max_size=128 * 1024,
-                ssl=tls.client_context(),
+                ssl=tls.server_context(),   # the pinned roots (tls.py)
                 create_connection=_owned_connection(self.owned),
             )
         except InvalidStatus as exc:

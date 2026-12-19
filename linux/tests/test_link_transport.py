@@ -42,7 +42,7 @@ class ServiceTap:
 
 def test_noise_connection_omits_compression_and_carries_control_and_chat(monkeypatch):
     # The loopback peer is plain ws://, which takes no TLS context.
-    monkeypatch.setattr(tls, "client_context", lambda: None)
+    monkeypatch.setattr(tls, "server_context", lambda: None)
 
     async def scenario():
         received = asyncio.get_running_loop().create_future()
