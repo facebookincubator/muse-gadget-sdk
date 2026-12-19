@@ -53,9 +53,9 @@ bool wifi_mgr_authmode_asks_password(uint8_t authmode);
 
 // Cuts a join short, from another task: a wifi_mgr_connect() waiting for its
 // join returns false at once (the cached access point kept), and a
-// wifi_mgr_scan() in progress ends with what it has heard so far. One that has
-// not started waiting yet may miss it, so a caller that needs the join gone
-// calls this until it is. Does nothing when neither is running.
+// wifi_mgr_scan() in progress ends at once, with no scan to go by (-1). One
+// that has not started waiting yet may miss it, so a caller that needs the
+// join gone calls this until it is. Does nothing when neither is running.
 void wifi_mgr_cancel_join(void);
 
 // Why the last wifi_mgr_connect() failed, as far as the driver said, for
@@ -122,8 +122,11 @@ bool wifi_mgr_joining(char *ssid, size_t cap);
 // per SSID (best RSSI), hidden/blank SSIDs dropped, ordered by RSSI desc.
 // channel 0 scans every channel. A target_ssid probes for that network alone,
 // which also finds it if it hides its name. Returns -1 if there's no scan to
-// go by: none ran (another scan or a connect had the radio, no memory), or
-// reading its records failed partway (nothing from it is used).
+// go by: none ran (another scan or a connect had the radio, no memory), it
+// was cut short (the driver's scan-done said so: stopped, or ended by a
+// disconnect or connect), or reading its records failed partway (nothing from
+// it is used). Nothing of wifi_mgr's own cuts a scan short but a connect,
+// which takes the radio from it (wifi_mgr_connect()) and wifi_mgr_cancel_join().
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max_entries, uint8_t channel,
                   const char *target_ssid);
 // wifi_mgr_scan(), keeping the networks named in keep (n_keep of them: the
