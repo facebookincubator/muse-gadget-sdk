@@ -622,6 +622,7 @@ static void safe_display_off(void)
 
 static const muse_board_t s_board = {
     .name = "Espressif ESP-Mosaico",
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES, .height = LCD_RES, .round = false, .no_ring = true, .touch = true, .diagonal_in = 2.16f,
     .panel_w_mm = 38.8,   /* derived from the 2.16" square */
     .corner_px = 70,   /* the panel's visible corner radius, from desk photos of the mic ring at 50-80 (>ring.corner=N): its inner edge follows it */

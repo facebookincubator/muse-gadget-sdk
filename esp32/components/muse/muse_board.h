@@ -95,6 +95,7 @@ typedef struct {
     bool round;             /* circular panel: keep content inside the circle */
     uint16_t corner_px;     /* a rectangular panel's rounded corners' radius (0: square), for the mic ring */
     bool epaper;            /* slow e-paper refresh: settings poll less often and skip live text */
+    bool oled;              /* self-lit (OLED, AMOLED) panel: the UI theme defaults to Dark (docs/appearance.md) */
     bool no_ring;           /* square panel: progress as a bar along the bottom edge, no ring around Muse */
     bool touch;             /* no touch: no settings screen, set up over BLE */
     float diagonal_in;      /* screen size; under 2" typing uses a keypad with bigger keys */

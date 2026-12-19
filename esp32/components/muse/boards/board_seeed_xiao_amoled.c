@@ -977,6 +977,7 @@ static esp_err_t power_off(void)
 
 static const muse_board_t s_board = {
     .name = LCD_NAME,
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_H_RES,
     .height = LCD_V_RES,
     .round = LCD_ROUND,

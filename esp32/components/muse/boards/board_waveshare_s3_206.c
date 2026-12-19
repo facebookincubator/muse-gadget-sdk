@@ -237,6 +237,7 @@ static void wait_buttons(int timeout_ms)
 
 static const muse_board_t s_board = {
     .name = "Waveshare ESP32-S3-Touch-AMOLED-2.06",
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = BSP_LCD_H_RES,
     .height = BSP_LCD_V_RES,
     .round = false,

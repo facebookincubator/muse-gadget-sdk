@@ -1687,6 +1687,7 @@ static muse_board_t s_board = {
 #else
     .name = "M5Stack StopWatch",
 #endif
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,

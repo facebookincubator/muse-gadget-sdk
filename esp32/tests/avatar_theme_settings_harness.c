@@ -41,6 +41,10 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     assert(h==1); int i=key_index(key); assert(i>=0);
     staged[i]=true; pending[i]=value; return ESP_OK;
 }
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    assert(h==1); int i=key_index(key); assert(i>=0);
+    staged[i]=false; present[i]=false; return ESP_OK;
+}
 esp_err_t nvs_commit(nvs_handle_t h) {
     assert(h==1); if(fail_commit) return ESP_FAIL;
     for(unsigned i=0;i<2;i++) if(staged[i]) { stored[i]=pending[i];present[i]=true;staged[i]=false; }
@@ -74,5 +78,17 @@ int main(void) {
     assert(muse_settings_set_avatar_source(MUSE_AVATAR_PERSONAL)==ESP_OK);
     assert(muse_settings_init()==ESP_OK); muse_theme_start();
     assert(muse_theme_mode()==MUSE_THEME_DARK && muse_settings_avatar_source()==MUSE_AVATAR_PERSONAL);
+    /* Failed first write on an unchosen OLED board must not leak through a later unrelated setting commit. */
+    present[1]=false; staged[1]=false;
+    assert(muse_settings_init()==ESP_OK);
+    muse_settings_set_theme_default(MUSE_THEME_DARK);
+    muse_theme_start();
+    assert(muse_theme_mode()==MUSE_THEME_DARK);
+    fail_commit=true; muse_theme_request_mode(MUSE_THEME_LIGHT);
+    assert(muse_theme_mode()==MUSE_THEME_DARK && !staged[1] && !present[1]);
+    fail_commit=false;
+    assert(muse_settings_set_avatar_source(MUSE_AVATAR_BUILTIN)==ESP_OK);
+    assert(muse_settings_init()==ESP_OK); muse_theme_start();
+    assert(muse_theme_mode()==MUSE_THEME_DARK && !present[1] && muse_settings_avatar_source()==MUSE_AVATAR_BUILTIN);
     puts("PASS mixed settings: all source/theme pairs persist independently; failed commits cannot leak through another setting");
 }

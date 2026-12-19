@@ -63,6 +63,10 @@ esp_err_t nvs_set_u8(nvs_handle_t h,const char *key,uint8_t v) {
     pending=v;
     return ESP_OK;
 }
+static unsigned erases;
+esp_err_t nvs_erase_key(nvs_handle_t h,const char *key) {
+    assert(h==1 && !strcmp(key,"ui_theme_v1"));++erases;present=false;return ESP_OK;
+}
 esp_err_t nvs_commit(nvs_handle_t h) {
     assert(h==1);++commits;
 #ifdef THEME_TEST_ASYNC
@@ -107,7 +111,15 @@ int main(void) {
     fail_spawn = true; muse_theme_request_mode(MUSE_THEME_DARK);
     assert(muse_theme_mode() == MUSE_THEME_LIGHT && muse_theme_save_error() && !queued_task);
     assert(muse_settings_init() == ESP_OK && muse_settings_theme() == MUSE_THEME_LIGHT);
-    puts("PASS async theme: rapid requests coalesce, latest change wins during commit/failure, low-memory rollback, restart persistence");
+    /* Async OLED default: failed first write rolls both mode and setting back to Dark, leaving it unchosen. */
+    fail_spawn = false; present = false; assert(muse_settings_init() == ESP_OK);
+    muse_settings_set_theme_default(MUSE_THEME_DARK);
+    uint32_t epoch_before = muse_theme_epoch();
+    muse_theme_start(); assert(muse_theme_mode() == MUSE_THEME_DARK && muse_theme_epoch() != epoch_before);
+    unsigned erases_before = erases;
+    fail_commit = true; muse_theme_request_mode(MUSE_THEME_LIGHT); run_worker();
+    assert(muse_theme_mode() == MUSE_THEME_DARK && muse_settings_theme() == MUSE_THEME_DARK && erases == erases_before + 1 && !present && muse_theme_save_error());
+    puts("PASS async theme: rapid requests coalesce, latest change wins during commit/failure, low-memory rollback, restart persistence, OLED default");
 #else
     muse_theme_request_mode(MUSE_THEME_LIGHT);
     assert(muse_settings_theme()==MUSE_THEME_LIGHT && stored==MUSE_THEME_LIGHT && commits==1);
@@ -121,6 +133,23 @@ int main(void) {
     fail_commit=false;muse_theme_request_mode(MUSE_THEME_DARK);
     assert(muse_theme_mode()==MUSE_THEME_DARK && stored==MUSE_THEME_DARK && !muse_theme_save_error());
     stored=255;assert(muse_settings_init()==ESP_OK && muse_settings_theme()==MUSE_THEME_AUTO);
-    puts("PASS theme setting: upgrade default, persistence, invalid value, failed write/commit rollback");
+    muse_settings_set_theme_default(MUSE_THEME_DARK);
+    assert(muse_settings_init()==ESP_OK && muse_settings_theme()==MUSE_THEME_DARK);
+    /* Never chosen: the panel's default (Dark on OLED); a failed first write leaves it unchosen; an explicit choice saves. */
+    present=false;unsigned before=commits;assert(muse_settings_init()==ESP_OK);
+    assert(muse_settings_theme()==MUSE_THEME_DARK);
+    muse_theme_start();assert(muse_theme_mode()==MUSE_THEME_DARK && commits==before && !present);
+    fail_set=true;muse_theme_request_mode(MUSE_THEME_LIGHT);
+    assert(muse_theme_mode()==MUSE_THEME_DARK && muse_settings_theme()==MUSE_THEME_DARK && !present && muse_theme_save_error());
+    fail_set=false;unsigned erases_before=erases;fail_commit=true;muse_theme_request_mode(MUSE_THEME_LIGHT);
+    assert(muse_theme_mode()==MUSE_THEME_DARK && muse_settings_theme()==MUSE_THEME_DARK && erases==erases_before+1 && !present && muse_theme_save_error());
+    fail_commit=false;before=commits;muse_theme_request_mode(MUSE_THEME_DARK);
+    assert(commits==before+1 && present && stored==MUSE_THEME_DARK);
+    muse_settings_set_theme_default(MUSE_THEME_AUTO);assert(muse_settings_theme()==MUSE_THEME_DARK);
+    muse_settings_set_theme_default(MUSE_THEME_DARK);
+    muse_theme_request_mode(MUSE_THEME_AUTO);
+    assert(muse_settings_theme()==MUSE_THEME_AUTO && present && stored==MUSE_THEME_AUTO);
+    assert(muse_settings_init()==ESP_OK && muse_settings_theme()==MUSE_THEME_AUTO);   /* stored: kept over the default */
+    puts("PASS theme setting: upgrade default, persistence, invalid value, failed write/commit rollback, panel default");
 #endif
 }

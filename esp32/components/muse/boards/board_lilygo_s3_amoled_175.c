@@ -365,6 +365,7 @@ static esp_err_t power_off(void)
 
 static const muse_board_t s_board = {
     .name = "LilyGO T-Display-S3 AMOLED 1.75",
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,

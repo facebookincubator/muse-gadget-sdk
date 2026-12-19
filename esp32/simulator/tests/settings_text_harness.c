@@ -37,9 +37,17 @@ static char saved_ssid[MUSE_SSID_MAX + 1], saved_pass[MUSE_PASS_MAX + 1];
 static unsigned saves;
 static int volume_setting = 70;
 #if CONFIG_MUSE_UI_THEME
-static muse_theme_mode_t theme_setting;
-muse_theme_mode_t muse_settings_theme(void) {return theme_setting;}
-esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {theme_setting=mode;return ESP_OK;}
+static muse_theme_mode_t theme_setting, theme_default;
+static bool theme_chosen;
+muse_theme_mode_t muse_settings_theme(void) {return theme_chosen?theme_setting:theme_default;}
+esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {
+    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return ESP_ERR_INVALID_ARG;
+    if(!theme_chosen || mode!=theme_setting) {theme_setting=mode;theme_chosen=true;}
+    return ESP_OK;
+}
+void muse_settings_set_theme_default(muse_theme_mode_t mode) {
+    if(mode>=MUSE_THEME_AUTO && mode<=MUSE_THEME_LIGHT)theme_default=mode;
+}
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static muse_avatar_source_t avatar_source;

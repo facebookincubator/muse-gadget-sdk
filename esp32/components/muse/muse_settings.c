@@ -90,6 +90,8 @@ static bool s_apps_on;
 #endif
 #if CONFIG_MUSE_UI_THEME
 static atomic_uint s_theme;
+static atomic_bool s_theme_chosen;                        /* a stored choice; none: the panel's default */
+static atomic_uint s_theme_default = MUSE_THEME_AUTO;     /* muse_settings_set_theme_default */
 #endif
 static nvs_handle_t s_nvs;
 static muse_setting_cb_t s_listener;
@@ -204,8 +206,9 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "face_quiet", &b) == ESP_OK) atomic_store(&s_face_down_quiet, b != 0);
 #endif
 #if CONFIG_MUSE_UI_THEME
-    b=MUSE_THEME_AUTO;load_u8("ui_theme_v1",&b);
-    atomic_store(&s_theme,b<=MUSE_THEME_LIGHT?b:MUSE_THEME_AUTO);
+    bool theme_chosen = nvs_get_u8(s_nvs, "ui_theme_v1", &b) == ESP_OK && b <= MUSE_THEME_LIGHT;
+    atomic_store(&s_theme, theme_chosen ? b : MUSE_THEME_AUTO);
+    atomic_store(&s_theme_chosen, theme_chosen);
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
     b = MUSE_AVATAR_BUILTIN;
@@ -281,19 +284,32 @@ void muse_settings_set_listener(muse_setting_cb_t cb)
 }
 
 #if CONFIG_MUSE_UI_THEME
-muse_theme_mode_t muse_settings_theme(void) {return (muse_theme_mode_t)atomic_load(&s_theme);}
+muse_theme_mode_t muse_settings_theme(void) {
+    return (muse_theme_mode_t)(atomic_load(&s_theme_chosen)?atomic_load(&s_theme):atomic_load(&s_theme_default));
+}
+void muse_settings_set_theme_default(muse_theme_mode_t mode) {
+    if(mode>=MUSE_THEME_AUTO && mode<=MUSE_THEME_LIGHT)atomic_store(&s_theme_default,(unsigned)mode);
+}
 esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {
     if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return ESP_ERR_INVALID_ARG;
     esp_err_t error=ESP_OK;
     LOCKED({
-        if((unsigned)mode!=atomic_load(&s_theme)) {
+        if(!atomic_load(&s_theme_chosen) || (unsigned)mode!=atomic_load(&s_theme)) {
             error=nvs_set_u8(s_nvs,"ui_theme_v1",(uint8_t)mode);
             if(error==ESP_OK)error=nvs_commit(s_nvs);
-            if(error==ESP_OK)atomic_store(&s_theme,(unsigned)mode);
-            else {
+            if(error==ESP_OK) {
+                atomic_store(&s_theme,(unsigned)mode);
+                atomic_store(&s_theme_chosen,true);
+            } else if(atomic_load(&s_theme_chosen)) {
                 /* Do not let a later unrelated settings commit persist a
                  * theme value whose failed commit was rolled back in RAM. */
                 nvs_set_u8(s_nvs,"ui_theme_v1",(uint8_t)atomic_load(&s_theme));
+            } else {
+                /* Best-effort removal after a failed first write; RAM stays on the panel default. */
+                esp_err_t erase_err=nvs_erase_key(s_nvs,"ui_theme_v1");
+                if(erase_err!=ESP_OK && erase_err!=ESP_ERR_NVS_NOT_FOUND) {
+                    ESP_LOGW(TAG,"ui_theme_v1 erase failed: %s",esp_err_to_name(erase_err));
+                }
             }
         }
     });

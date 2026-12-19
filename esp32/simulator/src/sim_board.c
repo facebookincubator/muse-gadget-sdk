@@ -179,6 +179,7 @@ const muse_board_t *sim_board_get(void)
     muse_home_set_wifi_build(!(which && !strcmp(which, "c6")));
     if (which && !strcmp(which, "stopwatch")) {
         s_board.name = "M5Stack StopWatch Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 466;
         s_board.diagonal_in = 1.75f;
         s_board.panel_w_mm = 43.8;
@@ -193,6 +194,7 @@ const muse_board_t *sim_board_get(void)
         s_board.set_rotation = sim_set_rotation;
     } else if (which && !strcmp(which, "w175")) {
         s_board.name = "Waveshare S3 1.75C Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 466;
         s_board.diagonal_in = 1.75f;
         s_board.panel_w_mm = 0;   /* as the board: no measured width */
@@ -202,6 +204,7 @@ const muse_board_t *sim_board_get(void)
         s_board.aux_hint = (muse_button_hint_t){ LV_ALIGN_CENTER, 153, 129 };
     } else if (which && !strcmp(which, "mosaico")) {
         s_board.name = "ESP-Mosaico Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 480;
         s_board.round = false;
         s_board.corner_px = 70;
@@ -213,6 +216,7 @@ const muse_board_t *sim_board_get(void)
         s_board.talk_hint = (muse_button_hint_t){ LV_ALIGN_TOP_RIGHT, -20, 6 };
     } else if (which && !strcmp(which, "c6")) {
         s_board.name = "Waveshare C6 1.8 Simulator";
+        s_board.oled = true;
         s_board.width = 368;
         s_board.height = 448;
         s_board.round = false;

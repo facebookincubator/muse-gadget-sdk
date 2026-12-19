@@ -330,6 +330,7 @@ static esp_err_t power_off(void)
 
 static const muse_board_t s_board = {
     .name = "Waveshare ESP32-S3-Touch-AMOLED-1.43",
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,

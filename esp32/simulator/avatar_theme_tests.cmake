@@ -26,7 +26,7 @@ if(EXISTS "${MUSE_COMPONENT_DIR}/muse_theme.c")
     endif()
     add_test(NAME muse_avatar_theme_ui COMMAND muse_avatar_theme_ui_test)
     set_tests_properties(muse_avatar_theme_ui PROPERTIES
-        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+        ENVIRONMENT "MUSE_SIM_BOARD=watcher;SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     if(TARGET muse_settings_theme_test)
         get_target_property(avatar_theme_settings_sources muse_settings_theme_test SOURCES)
         add_executable(muse_settings_avatar_theme_test ${avatar_theme_settings_sources})

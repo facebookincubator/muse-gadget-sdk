@@ -545,6 +545,7 @@ static esp_err_t power_off(void)
 
 static const muse_board_t s_board = {
     .name = "Deotaland RoRoLee",
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = UI_W,
     .height = UI_H,
     .round = false,

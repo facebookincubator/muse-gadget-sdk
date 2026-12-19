@@ -53,6 +53,10 @@ static muse_chat_status_t s_chat = {
 static muse_link_state_t s_link = MUSE_LINK_ONLINE;
 static int s_brightness = 75;
 static bool s_speaker = true;
+#if CONFIG_MUSE_UI_THEME
+static muse_theme_mode_t s_ui_theme, s_ui_theme_default;
+static bool s_ui_theme_chosen;
+#endif
 
 static void copy_text(char *out, size_t cap, const char *text)
 {
@@ -90,6 +94,11 @@ void sim_services_reset(void)
     s_brightness = 75;
     s_speaker = true;
     s_in_call = false;
+#if CONFIG_MUSE_UI_THEME
+    s_ui_theme = MUSE_THEME_AUTO;
+    s_ui_theme_default = MUSE_THEME_AUTO;
+    s_ui_theme_chosen = false;
+#endif
 }
 
 void sim_services_set_wifi(muse_wifi_state_t state, const char *ssid)
@@ -360,7 +369,13 @@ void sim_services_set_call(bool on)
 }
 
 #if CONFIG_MUSE_UI_THEME
-static muse_theme_mode_t s_ui_theme;
-muse_theme_mode_t muse_settings_theme(void) {return s_ui_theme;}
-esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {s_ui_theme=mode;return ESP_OK;}
+muse_theme_mode_t muse_settings_theme(void) {return s_ui_theme_chosen?s_ui_theme:s_ui_theme_default;}
+esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {
+    if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return ESP_ERR_INVALID_ARG;
+    if(!s_ui_theme_chosen || mode!=s_ui_theme) {s_ui_theme=mode;s_ui_theme_chosen=true;}
+    return ESP_OK;
+}
+void muse_settings_set_theme_default(muse_theme_mode_t mode) {
+    if(mode>=MUSE_THEME_AUTO && mode<=MUSE_THEME_LIGHT)s_ui_theme_default=mode;
+}
 #endif
