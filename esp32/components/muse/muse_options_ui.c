@@ -90,6 +90,9 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text)
     lv_obj_set_width(obj, lv_pct(100));
     lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_font(obj, s_font, 0);
+#if CONFIG_MUSE_CJK_FONT_24
+    lv_obj_set_style_text_line_space(obj, 4, 0);   /* 24 px captions on 28 px lines */
+#endif
     muse_theme_set_style_text_color(obj, lv_color_hex(0xf0edf8), 0);
     return obj;
 }
@@ -100,7 +103,11 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     if (!s_view) return;
     s_font = font;
     s_open = lv_button_create(lv_layer_top());
+#if CONFIG_MUSE_CJK_FONT_24
+    lv_obj_set_size(s_open, LV_SIZE_CONTENT, 48);
+#else
     lv_obj_set_size(s_open, LV_SIZE_CONTENT, 36);
+#endif
     lv_obj_align(s_open, LV_ALIGN_TOP_MID, 0, height > 300 ? 54 : 22);
     lv_obj_add_event_cb(s_open, open_options, LV_EVENT_CLICKED, NULL);
     lv_obj_set_style_bg_opa(s_open, LV_OPA_TRANSP, 0);
@@ -171,7 +178,11 @@ void muse_options_ui_tick(bool available)
                 lv_obj_t *button = lv_button_create(s_panel);
                 lv_obj_set_width(button, lv_pct(100));
                 lv_obj_set_height(button, LV_SIZE_CONTENT);
+#if CONFIG_MUSE_CJK_FONT_24
+                lv_obj_set_style_min_height(button, 56, 0);
+#else
                 lv_obj_set_style_min_height(button, 44, 0);
+#endif
                 muse_theme_set_style_bg_color(button, lv_color_hex(i == s_view->selected ? 0x67508e : 0x302642), 0);
                 label(button, s_view->labels[i]);
                 lv_obj_add_event_cb(button, select_option, LV_EVENT_ALL, (void *)(intptr_t)i);

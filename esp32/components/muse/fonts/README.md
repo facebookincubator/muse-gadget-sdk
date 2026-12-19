@@ -83,11 +83,27 @@ fullwidth forms. It has no Hangul, so Korean shows as boxes with it.
 2.004 at a fixed noto-cjk commit, and stops if the download's SHA-256 is not
 the one it names.
 
-Noto Sans SC is by Adobe and Google (https://github.com/notofonts/noto-cjk),
-licensed under the SIL Open Font License, version 1.1. This file is a
-conversion of an unaltered subset of the font; it carries Adobe's copyright
-notice, and `LICENSE-noto-cjk.txt` has the license in full, as noto-cjk
-gives them. (`licenses/LICENSE-noto-sans-sc.txt`, for the OLIGHKER's
+`muse_font_cjk_24.c` is the 24 px Korean caption font, built in with
+`CONFIG_MUSE_CJK_FONT_24` (which needs `CONFIG_MUSE_CJK_FONT` and excludes
+`CONFIG_MUSE_CJK_FONT_NOTO`): Noto Sans KR Medium 2.004 at 24 px, 2 bpp. It
+is the caption font itself rather than a fallback, so ASCII, digits and
+punctuation are 24 px too: ASCII, Latin-1 punctuation, common and CJK
+punctuation, kana, fullwidth forms, Hangul jamo, Hangul compatibility jamo
+and every assigned Hangul syllable (U+AC00 to U+D7A3). It has no CJK Unified
+Ideographs. Its glyphs are left as lv_font_conv draws them, with the line box
+set to 28 px (base line 6 px) for 24 px captions; the two vertical kana
+repeat marks U+3031 and U+3032 are left out, as their 46 px glyph boxes would
+make the line box much taller. About 1.5 MB of flash.
+`tools/muse/gen_cjk_korean_font.sh` regenerates it from the pinned Noto Sans
+KR Medium at the same noto-cjk commit, stops if the download's SHA-256 or
+lv_font_conv's line metrics change, and leaves the font as it was on failure.
+
+Noto Sans SC and Noto Sans KR are by Adobe and Google
+(https://github.com/notofonts/noto-cjk), licensed under the SIL Open Font
+License, version 1.1. The two Noto files here are conversions of unaltered
+subsets of those fonts; they carry Adobe's copyright notice, and
+`LICENSE-noto-cjk.txt` has the license in full, as noto-cjk gives them.
+(`licenses/LICENSE-noto-sans-sc.txt`, for the OLIGHKER's
 `epd420_cjk.bin`, is Google Fonts' packaging of the same family, from another
 source font.)
 
