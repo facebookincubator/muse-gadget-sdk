@@ -33,8 +33,10 @@ void mg_smp_front_rx_reset(mg_smp_front_rx_t *rx)
 
 void mg_smp_front_rx(mg_smp_front_rx_t *rx, const uint8_t *p, size_t n, uint32_t now_ms, const mg_smp_front_out_t *out)
 {
-    if (rx->have && (uint32_t)(now_ms - rx->at_ms) >= MG_SMP_FRONT_GAP_MS) {
-        rx->have = rx->want = 0;   /* a stale partial request: a write was lost */
+    if ((rx->have || rx->skip) && (uint32_t)(now_ms - rx->at_ms) >= MG_SMP_FRONT_GAP_MS) {
+        /* A stale partial request, or the rest of one too large to hold: a write was lost (and the next write's data
+         * may have been read as a header claiming that much). This write starts a request of its own, read whole. */
+        mg_smp_front_rx_reset(rx);
     }
     rx->at_ms = now_ms;
     while (n) {

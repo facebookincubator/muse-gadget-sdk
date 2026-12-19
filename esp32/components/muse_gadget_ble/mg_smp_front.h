@@ -35,14 +35,15 @@
 
 /* The largest request the front holds whole (the core's slot); a larger one passes to the core unread (EMSGSIZE). */
 #define MG_SMP_FRONT_MAX 1024
-/* A partial request older than this is dropped (a write was lost), as the core does. */
+/* A partial request older than this is dropped (a write was lost), as the core does; so is the rest of one too large
+ * to hold, whose header may have been the next write's data read after a lost one. */
 #define MG_SMP_FRONT_GAP_MS 2000
 
 /* One request in reassembly (in mg_ble.c's FIFO block: there only while a link writes). */
 typedef struct {
     uint16_t have;       /* bytes held */
     uint16_t want;       /* the request's whole length, once its header is in */
-    uint32_t skip;       /* bytes of an oversize request still to pass through */
+    uint32_t skip;       /* bytes of an oversize request still to drop (until MG_SMP_FRONT_GAP_MS with no write) */
     uint32_t at_ms;      /* the last write */
     uint8_t buf[MG_SMP_FRONT_MAX];
 } mg_smp_front_rx_t;
