@@ -31,6 +31,9 @@ CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 CONFIG_MUSE_BOARD_ESP_MOSAICO=y
 # The UI's type drawn at this panel's size (fonts/type, 480 px).
 CONFIG_MUSE_UI_PANEL_TYPE=y
+# Korean/CJK captions: GNU Unifont fallback for characters the ASCII caption
+# font lacks (about 1.2 MB of flash).
+CONFIG_MUSE_CJK_FONT=y
 
 # Muse Gadgets catalog model code: advertises
 # MuseGadget-EMO1-XXXXXX. ESP32 catalog boards keep the Wi-Fi MAC tail, the
