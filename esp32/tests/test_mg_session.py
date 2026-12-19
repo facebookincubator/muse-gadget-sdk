@@ -805,6 +805,14 @@ class WholeGadgetTest(unittest.TestCase):
         # session asking the client for a new one.
         self.assertIn("PASS gadget extra", self.run_gadget_harness("extra"))
 
+    def test_control_stream_falls_back_to_the_daemon(self) -> None:
+        # mgcommands.h, Control stream: POST /api/gadget/control on the Gadget API first; the phone's
+        # refused_stream reset, or the VM's 403 or 404, as the first answer opens the daemon's /link-control on
+        # stream 5 at once, for every session of the connection (its invokes, results and keepalives there, what
+        # still comes on stream 1 nobody's), and the next connection tries the Gadget API again; any other reset,
+        # or a refusal after an answer, fails the session as before.
+        self.assertIn("PASS gadget fallback", self.run_gadget_harness("fallback"))
+
     def test_no_device_session_without_its_request_queue(self) -> None:
         # No memory for the request queue's lock: noise_ctrl_ble_start fails, so no session pass (whose
         # link.register ack takes that lock) ever runs with it missing.

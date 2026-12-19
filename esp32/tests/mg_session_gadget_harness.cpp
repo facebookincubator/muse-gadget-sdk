@@ -32,6 +32,8 @@
 //            and its reply logged, and session.ping
 //   reask    the open_request series: when the gadget asks the client for a
 //            session again, and how it backs off
+//   fallback the control stream on the Gadget API, and the daemon's
+//            /link-control after a refusal, for the rest of the connection
 //   heap     the session's heap use: bounded, nothing kept after it ends
 
 #define CONFIG_HOMEHUB_DAEMON_REQUESTS 1
@@ -335,6 +337,7 @@ extern "C" uint32_t mg_ble_session_client_max(void) { return record_only ? 65536
 extern "C" size_t mg_ble_session_take(uint32_t session, uint8_t *out, size_t cap) { return gb_take(session, out, cap); }
 extern "C" void mg_ble_session_request(bool open) { gb_request(open); }
 extern "C" bool mg_ble_connected(void) { return gb_connected(); }
+extern "C" uint32_t mg_ble_connection_gen(void) { return gb_connection_gen(); }
 extern "C" size_t mg_ble_session_max_message(void) { return SV_MAX_MESSAGE; }
 extern "C" bool mg_ble_session_open(void) { return gb_open(); }
 extern "C" bool mg_ble_session_sealed(void) { return gb_sealed(); }
@@ -648,10 +651,10 @@ static void scenario(Session &session, uint8_t *chunk_scratch) {
     s_req_ready = false;
 }
 
-// The same frame in both, on each transport's service: the control stream on
-// the Gadget API over Wi-Fi (/api/gadget/control), on the daemon over BLE (the
-// device session's /link-control, the route the phone's relay carries); the
-// daemon requests on the daemon in both. Counts the control-stream frames.
+// The same frame in both, on the same service: the control stream on the
+// Gadget API (/api/gadget/control) over Wi-Fi and over BLE alike (a connection
+// that hasn't fallen back to /link-control); the daemon requests on the daemon
+// in both. Counts the control-stream frames.
 static bool same_frame(const bytes_t &wifi, const bytes_t &ble, int *control) {
     DecodedServiceRequestEnvelope w, b;
     if (!DecodeServiceRequestEnvelopeDetailed(ConstByteSpan(wifi.data(), wifi.size()), w).ok()
@@ -662,7 +665,7 @@ static bool same_frame(const bytes_t &wifi, const bytes_t &ble, int *control) {
     bool on_control = frame.stream_id == CTRL_STREAM_ID;
     *control += on_control;
     return w.service == (on_control ? ServiceType::Gadget : ServiceType::Daemon)
-        && b.service == ServiceType::Daemon && w.payload.size() == b.payload.size()
+        && b.service == w.service && w.payload.size() == b.payload.size()
         && !memcmp(w.payload.data(), b.payload.data(), w.payload.size());
 }
 
@@ -697,7 +700,7 @@ static void test_wifi() {
         report |= std::string(e.begin(), e.end()).find("link.error_report") != std::string::npos;
     }
     CHECK(report);
-    if (!failures) printf("PASS gadget wifi: %zu envelopes, the same frames, control on Gadget over Wi-Fi and on the daemon over BLE\n", wifi_envelopes.size());
+    if (!failures) printf("PASS gadget wifi: %zu envelopes, the same frames, control on the Gadget API over both\n", wifi_envelopes.size());
 }
 
 // ---- extra: the client's side, by hand ---------------------------------------------
@@ -811,14 +814,14 @@ static bytes_t control_bytes_of(const std::string &json) {
     data.insert(data.end(), json.begin(), json.end());
     return data;
 }
-// A BodyChunk on /link-control carrying these bytes of the control stream.
-static bytes_t vm_control_chunk(const bytes_t &data) {
+// A BodyChunk on the control stream carrying these bytes of it.
+static bytes_t vm_control_chunk(const bytes_t &data, int64_t stream = CTRL_STREAM_ID) {
     BodyChunkView c;
     c.data = ConstByteSpan(data.data(), data.size());
-    return vm_frame(ServiceFrameView{CTRL_STREAM_ID, ServiceFrameKind::BodyChunk, {}, {}, c, {}});
+    return vm_frame(ServiceFrameView{stream, ServiceFrameKind::BodyChunk, {}, {}, c, {}});
 }
-static bytes_t vm_control(const std::string &json) {
-    return vm_control_chunk(control_bytes_of(json));
+static bytes_t vm_control(const std::string &json, int64_t stream = CTRL_STREAM_ID) {
+    return vm_control_chunk(control_bytes_of(json), stream);
 }
 
 // The device's messages in notes[from...], reassembled, each a decoded frame.
@@ -865,11 +868,12 @@ static std::vector<device_msg> device_messages(size_t from = 0, size_t *largest 
     }
     return out;
 }
-// The control stream's JSON messages, from body chunks on stream 1.
-static std::vector<std::string> control_json(const std::vector<device_msg> &msgs) {
+// The control stream's JSON messages, from body chunks on stream 1 (5: the
+// daemon's /link-control after a fallback).
+static std::vector<std::string> control_json(const std::vector<device_msg> &msgs, int64_t on = CTRL_STREAM_ID) {
     std::string stream;
     for (const auto &m : msgs) {
-        if (m.stream == CTRL_STREAM_ID && m.kind == ServiceFrameKind::BodyChunk) stream += m.body;
+        if (m.stream == on && m.kind == ServiceFrameKind::BodyChunk) stream += m.body;
     }
     std::vector<std::string> out;
     size_t at = 0;
@@ -1028,7 +1032,7 @@ static void test_extra() {
                                              + blob + "\"}}");
     for (const auto &j : control_json(device_messages(mark))) CHECK(j.find("\"stale\"") == std::string::npos);
 
-    // A failed session (the VM resets /link-control, as Wi-Fi reconnects on):
+    // A failed session (the VM resets the control stream, as Wi-Fi reconnects on):
     // the device asks the client to close it, then, once it has and Wi-Fi's
     // backoff has passed (2 s after a short session), for a new one.
     mark = notes.size();
@@ -1082,9 +1086,10 @@ static void test_extra() {
     for (const auto &j : control_json(device_messages(mark))) CHECK(j.find("\"late\"") == std::string::npos);
     auto reopened = device_messages(mark);
     CHECK(link.active && link.id == gb_id());
-    CHECK(!reopened.empty() && reopened[0].kind == ServiceFrameKind::Request && reopened[0].path == "/link-control");
+    CHECK(!reopened.empty() && reopened[0].kind == ServiceFrameKind::Request
+          && reopened[0].path == "/api/gadget/control");
     int posts = 0;
-    for (const auto &m : reopened) posts += m.kind == ServiceFrameKind::Request && m.path == "/link-control";
+    for (const auto &m : reopened) posts += m.kind == ServiceFrameKind::Request && m.path == "/api/gadget/control";
     CHECK(posts == 1);
     // A stale send (the session code still on the old id) is refused.
     CHECK(!gb_send(link.id - 1, reopened[0].envelope.data(), reopened[0].envelope.size()));
@@ -1657,7 +1662,7 @@ static void test_extra() {
 // as before.
 
 // The client opens the session the gadget asked for (no new hello), and the VM
-// accepts /link-control: the session is up.
+// accepts the control stream: the session is up.
 static void reopen(uint16_t epoch) {
     write(state_frame(mg_session_state_open, epoch));
     client_send(vm_response(CTRL_STREAM_ID, 200, "", false));
@@ -2104,14 +2109,15 @@ static void run_relay() {
     settle();
     CHECK(logged(lmark, "mg.session: session.ping: no session") && relay_messages(mark).empty());
 
-    // Open, /link-control accepted, no register reply yet: link.register is
+    // Open, the control stream accepted, no register reply yet: link.register is
     // logged once it has gone, and a ping is refused until it's registered.
     lmark = logs.size();
     mark = notes.size();
     write(state_frame(mg_session_state_open, 1));
     relay_send(vm_response(CTRL_STREAM_ID, 200, "", false));
     auto msgs = relay_messages(mark);
-    CHECK(link.active && msgs.size() >= 2 && msgs[0].kind == ServiceFrameKind::Request && msgs[0].path == "/link-control");
+    CHECK(link.active && msgs.size() >= 2 && msgs[0].kind == ServiceFrameKind::Request
+          && msgs[0].path == "/api/gadget/control" && msgs[0].service == ServiceType::Gadget);
     CHECK(control_json(msgs).size() == 1 && control_json(msgs)[0] == SV_REGISTER);
     CHECK(logged_count(lmark, "mg.session: link.register sent (" + std::to_string(strlen(SV_REGISTER)) + " bytes)") == 1);
     // The device's data takes the counters after its credentials' 0, in order.
@@ -2131,7 +2137,7 @@ static void run_relay() {
     for (const auto &l : logs) CHECK(l.find(secret) == std::string::npos);
 
     // session.ping on the open, registered session: exactly one frame, the
-    // heartbeat, on /link-control, sealed.
+    // heartbeat, on the control stream, sealed.
     settle();
     mark = notes.size();
     lmark = logs.size();
@@ -2141,7 +2147,7 @@ static void run_relay() {
     CHECK(msgs.size() == 1 && msgs[0].stream == CTRL_STREAM_ID && msgs[0].kind == ServiceFrameKind::BodyChunk);
     auto json = control_json(msgs);
     CHECK(json.size() == 1 && json[0] == "{\"method\":\"link.heartbeat\"}");
-    CHECK(logged_count(lmark, std::string("mg.session: session.ping: sent link.heartbeat (27 bytes) on /link-control")
+    CHECK(logged_count(lmark, std::string("mg.session: session.ping: sent link.heartbeat (27 bytes) on /api/gadget/control")
                                   + ", sealed") == 1);
     size_t sealed_notes = 0;
     for (size_t i = mark; i < notes.size(); i++) {
@@ -2243,7 +2249,7 @@ static void run_relay() {
         bytes_t junk(1 + rnd() % 64);
         for (auto &b : junk) b = rnd();
         if (i % 3 == 1) junk = vm_envelope(junk);   // a valid envelope around a random frame
-        // Not a frame on /link-control: those are the control stream's bytes,
+        // Not a frame on the control stream: those are its bytes,
         // whose Reset or refusal ends a Wi-Fi session too.
         DecodedServiceResponseEnvelope env;
         DecodedServiceFrame f;
@@ -2466,7 +2472,7 @@ static int closes(size_t from) {
     }
     return n;
 }
-// Empty /link-control BodyChunks (the keepalive) and new POST /link-control, from mark.
+// Empty control stream BodyChunks (the keepalive) and new POSTs of it, from mark.
 static int keepalives(size_t from) {
     int n = 0;
     for (const auto &m : device_messages(from)) {
@@ -2476,7 +2482,7 @@ static int keepalives(size_t from) {
 }
 static int link_posts(size_t from) {
     int n = 0;
-    for (const auto &m : device_messages(from)) n += m.kind == ServiceFrameKind::Request && m.path == "/link-control";
+    for (const auto &m : device_messages(from)) n += m.kind == ServiceFrameKind::Request && m.path == "/api/gadget/control";
     return n;
 }
 // Steps the clock 100 ms at a time for ms; renew: a user action each step (the
@@ -2507,6 +2513,135 @@ static int logged(size_t from, const char *what) {
     for (size_t i = from; i < logs.size(); i++) n += logs[i].find(what) != std::string::npos;
     return n;
 }
+// ---- the control stream's fallback ---------------------------------------------
+//
+// mgcommands.h, Device session, Control stream: the Gadget API's control
+// stream first; a phone whose relay carries only the daemon's service resets
+// it (refused_stream), a VM that doesn't serve it answers 403 or 404, and the
+// gadget opens the daemon's /link-control on stream 5 at once and for the rest
+// of the connection (noise_ctrl_gadget_api_relayed() says so). Anything else
+// is the control stream's own.
+
+static const int64_t DAEMON_STREAM = 5;
+
+// The device's messages are its control stream's POST on this route, then
+// link.register on it, and nothing else.
+static bool posted(const std::vector<device_msg> &msgs, ServiceType service, int64_t stream, const char *path) {
+    if (msgs.empty() || msgs[0].kind != ServiceFrameKind::Request || msgs[0].verb != "POST" || msgs[0].path != path
+        || msgs[0].stream != stream || msgs[0].service != service) {
+        return false;
+    }
+    for (const auto &m : msgs) {
+        if (m.stream != stream || m.service != service) return false;
+    }
+    auto json = control_json(msgs, stream);
+    return json.size() == 1 && json[0] == SV_REGISTER;
+}
+
+// A sealed hello and the client's open; the control stream not answered yet.
+static size_t open_unanswered(uint16_t epoch) {
+    connect(247, true);
+    write(client_hello(65536, 65536));
+    size_t mark = notes.size();
+    write(state_frame(mg_session_state_open, epoch));
+    return mark;
+}
+
+static void test_fallback() {
+    always_task = true;
+    reference_heartbeat = true;   // the heartbeat after the register reply stays out of the counts
+    client_credits = true;
+    ResetView refused{ResetCode::RefusedStream, StringView("service 6")};
+    ResetView unavailable{ResetCode::ServiceUnavailable, StringView("no VM")};
+
+    // The relay's refusal: /link-control on stream 5 at once, in the same session.
+    connect(247, true);
+    CHECK(noise_ctrl_gadget_api_relayed());
+    size_t mark = open_unanswered(1);
+    CHECK(posted(device_messages(mark), ServiceType::Gadget, CTRL_STREAM_ID, "/api/gadget/control"));
+    CHECK(noise_ctrl_gadget_api_relayed());
+    mark = notes.size();
+    size_t lmark = logs.size();
+    client_send(vm_frame(ServiceFrameView{CTRL_STREAM_ID, ServiceFrameKind::Reset, {}, {}, {}, refused}));
+    CHECK(link.active && !has_open_request(mark, 0));
+    CHECK(posted(device_messages(mark), ServiceType::Daemon, DAEMON_STREAM, "/link-control"));
+    CHECK(!noise_ctrl_gadget_api_relayed());
+    CHECK(logged(lmark, "mg.session: /api/gadget/control refused (reset, code 4)"));
+    CHECK(logged(lmark, "mg.session: device session open: POST /link-control over BLE"));
+    client_send(vm_response(DAEMON_STREAM, 200, "", false));
+    client_send(vm_control("{\"type\":\"res\",\"id\":\"reg-1\",\"result\":{\"status\":\"registered\"}}",
+                           DAEMON_STREAM));
+    CHECK(s_register_acked && link.active);
+    // Commands and their results on stream 5; the keepalive there too.
+    mark = notes.size();
+    client_send(vm_control("{\"method\":\"link.invoke\",\"id\":\"on-5\",\"command\":\"display.card\",\"params\":{}}",
+                           DAEMON_STREAM));
+    auto msgs = device_messages(mark);
+    auto json = control_json(msgs, DAEMON_STREAM);
+    CHECK(json.size() == 1 && json[0].find("\"id\":\"on-5\",\"ok\":true") != std::string::npos);
+    for (const auto &m : msgs) CHECK(m.stream == DAEMON_STREAM && m.service == ServiceType::Daemon);
+    mark = notes.size();
+    s_now += (int64_t)(NOISE_CTRL_KEEPALIVE_MS + 1000) * 1000;
+    settle();
+    msgs = device_messages(mark);
+    CHECK(!msgs.empty());
+    for (const auto &m : msgs) {
+        CHECK(m.stream == DAEMON_STREAM && m.service == ServiceType::Daemon && m.kind == ServiceFrameKind::BodyChunk
+              && m.body.empty());
+    }
+    // What still comes on stream 1 is nobody's: no result, no failure, no second fallback.
+    mark = notes.size();
+    lmark = logs.size();
+    client_send(vm_control("{\"method\":\"link.invoke\",\"id\":\"on-1\",\"command\":\"display.card\",\"params\":{}}"));
+    client_send(vm_frame(ServiceFrameView{CTRL_STREAM_ID, ServiceFrameKind::Reset, {}, {}, {}, refused}));
+    CHECK(link.active && s_register_acked && device_messages(mark).empty() && !has_open_request(mark, 0));
+    CHECK(logged(lmark, "unhandled BodyChunk frame on stream 1") && logged(lmark, "unhandled Reset frame on stream 1"));
+    // The next session of the connection opens /link-control straight away.
+    write(state_frame(mg_session_state_closed, 1));
+    mark = notes.size();
+    write(state_frame(mg_session_state_open, 2));
+    CHECK(posted(device_messages(mark), ServiceType::Daemon, DAEMON_STREAM, "/link-control"));
+    // A new connection tries the Gadget API again.
+    mark = open_unanswered(1);
+    CHECK(noise_ctrl_gadget_api_relayed());
+    CHECK(posted(device_messages(mark), ServiceType::Gadget, CTRL_STREAM_ID, "/api/gadget/control"));
+
+    // The VM's 403 or 404, first on the stream: the same fallback.
+    for (int status : {403, 404}) {
+        open_unanswered(1);
+        mark = notes.size();
+        client_send(vm_response(CTRL_STREAM_ID, status, "", true));
+        CHECK(link.active && !has_open_request(mark, 0) && !noise_ctrl_gadget_api_relayed());
+        CHECK(posted(device_messages(mark), ServiceType::Daemon, DAEMON_STREAM, "/link-control"));
+    }
+
+    // Anything else is the control stream's own. A reset with another code before any answer ends the session
+    // (open_request [0]), and the next one tries the Gadget API again...
+    open_unanswered(1);
+    mark = notes.size();
+    client_send(vm_frame(ServiceFrameView{CTRL_STREAM_ID, ServiceFrameKind::Reset, {}, {}, {}, unavailable}));
+    CHECK(!link.active && has_open_request(mark, 0) && noise_ctrl_gadget_api_relayed());
+    write(state_frame(mg_session_state_closed, 1));
+    mark = notes.size();
+    write(state_frame(mg_session_state_open, 2));
+    CHECK(posted(device_messages(mark), ServiceType::Gadget, CTRL_STREAM_ID, "/api/gadget/control"));
+    // ...and once the stream has answered, neither refused_stream nor a 403 falls back.
+    client_send(vm_response(CTRL_STREAM_ID, 200, "", false));
+    mark = notes.size();
+    client_send(vm_frame(ServiceFrameView{CTRL_STREAM_ID, ServiceFrameKind::Reset, {}, {}, {}, refused}));
+    CHECK(!link.active && has_open_request(mark, 0) && noise_ctrl_gadget_api_relayed());
+    write(state_frame(mg_session_state_closed, 2));
+    write(state_frame(mg_session_state_open, 3));
+    client_send(vm_response(CTRL_STREAM_ID, 200, "", false));
+    mark = notes.size();
+    client_send(vm_response(CTRL_STREAM_ID, 403, "", true));
+    CHECK(!link.active && has_open_request(mark, 0) && noise_ctrl_gadget_api_relayed());
+    if (!failures) {
+        printf("PASS gadget fallback: the Gadget API first, /link-control on stream 5 after a refusal, for the "
+               "connection\n");
+    }
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "vectors";
     s_command_cb = on_command;
@@ -2537,6 +2672,8 @@ int main(int argc, char **argv) {
 #endif
     } else if (!strcmp(mode, "reask")) {
         test_reask();
+    } else if (!strcmp(mode, "fallback")) {
+        test_fallback();
     } else {
         test_extra();
     }

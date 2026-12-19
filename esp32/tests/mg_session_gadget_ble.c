@@ -58,6 +58,9 @@ static void op_message(void *ctx) { (void)ctx; gops.message(); }
 static int refused;
 static void op_refused(void *ctx, const char *why, uint32_t len) { (void)ctx; (void)why; (void)len; refused++; }
 
+/* Connections so far, as mg_ble counts them (mg_ble_connection_gen()). */
+static uint32_t conn_gen;
+
 void gb_connect(const gb_ops_t *ops, uint32_t max_message, uint32_t window, uint16_t mtu, const uint8_t *k,
                 const uint8_t *device_nonce, const uint8_t *challenge, size_t challenge_len, const uint8_t *confirm,
                 size_t confirm_len)
@@ -79,6 +82,7 @@ void gb_connect(const gb_ops_t *ops, uint32_t max_message, uint32_t window, uint
     proto.session.reask_hellos = hellos;
     proto.session.reask_saved = saved;
     mg_proto_connect(&proto);
+    conn_gen++;
     mg_proto_subscribe(&proto, MG_CH_CONTROL, true);
     mg_proto_subscribe(&proto, MG_CH_DATA, true);
     mg_proto_set_mtu(&proto, mtu);
@@ -97,6 +101,7 @@ void gb_set_nonce(const uint8_t *device_nonce)
 }
 
 void gb_disconnect(void) { mg_proto_disconnect(&proto); }
+uint32_t gb_connection_gen(void) { return conn_gen; }
 bool gb_proof_matched(void) { return mg_proto_proof_matched(&proto); }
 void gb_write(const uint8_t *d, size_t n) { mg_proto_write(&proto, MG_CH_CONTROL, d, n); }
 bool gb_open(void) { return mg_proto_session_open(&proto); }
