@@ -498,7 +498,8 @@ buffer, and `MGDS_END_ON_BAD_TAG=1` for its own class) the whole suite runs
 again, plus: every write of every exchange of `mg-session-v1.json` (sealed
 data both ways, credit in sealed bytes) through
 the C gadget with a board's VM client on top (the reference device's VM end:
-/link-control, link.register, link.invoke -> link.result), every notification
+its control stream, /api/gadget/control or /link-control after a refusal,
+link.register, link.invoke -> link.result), every notification
 byte for byte (the credentials rewritten without the device key fields), with
 client messages reassembled and again in pieces; the re-ask series on the
 host clock (closed 0, 1, 2, 4 ... 60 s; no_network ... 15 s; separate series;

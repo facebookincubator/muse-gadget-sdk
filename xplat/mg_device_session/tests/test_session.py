@@ -647,7 +647,7 @@ def replay(test, ex, w, cmd, compare):
 
 def credentials_only(ex):
     """The exchange as a device without the data path answers it, or None: state open opens nothing here (the
-    reference's /link-control request is the VM's), and an exchange that needs the VM session (its data or
+    reference's control stream request is the VM's), and an exchange that needs the VM session (its data or
     open_request) isn't one this device answers."""
     steps, vm_data = [], False
     for st in ex["steps"]:
@@ -2004,7 +2004,7 @@ class Nudge(unittest.TestCase):
 
 class Port:
     """The device's VM client on the C gadget's data path, as a board would write it: the reference device's VM end
-    (mg_session_ref.Device: POST /link-control, link.register, link.invoke -> link.result, from its handle() and
+    (mg_session_ref.Device: its control stream's POST, link.register, link.invoke -> link.result, from its handle() and
     start_session()) driven by the sim's data_state / data_message (or data_piece / data_end) / data_sent, its
     messages handed to mgds_send() one at a time. Every sim command's frames come back in order, with whatever the
     port sent in answer to that command's events."""
