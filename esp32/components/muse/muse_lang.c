@@ -630,6 +630,9 @@ LV_FONT_DECLARE(muse_font_latin_16)
 #if CONFIG_MUSE_CJK_FONT_NOTO
 LV_FONT_DECLARE(muse_font_cjk_noto_16)
 #define LABEL_CJK_FONT muse_font_cjk_noto_16
+#elif CONFIG_MUSE_CJK_FONT_24
+LV_FONT_DECLARE(muse_font_cjk_24)
+#define LABEL_CJK_FONT muse_font_cjk_24
 #elif CONFIG_MUSE_CJK_FONT
 LV_FONT_DECLARE(muse_font_cjk_16)
 #define LABEL_CJK_FONT muse_font_cjk_16
@@ -639,9 +642,10 @@ const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
 {
 #if CONFIG_MUSE_CJK_FONT
     if (muse_text_has_cjk(text)) {
-        /* The CJK font has no ASCII: a copy that falls back to unscii-16,
-         * or with CONFIG_MUSE_LATIN_FONT to the accented font (ASCII
-         * included), draws a mixed label's other letters too. */
+        /* The 16 px CJK fonts have no ASCII: a copy that falls back to
+         * unscii-16, or with CONFIG_MUSE_LATIN_FONT to the accented font
+         * (ASCII included), draws a mixed label's other letters too. The
+         * 24 px font has ASCII; the fallback adds accented letters. */
         static lv_font_t cjk_fb;
         if (!cjk_fb.get_glyph_dsc) {
             cjk_fb = LABEL_CJK_FONT;

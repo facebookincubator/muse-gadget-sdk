@@ -130,8 +130,15 @@ static const char *TAG = "muse_ui";
 #define METER_SEG_PX 9
 #define METER_GAP_PX 4
 #define RING_RANGE 1000
+#if CONFIG_MUSE_CJK_FONT_24
+#define CAPTION_W 384           /* 16 columns of the 24 px caption font, and the width replies wrap to */
+#define CAPTION_LINE_SPACE 4    /* 24 px glyphs on 28 px lines, 32 px line pitch */
+#define CAPTION_BOTTOM 193      /* 24 px two-line band's bottom, clear of the bottom key hint */
+#else
 #define CAPTION_W 256           /* 16 columns of unscii_16, the width reply captions wrap to */
 #define CAPTION_LINE_SPACE 2
+#define CAPTION_BOTTOM 179      /* a 466 px circle's; fine for rectangles */
+#endif
 #define LATIN_BAND_MARGIN 26    /* a small screen's accented captions clear its button icons */
 #define LONG_MUSE_TOP 44        /* long layout: Muse's top, under the state and name rows, while a reply shows */
 #define LONG_HINTS_H 135        /* long layout: the bottom strip, for the key hints, speaker and page dots */
@@ -1407,6 +1414,9 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
 #if CONFIG_MUSE_CJK_FONT_NOTO
 LV_FONT_DECLARE(muse_font_cjk_noto_16)
 #define CJK_FONT muse_font_cjk_noto_16
+#elif CONFIG_MUSE_CJK_FONT_24
+LV_FONT_DECLARE(muse_font_cjk_24)
+#define CJK_FONT muse_font_cjk_24
 #elif CONFIG_MUSE_CJK_FONT
 LV_FONT_DECLARE(muse_font_cjk_16)
 #define CJK_FONT muse_font_cjk_16
@@ -1438,11 +1448,27 @@ static const lv_font_t *latin_caption_font(void)
 
 /* unscii-16 for captions and replies; with CONFIG_MUSE_CJK_FONT, a copy that
  * falls back to Unifont's 16x16 CJK, the same cell, for what unscii lacks.
+ * With CONFIG_MUSE_CJK_FONT_24, Noto Sans KR at 24 px is the caption font
+ * itself (it has ASCII and punctuation too, at a matching height).
  * With CONFIG_MUSE_EMOJI, the last fallback is the emoji, 16 px images two
  * cells wide. */
 static const lv_font_t *caption_font(void)
 {
-#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
+#if CONFIG_MUSE_CJK_FONT_24
+    static lv_font_t font;
+    if (!font.get_glyph_dsc) {
+        font = muse_font_cjk_24;
+#if CONFIG_MUSE_LATIN_FONT
+        static lv_font_t cjk;   /* accented letters among the 24 px caption font */
+        cjk = muse_font_cjk_24;
+        cjk.fallback = latin_caption_font();
+        font.fallback = &cjk;
+#elif CONFIG_MUSE_EMOJI
+        font.fallback = &muse_font_emoji_16;
+#endif
+    }
+    return &font;
+#elif CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
     static lv_font_t font;
     if (!font.get_glyph_dsc) {
         font = lv_font_unscii_16;
@@ -2098,6 +2124,18 @@ static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
 #if CONFIG_MUSE_CJK_FONT
     *copy = *base;
     copy->fallback = caption_font();
+#if CONFIG_MUSE_CJK_FONT_24
+    /* The 24 px fallback needs its 28 px line box (and 6 px below the
+     * baseline) under the smaller Montserrat bases too; otherwise Korean
+     * lines would overlap their neighbours. */
+    const lv_font_t *cjk = caption_font();
+    if (copy->line_height < cjk->line_height) {
+        copy->line_height = cjk->line_height;
+    }
+    if (copy->base_line < cjk->base_line) {
+        copy->base_line = cjk->base_line;
+    }
+#endif
     return copy;
 #elif CONFIG_MUSE_LATIN_FONT
     *copy = *base;
@@ -2116,8 +2154,9 @@ static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
 /*
  * The read layout for Text size `size`: the biggest page of reply text that
  * fits inside the ring under Muse and the speaker button. Extra large is
- * unscii-16, doubled on screens 400 px and wider, as replies were before the
- * setting; the others are Montserrat 14, 16, 20 and 28.
+ * unscii-16 (or the 24 px caption font with CONFIG_MUSE_CJK_FONT_24),
+ * doubled on screens 400 px and wider, as replies were before the setting;
+ * the others are Montserrat 14, 16, 20 and 28.
  */
 static void layout_read(int size)
 {
@@ -2136,8 +2175,14 @@ static void layout_read(int size)
         l->scale = 1;
     } else {
         l->font = caption_font();
+#if CONFIG_MUSE_CJK_FONT_24
+        /* The 24 px caption font is already large; doubling it would leave
+         * only a line or two on the panel. */
+        l->scale = 1;
+#else
         /* Rim hints fix a narrow reading column; doubled letters wouldn't fit it. */
         l->scale = s_w >= 400 && !muse_board->rim_controls ? 2 : 1;
+#endif
     }
     int ring_in = s_ring_in, top = s_read_top;
     int cw = lv_font_get_glyph_width(l->font, 'M', ' ') * l->scale;
@@ -2146,9 +2191,16 @@ static void layout_read(int size)
     /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
     /* Keep read replies in a central column clear of dedicated rim hints:
      * 13 of unscii-16's cells wide, at every size. */
+#if CONFIG_MUSE_CJK_FONT_24
+    int max_cols = muse_board->rim_controls ? 13 * 16 / cw : (s_w - 32) / cw;
+#else
     int max_cols = muse_board->rim_controls ? 13 * 16 / cw : 24;
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
+#endif
+#if CONFIG_MUSE_CJK_FONT_24
+    int hangul_w = lv_font_get_glyph_width(caption_font(), 0xAC00, 0) * l->scale;
 #endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
         int n = (read_bottom(c * cw, top, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
@@ -2156,6 +2208,14 @@ static void layout_read(int size)
         while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
             n--;
         }
+#if CONFIG_MUSE_CJK_FONT_24
+        /* Hangul is three bytes a character; keep a whole page inside the
+         * caption buffer (and its newlines) so no line is cut off. */
+        int hangul_per_line = hangul_w > 0 ? c * cw / hangul_w : 0;
+        while (n > 1 && (3 * hangul_per_line + 1) * n > MUSE_CAPTION_MAX) {
+            n--;
+        }
+#endif
         if (c * n > l->cols * l->lines) {
             set_reply_box(l, c, n, top, cw, pitch);
         }
@@ -2196,7 +2256,11 @@ static void build_answer(lv_obj_t *face, int ring_in)
     int h = 3 * pitch - CAPTION_LINE_SPACE;
     int art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * cell;
     set_reply_box(l, CAPTION_W / cw, 3, reply_bottom(CAPTION_W, ring_in) - h, cw, pitch);
+#if CONFIG_MUSE_CJK_FONT_24
+    for (int c = CAPTION_W / cw; c > l->cols; c--) {   /* CAPTION_W already spans 16 Hangul cells */
+#else
     for (int c = 24; c > l->cols; c--) {   /* wider if it still clears Muse */
+#endif
         int top = reply_bottom(c * cw, ring_in) - h;
         if (top >= art_bottom + 6 && fits_across(c * cw, top, ring_in)) {
             set_reply_box(l, c, 3, top, cw, pitch);
@@ -2678,8 +2742,8 @@ static void build_screen(void)
      * whose blank bottom rows can tuck in behind the meter.
      */
     int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
-    int cap_h = 2 * lv_font_get_line_height(&lv_font_unscii_16) + CAPTION_LINE_SPACE;
-    int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
+    int cap_h = 2 * lv_font_get_line_height(caption_font()) + CAPTION_LINE_SPACE;
+    int cap_bottom = CAPTION_BOTTOM;
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
     }
@@ -2758,7 +2822,14 @@ static void build_screen(void)
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
-    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy);
+    int name_y = muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy;
+#if CONFIG_MUSE_CJK_FONT_24
+    if (!muse_board->rim_controls && !s_small) {
+        /* The state label may be in the 24 px CJK font (28 px line box): start the name below it. */
+        name_y = 40 + s_dy + lv_font_get_line_height(&muse_font_cjk_24);
+    }
+#endif
+    lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, name_y);
     if (muse_board->rim_controls) {
         /* Safe chord below the round panel's top, not the full 466 px width, and clear of the rim icons on the rows
          * each line's text takes (the state's Montserrat 20 runs below its box). */

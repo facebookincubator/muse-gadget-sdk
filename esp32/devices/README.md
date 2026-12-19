@@ -910,6 +910,10 @@ edge (`no_ring`): the panel is square.
   pins for the board, `7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe`, installed
   for `esp32s31`; `tools/muse/board.sh` looks for it in
   `~/.espressif/esp-idf-s31` (or set `IDF_EXPORT_S31` to its `export.sh`).
+- **Korean captions:** the overlay turns on the 24 px Noto Sans KR caption
+  font (`CONFIG_MUSE_CJK_FONT=y`, `CONFIG_MUSE_CJK_FONT_24=y`): ASCII,
+  Hangul and punctuation at 24 px on 28 px lines, with the caption band,
+  reply pages and option buttons sized for it (`components/muse/fonts/README.md`).
 - **Espressif's tools:** they come in two generations, one per Vibe Mode
   version, and each talks only to boards of its own (0.2's refuse 0.1 boards:
   `esp-mosaico-vibe-mode/docs/migration-0.2.md` in their utils). Clone
