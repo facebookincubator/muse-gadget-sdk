@@ -1547,8 +1547,8 @@ builds (`CONFIG_MUSE_GADGET_BLE_SESSION`, on with
 `CONFIG_MUSE_GADGET_BLE_STANDALONE`): the gadget's own VM session, with the
 phone as its network. The phone runs TLS, the WebSocket and Noise as the
 gadget's node; the gadget runs what a Wi-Fi gadget runs on its session, from
-the same code (`main/noise_control.cpp`, Device session over BLE): `POST
-/link-control` and `link.register` when the session opens, the heartbeat,
+the same code (`main/noise_control.cpp`, Device session over BLE): its control
+stream and `link.register` when the session opens (below), the heartbeat,
 `link.invoke` answered with `link.result`, and its own request streams
 (`noise_ctrl_req_open()`: `GET /fs/raw`, `/chat/...`). Each ServiceFrame goes
 out as one ServiceRequestEnvelope; each ServiceResponseEnvelope from the phone
@@ -1693,12 +1693,29 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   has ended this session, or a rollback), updates are refused
   (`app_gadget_store_session_tokens()`): the client resends on its next
   connection.
+- **Control stream** (mgcommands.h, Device session, Control stream): stream
+  1, `POST /api/gadget/control` on the Gadget API (`ServiceType::Gadget`),
+  as over Wi-Fi. When the first answer on it refuses it, a reset with
+  `refused_stream` (a phone whose relay carries only the daemon's service, as
+  an older Muse app's does) or a 403 or
+  404 (a VM that doesn't serve it to this credential), the session opens the
+  daemon's `POST /link-control` on stream 5 at once and registers there
+  (`mg.session: /api/gadget/control refused ...: /link-control for this
+  connection`), and every later session of the connection does so straight
+  away; the next connection (`mg_ble_connection_gen()`) tries the Gadget API
+  again. `BleSessionOut` puts everything the shared senders write on
+  `CTRL_STREAM_ID` on the session's control stream, and
+  `ble_session_inbound()` hands what comes on it to them as
+  `CTRL_STREAM_ID`. No timeout: either relay answers. Such a relay refuses
+  the gadget's own Gadget API requests the same way:
+  `noise_ctrl_gadget_api_relayed()` is false on such a connection, for code
+  that has a daemon route for a request (`test_mg_session`'s fallback mode).
 - **A new setup's commit** (Gadget setup v2), like the token proof's
   `clear`, ends the session: `mg_ble_setup_changed()` resets the proof and
   the session, hello included (the connection's MTU stays), so the client
   proves the new key and says hello again.
 - **state** open starts a session (the task in `noise_control.cpp` opens
-  `/link-control`); anything else ends it, with every stream and pending
+  its control stream); anything else ends it, with every stream and pending
   result. Every state the client reports reaches `noise_control.cpp` once,
   a closed with no session open included: a failed open (connecting, then
   closed or no_network, none ever open; mg-session-v1 exchange 14) is an
@@ -1706,7 +1723,7 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   (dropping that closed would leave a gadget whose open failed
   silent). `too_large` ends requests in flight with `NOISE_CTRL_REQ_TOO_LARGE`,
   as on Wi-Fi. A session that fails on the gadget's side (the VM resets or
-  refuses `/link-control`) asks the client to close
+  refuses its control stream, other than the fallback's answers below) asks the client to close
   with open_request 0, then for a new one with open_request 1 once it has and
   Wi-Fi's reconnect backoff has passed (doubling from 2 s to 15 s while
   sessions keep failing within 30 s). Each session has an id
@@ -1735,7 +1752,7 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   (`noise_tx_has_dma_headroom()`, 16 KB for esp_tls; `tx_needs_dma_reserve`
   is false for `BleSessionOut`): the Watcher's BLE-only build idles near
   12 KB internal, and link.register would sit parked behind that check,
-  silently, right after POST /link-control. Every allocation the session makes per
+  silently, right after its control stream's POST. Every allocation the session makes per
   message (out-queue copies, credentials, keys, the incremental tag) goes
   through `cfg.msg_alloc`, PSRAM first (`mg_ble.c`), as do the session task's
   buffers, the ring and, on BLE-only builds with PSRAM, cJSON's nodes
@@ -1749,9 +1766,9 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   whatever the VM sends back reaches the gadget): `ble_session_inbound()`
   takes every message whole, its bytes already credited back. A frame of an
   unknown kind, a Request frame from the VM, a frame on a stream the session
-  doesn't run (anything but `/link-control` and an open daemon request:
+  doesn't run (anything but its control stream and an open daemon request:
   there's no tunnel or identity fetch over BLE, so a request that has ended,
-  stream 2 or 3 or one never opened is nobody's) and a control message of a
+  stream 2 or 3, one never opened, or stream 1 after a fallback is nobody's) and a control message of a
   type it doesn't know (a reply nobody waits for, an unknown event or method)
   are logged by kind, stream, type and size, never content, and accepted. A
   malformed message (not a ServiceResponseEnvelope, an empty one, a frame
@@ -1766,7 +1783,8 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   its data is), the heartbeat a registered gadget
   sends anyway (no id, no reply to wait for; the VM only marks the node
   alive), after whatever control message is going out. It answers on
-  `mg.session`: `sent link.heartbeat (27 bytes) on /link-control` (`, sealed`
+  `mg.session`: `sent link.heartbeat (27 bytes) on /api/gadget/control` (or
+  `on /link-control` after a fallback; `, sealed`
   on a sealed session), `no session`, or `not registered yet` before the
   `link.register` reply.
 - **Logs** never show the credential. The device session logs on

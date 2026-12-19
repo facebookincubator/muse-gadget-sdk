@@ -172,6 +172,14 @@ void noise_ctrl_ble_request_open(void);
 // and invoke results from before it are dropped, never carried into a session
 // under the new pairing. Doesn't block.
 void noise_ctrl_ble_pairing_changed(void);
+// Whether the session carries the VM's Gadget API (noise_ctrl_req_open_gadget_api()
+// and the rest on ServiceType::Gadget): always over Wi-Fi; over BLE, until the
+// phone (or the VM) refuses the Gadget API's control stream on this connection
+// (protocols/mgcommands.h, Device session, Control stream). A phone whose relay
+// carries only the daemon's service refuses every Gadget API request the same
+// way, so on such a connection a request the daemon also serves goes on its
+// daemon route (noise_ctrl_req_open()). Any task.
+bool noise_ctrl_gadget_api_relayed(void);
 
 // ---- The active task ----
 //

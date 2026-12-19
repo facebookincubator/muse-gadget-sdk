@@ -1128,8 +1128,12 @@ Link's control stream, tunnel and agent-name fetch use the VM's Gadget API
 `/api/gadget/identity` and its avatar files through
 `noise_ctrl_req_open_gadget_api()`, or `noise_ctrl_req_open_gadget_api_hdr()`
 for the reply's headers (the still's ETag and Retry-After). The device session
-over BLE (BLE-only gadgets, through the phone's relay) keeps its control stream
-on the daemon's `POST /link-control`. The requests below go to the VM's daemon.
+over BLE (BLE-only gadgets, through the phone's relay) opens its control stream
+on the Gadget API too, and on the daemon's `POST /link-control` for the rest of
+the connection when the phone's relay refuses it (it carries only the daemon's
+service; `components/muse_gadget_ble/README.md`, Device session); such a relay
+refuses every Gadget API request, which `noise_ctrl_gadget_api_relayed()`
+tells. The requests below go to the VM's daemon.
 
 `CONFIG_HOMEHUB_DAEMON_REQUESTS` (on by default, on every board, Link-only
 builds included) lets firmware open its own HTTP requests to the VM's daemon
@@ -2237,7 +2241,7 @@ its constants.
   owed look, the picture test's ask; at most 15 min).
   Its start, with the link up and no session, asks for one at once; while
   it's active an open session gets an empty BodyChunk on the existing
-  control stream (/link-control) after 15 s with nothing sent
+  control stream after 15 s with nothing sent
   (`NOISE_CTRL_KEEPALIVE_MS`, under iOS's ~30 s suspension; never a new
   POST); its end sends nothing more: no keepalive, no ask (a waiting ask is
   dropped silently). An open session left with no task is closed by the

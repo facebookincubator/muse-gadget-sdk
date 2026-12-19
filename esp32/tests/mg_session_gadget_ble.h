@@ -48,6 +48,7 @@ void gb_connect(const gb_ops_t *ops, uint32_t max_message, uint32_t window, uint
                 const uint8_t *device_nonce, const uint8_t *challenge, size_t challenge_len, const uint8_t *confirm,
                 size_t confirm_len);
 void gb_disconnect(void);
+uint32_t gb_connection_gen(void);   /* a new number at every gb_connect (mg_ble_connection_gen()) */
 void gb_set_nonce(const uint8_t *device_nonce);   /* the next proof's device nonce */
 bool gb_proof_matched(void);
 void gb_write(const uint8_t *d, size_t n);

@@ -3872,6 +3872,17 @@ bool mg_ble_connected(void)
     return s_conn != BLE_HS_CONN_HANDLE_NONE;
 }
 
+uint32_t mg_ble_connection_gen(void)
+{
+    if (!s_ready) {
+        return 0;
+    }
+    mg_lock();
+    uint32_t gen = s_conn_gen;
+    mg_unlock();
+    return gen;
+}
+
 /* ---- who is connected (Status page) ---------------------------------
  *
  * client_app (19) lives in mg_proto (per connection). The name the page

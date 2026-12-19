@@ -354,6 +354,9 @@ bool mg_ble_queue_forget(const char *why);
 
 /* An mg client is connected (not necessarily ready for audio). */
 bool mg_ble_connected(void);
+/* The connection's number: a new one at every connection, never 0 (0 before
+ * the first). Any task. */
+uint32_t mg_ble_connection_gen(void);
 /* ...and ready for audio, with push-to-talk on: a press goes to it (mg_ble_link() is MG_LINK_READY). */
 bool mg_ble_ptt_ready(void);
 /* Where the client is, for the screen: kept current on every BLE event and command. */

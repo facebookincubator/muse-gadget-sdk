@@ -1302,10 +1302,11 @@ struct tx_needs_dma_reserve {
     static constexpr bool value = true;
 };
 
-// The service a session's control stream is on: the VM's Gadget API over
-// Wi-Fi (POST /api/gadget/control); the device session over BLE
-// (BleSessionOut) keeps POST /link-control on the daemon, the route the
-// phone's relay carries.
+// The service a session's control stream is on: the VM's Gadget API (POST
+// /api/gadget/control). The device session over BLE (BleSessionOut) puts
+// whatever the shared senders write on CTRL_STREAM_ID on its session's control
+// stream, which is the daemon's /link-control on a connection whose phone
+// refused the Gadget API (BleSessionOut::SetControl()).
 template <typename Session>
 struct control_service {
     static constexpr ServiceType value = GADGET_SERVICE;
@@ -4253,8 +4254,9 @@ static void noise_ctrl_task(void *arg) {
 // phone as its network (protocols/mgcommands.h, Device session): the phone
 // runs TLS, the WebSocket and Noise as this gadget's node and carries that
 // session's messages over BLE. What goes over it comes from the code
-// run_session() runs: link.register on the control stream (POST /link-control
-// on the daemon here, the route the phone's relay carries), the heartbeat,
+// run_session() runs: link.register on the control stream (POST
+// /api/gadget/control on the Gadget API, or the daemon's POST /link-control on
+// a connection whose phone relays only the daemon: Control stream, below), the heartbeat,
 // link.invoke and link.result (control_tx_step, dispatch_inbound_frame), and
 // the extra daemon requests (req_pump_tx). Only the transport differs: each
 // ServiceFrame goes out as one ServiceRequestEnvelope (mg_ble_session_send()),
@@ -4288,6 +4290,14 @@ class BleSessionOut {
         session_ = session;
         pending_size_ = 0;
         last_sent_us_ = esp_timer_get_time();
+        SetControl(GADGET_SERVICE, CTRL_STREAM_ID);
+    }
+    // The session's control stream: every frame written on CTRL_STREAM_ID
+    // (the shared senders', the keepalive, the open) goes on this stream and
+    // service instead.
+    void SetControl(ServiceType service, int64_t stream_id) {
+        ctrl_service_ = service;
+        ctrl_stream_ = stream_id;
     }
     StatusWithSize StartOutboundApplicationRequest(
         ServiceType service, int64_t stream_id, ApplicationRequestView request,
@@ -4336,6 +4346,10 @@ class BleSessionOut {
     StatusWithSize Start(ServiceType service, ServiceFrameView frame,
                          ByteSpan frame_scratch, ByteSpan envelope_scratch) noexcept {
         if (pending_size_) return StatusWithSize(Status::FailedPrecondition(), 0);
+        if (frame.stream_id == CTRL_STREAM_ID) {
+            service = ctrl_service_;
+            frame.stream_id = ctrl_stream_;
+        }
         StatusWithSize encoded = EncodeServiceFrame(frame, frame_scratch);
         if (!encoded.ok()) return encoded;
         StatusWithSize envelope = EncodeServiceRequestEnvelope(
@@ -4350,6 +4364,8 @@ class BleSessionOut {
     }
     size_t max_envelope_ = 0;
     uint32_t session_ = 0;
+    ServiceType ctrl_service_ = GADGET_SERVICE;
+    int64_t ctrl_stream_ = CTRL_STREAM_ID;
     const uint8_t *pending_ = nullptr;
     size_t pending_size_ = 0;
     int64_t last_sent_us_ = 0;
@@ -4360,11 +4376,6 @@ struct tx_needs_dma_reserve<BleSessionOut> {
     static constexpr bool value = false;
 };
 
-template <>
-struct control_service<BleSessionOut> {
-    static constexpr ServiceType value = ServiceType::Daemon;
-};
-
 static bool flush_outbound(esp_tls_t *, BleSessionOut &out, uint8_t *) {
     return out.Flush();
 }
@@ -4372,6 +4383,26 @@ static bool flush_outbound(esp_tls_t *, BleSessionOut &out, uint8_t *) {
 static size_t body_chunk_max(const BleSessionOut &out) {
     size_t max = out.max_envelope() > BLE_CHUNK_OVERHEAD ? out.max_envelope() - BLE_CHUNK_OVERHEAD : 0;
     return max < CTRL_BODY_CHUNK_MAX ? max : CTRL_BODY_CHUNK_MAX;
+}
+
+// Control stream (mgcommands.h, Device session): each session opens POST
+// /api/gadget/control on the Gadget API, on CTRL_STREAM_ID as over Wi-Fi.
+// When the first answer on it refuses it (a reset with refused_stream: a phone
+// whose relay carries only the daemon's service; or a 403 or 404: a VM that
+// doesn't serve it to this credential), the gadget opens the daemon's POST
+// /link-control at once, on a stream of its own so nothing the refused stream
+// still gets counts as its, and keeps to it for every later session of the
+// connection. There is no timeout: the relay answers either way.
+#define BLE_DAEMON_CTRL_STREAM_ID 5
+#define BLE_DAEMON_CONTROL_PATH "/link-control"
+// The connection (mg_ble_connection_gen()) whose control stream fell back to
+// the daemon, 0 none. Set on the session task; read on any task
+// (noise_ctrl_gadget_api_relayed()).
+static std::atomic<uint32_t> s_ble_daemon_conn{0};
+
+static bool ble_daemon_route() {
+    uint32_t conn = s_ble_daemon_conn.load();
+    return conn && conn == mg_ble_connection_gen();
 }
 
 // One VM session over BLE, from the client's open to the state after it.
@@ -4395,6 +4426,8 @@ struct ble_link {
     // session.ping: asked for (waiting for the control slot), and in the slot.
     bool ping_pending;
     bool ping_in_slot;
+    bool ctrl_daemon;     // the control stream is the daemon's /link-control (Control stream)
+    bool ctrl_answered;   // something came on it: no fallback after that
 };
 
 // The client's state reports (mg_ble's session_state, on the BLE host or
@@ -4579,10 +4612,54 @@ static void ble_session_end(ble_link &link, bool too_large) {
     ble_heap_note("at the end");
 }
 
-// What run_session() does once Noise is up, on the daemon's POST
-// /link-control (run_session() opens /api/gadget/control on the Gadget API),
-// then link.register in the control slot, in device session id. False if it
-// couldn't start.
+// Opens the session's control stream on this connection's route (Control
+// stream, above) and puts link.register in the control slot, what run_session()
+// does once Noise is up. What a registration under way on a refused stream had
+// sent starts over. False if it couldn't.
+static bool ble_control_open(ble_link &link) {
+    link.ctrl_daemon = ble_daemon_route();
+    link.ctrl_answered = false;
+    link.out.SetControl(link.ctrl_daemon ? ServiceType::Daemon : GADGET_SERVICE,
+                        link.ctrl_daemon ? BLE_DAEMON_CTRL_STREAM_ID : CTRL_STREAM_ID);
+    const char *path = link.ctrl_daemon ? BLE_DAEMON_CONTROL_PATH : GADGET_CONTROL_PATH;
+    ApplicationRequestView req;
+    req.verb = StringView("POST");
+    req.path = StringView(path);
+    req.end_body = false;
+    auto open_sws = link.out.StartOutboundApplicationRequest(
+        GADGET_SERVICE, CTRL_STREAM_ID, req,
+        ByteSpan(link.svc_scratch, OUT_SVC_SCRATCH),
+        ByteSpan(link.env_scratch, OUT_ENV_SCRATCH));
+    if (!open_sws.ok() || !flush_outbound(nullptr, link.out, nullptr)) {
+        ESP_LOGE(MG_SESSION_TAG, "device session: POST %s failed", path);
+        return false;
+    }
+    clear_pending_json_body(link.control_tx);
+    link.ping_pending = link.ping_in_slot = false;
+    link.heartbeat_sent = false;
+    s_register_sent_us = 0;
+    s_register_acked = false;
+    s_register_rejected = false;
+    s_heartbeat_registered = false;
+    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
+    // registers once the store reads.
+    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
+    char *reg_json = build_register_json();
+    if (!reg_json) {
+        ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"
+                                                                  : "no node id to register with");
+        return false;
+    }
+    link.control_tx = {reg_json, strlen(reg_json), 0, false, link.session_generation};
+    link.control_tx.is_registration = true;
+    ESP_LOGI(MG_SESSION_TAG, "device session open: POST %s over BLE", path);
+    return true;
+}
+
+// What run_session() does once Noise is up: the control stream (POST
+// /api/gadget/control on the Gadget API, or /link-control on a connection that
+// fell back), then link.register in the control slot, in device session id.
+// False if it couldn't start.
 static bool ble_session_begin(ble_link &link, uint32_t id) {
     link.id = id;
 #if CONFIG_HOMEHUB_DAEMON_REQUESTS
@@ -4614,18 +4691,7 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
         return false;
     }
 
-    ApplicationRequestView req;
-    req.verb = StringView("POST");
-    req.path = StringView("/link-control");
-    req.end_body = false;
-    auto open_sws = link.out.StartOutboundApplicationRequest(
-        ServiceType::Daemon, CTRL_STREAM_ID, req,
-        ByteSpan(link.svc_scratch, OUT_SVC_SCRATCH),
-        ByteSpan(link.env_scratch, OUT_ENV_SCRATCH));
-    if (!open_sws.ok() || !flush_outbound(nullptr, link.out, nullptr)) {
-        ESP_LOGE(MG_SESSION_TAG, "device session: POST /link-control failed");
-        return false;
-    }
+    if (!ble_control_open(link)) return false;
 
     // A result for the session that just ended with a state the gadget didn't
     // ask for (closed, no_network: iOS ends it at each wake), queued within
@@ -4650,23 +4716,7 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     s_ble_carry = false;
     if (kept) ESP_LOGI(MG_SESSION_TAG, "%d invoke result(s) from the last session go in this one", kept);
     req_streams_end();
-
-    s_register_acked = false;
-    s_register_rejected = false;
-    s_heartbeat_registered = false;
-    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
-    // registers once the store reads.
-    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
-    char *reg_json = build_register_json();
-    if (!reg_json) {
-        ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"
-                                                                  : "no node id to register with");
-        return false;
-    }
-    link.control_tx = {reg_json, strlen(reg_json), 0, false, link.session_generation};
-    link.control_tx.is_registration = true;
     s_connected = true;
-    ESP_LOGI(MG_SESSION_TAG, "device session open: POST /link-control over BLE");
     ble_heap_note("at open");
     return true;
 }
@@ -4701,11 +4751,37 @@ static const char *ble_frame_kind(ServiceFrameKind k) {
     }
 }
 
-// A frame on a stream this session runs: /link-control, or an open daemon
-// request. There's no tunnel and no GET /api/gadget/me over BLE, so anything on
-// another stream (theirs, a request that has ended, one never opened) is
-// nobody's: over Wi-Fi dispatch_inbound_frame() would read its BodyChunks as
-// control messages, and end the session on its Reset or refusal.
+// The first answer on the Gadget API's control stream refuses it (Control
+// stream, above): the phone's relay resets it with refused_stream, or the VM
+// answers 403 or 404.
+static bool ble_gadget_api_refused(const ble_link &link, const DecodedServiceFrame &frame) {
+    if (link.ctrl_daemon || link.ctrl_answered) return false;
+    if (frame.kind == ServiceFrameKind::Reset) return frame.reset.code == ResetCode::RefusedStream;
+    return frame.kind == ServiceFrameKind::Response
+           && (frame.response.status == 403 || frame.response.status == 404);
+}
+
+// The daemon's /link-control in its place, in this session and every later one
+// of the connection. False if it couldn't open (the session fails, and the next
+// one opens /link-control).
+static bool ble_control_fall_back(ble_link &link, const DecodedServiceFrame &frame) {
+    if (frame.kind == ServiceFrameKind::Reset) {
+        ESP_LOGW(MG_SESSION_TAG, GADGET_CONTROL_PATH " refused (reset, code %d): the phone relays only the daemon; "
+                 BLE_DAEMON_CONTROL_PATH " for this connection", (int)frame.reset.code);
+    } else {
+        ESP_LOGW(MG_SESSION_TAG, GADGET_CONTROL_PATH " refused (%d): " BLE_DAEMON_CONTROL_PATH " for this connection",
+                 (int)frame.response.status);
+    }
+    s_ble_daemon_conn = mg_ble_connection_gen();
+    return ble_control_open(link);
+}
+
+// A frame on a stream this session runs: its control stream, or an open
+// daemon request. There's no tunnel and no GET /api/gadget/me over BLE, so
+// anything on another stream (theirs, a request that has ended, one never
+// opened, the Gadget API's control stream after a fallback) is nobody's: over
+// Wi-Fi dispatch_inbound_frame() would read its BodyChunks as control
+// messages, and end the session on its Reset or refusal.
 static bool ble_frame_ours(const DecodedServiceFrame &frame) {
     if (frame.stream_id == CTRL_STREAM_ID) return true;
 #if CONFIG_HOMEHUB_DAEMON_REQUESTS
@@ -4746,7 +4822,16 @@ static bool ble_session_inbound(ble_link &link, size_t n) {
         }
         return true;
     }
-    if (!ble_frame_ours(frame)) {
+    // The session's control stream goes to the shared code as CTRL_STREAM_ID; after a fallback, what still comes
+    // on the Gadget API's (CTRL_STREAM_ID itself) is nobody's.
+    bool ctrl = frame.stream_id == (link.ctrl_daemon ? BLE_DAEMON_CTRL_STREAM_ID : CTRL_STREAM_ID);
+    bool given_up = !ctrl && frame.stream_id == CTRL_STREAM_ID;
+    if (ctrl) {
+        if (ble_gadget_api_refused(link, frame)) return ble_control_fall_back(link, frame);
+        link.ctrl_answered = true;
+        frame.stream_id = CTRL_STREAM_ID;
+    }
+    if (given_up || !ble_frame_ours(frame)) {
         ESP_LOGI(MG_SESSION_TAG, "unhandled %s frame on stream %lld (%u bytes): accepted",
                  ble_frame_kind(frame.kind), (long long)frame.stream_id, (unsigned)n);
         return true;
@@ -4808,8 +4893,9 @@ static bool ble_session_turn(ble_link &link, bool *did) {
                 ble_heap_note("after link.register");
             } else if (link.ping_in_slot) {
                 link.ping_in_slot = false;
-                ESP_LOGI(MG_SESSION_TAG, "session.ping: sent link.heartbeat (%u bytes) on /link-control%s",
-                         (unsigned)len, mg_ble_session_sealed() ? ", sealed" : "");
+                ESP_LOGI(MG_SESSION_TAG, "session.ping: sent link.heartbeat (%u bytes) on %s%s", (unsigned)len,
+                         link.ctrl_daemon ? BLE_DAEMON_CONTROL_PATH : GADGET_CONTROL_PATH,
+                         mg_ble_session_sealed() ? ", sealed" : "");
             }
         }
     }
@@ -5005,7 +5091,7 @@ static bool ble_task_update(const ble_link &link) {
 }
 
 // While a task is active, an open session is kept awake (the keepalive): an
-// empty BodyChunk on the existing /link-control stream once
+// empty BodyChunk on the existing control stream once
 // nothing has gone for NOISE_CTRL_KEEPALIVE_MS, between control messages
 // (never inside one) and never a new POST. True if it sent one; false if the
 // send failed (the session ends) through *failed.
@@ -5017,14 +5103,15 @@ static bool ble_keepalive(ble_link &link, bool *failed) {
     }
     BodyChunkView chunk;
     chunk.end_body = false;   // no data: the stream stays open
-    auto sws = link.out.StartOutboundBodyChunk(ServiceType::Daemon, CTRL_STREAM_ID, chunk,
+    auto sws = link.out.StartOutboundBodyChunk(GADGET_SERVICE, CTRL_STREAM_ID, chunk,
                                                ByteSpan(link.svc_scratch, OUT_SVC_SCRATCH),
                                                ByteSpan(link.env_scratch, OUT_ENV_SCRATCH));
     if (!sws.ok() || !flush_outbound(nullptr, link.out, nullptr)) {
         *failed = true;
         return false;
     }
-    ESP_LOGI(MG_SESSION_TAG, "keepalive: an empty /link-control frame (task active)");
+    ESP_LOGI(MG_SESSION_TAG, "keepalive: an empty %s frame (task active)",
+             link.ctrl_daemon ? BLE_DAEMON_CONTROL_PATH : GADGET_CONTROL_PATH);
     return true;
 }
 
@@ -5386,6 +5473,10 @@ extern "C" void noise_ctrl_task_hold(noise_task_t kind, uint32_t ms) {
 extern "C" void noise_ctrl_user_action(void) {
     noise_ctrl_task_hold(NOISE_TASK_USER, NOISE_CTRL_USER_TASK_MS);
 }
+
+extern "C" bool noise_ctrl_gadget_api_relayed(void) {
+    return !ble_daemon_route();
+}
 #else
 // A Wi-Fi gadget's own session is always open (the active-task rule covers
 // phone-relayed sessions only): the task holds change nothing here.
@@ -5395,6 +5486,10 @@ extern "C" void noise_ctrl_task_hold(noise_task_t kind, uint32_t ms) {
 }
 
 extern "C" void noise_ctrl_user_action(void) {}
+
+extern "C" bool noise_ctrl_gadget_api_relayed(void) {
+    return true;
+}
 #endif  // CONFIG_MUSE_GADGET_BLE_SESSION
 
 // ---- Public API (extern "C") ------------------------------------------------

@@ -33,8 +33,14 @@
 
 LOG_MODULE_REGISTER(mg_vm_link, CONFIG_MG_LOG_LEVEL);
 
-/* esp32/main/noise_control.cpp's control stream and register request id. */
+/* The control stream (mgcommands.h, Device session, Control stream): the
+ * VM's Gadget API, on esp32/main/noise_control.cpp's control stream id, or
+ * the daemon's /link-control on its own stream once the phone or the VM
+ * refused the Gadget API on this connection. And the register request id. */
 #define CTRL_STREAM 1
+#define GADGET_CONTROL_PATH "/api/gadget/control"
+#define DAEMON_CTRL_STREAM 5
+#define DAEMON_CONTROL_PATH "/link-control"
 #define REGISTER_ID "reg-1"
 #define CONTROL_MAX CONFIG_MG_VM_LINK_CONTROL_MAX
 #define NAME_MAX_LEN 48
@@ -43,12 +49,12 @@ LOG_MODULE_REGISTER(mg_vm_link, CONFIG_MG_LOG_LEVEL);
 /* The most one control message takes in the session's send queue. */
 #define CONTROL_ROOM (PREFIX_MAX + 4 + CONTROL_MAX)
 
-/* After a failed /link-control the gadget asks for a new session this long
+/* After a failed control stream the gadget asks for a new session this long
  * after, doubling up to the most, as esp32/main/noise_control.cpp
  * reconnects (RECONNECT_MIN_MS, RECONNECT_MAX_MS). */
 #define REOPEN_MIN_MS 1000
 #define REOPEN_MAX_MS 15000
-/* The backoff starts over only after a /link-control that stayed up this
+/* The backoff starts over only after a control stream that stayed up this
  * long past `registered` (a server that registers and
  * then ends at once must not be asked again every second forever). */
 #define REOPEN_STABLE_MS 60000
@@ -61,9 +67,12 @@ static size_t n_commands;
 static const struct mg_vm_identity *ident;
 
 static struct {
-	bool open;       /* the session is open and /link-control was opened */
+	bool open;       /* the session is open and its control stream was opened */
 	bool registered; /* link.register's reply said registered */
-	bool failed;     /* the VM refused or reset /link-control */
+	bool failed;     /* the VM refused or reset the control stream */
+	bool answered;   /* something came on the control stream (no fallback after it) */
+	uint8_t stream;  /* the control stream: CTRL_STREAM or DAEMON_CTRL_STREAM */
+	uint8_t service; /* ...and its service: MG_ENV_GADGET or MG_ENV_DAEMON */
 	size_t ctrl_len; /* bytes in ctrl_in */
 	uint32_t skip;   /* bytes left of a control message too long to keep */
 	uint32_t setup;  /* the setup it opened on (mg_setup_store_generation()) */
@@ -73,6 +82,9 @@ static struct {
 static struct k_work_delayable unpaired_work;
 static uint32_t unpaired_setup;
 static int64_t registered_at; /* when link.register was answered registered (0: not) */
+/* This connection's phone (or the VM) refused the Gadget API's control
+ * stream: every session until the connection ends opens /link-control. */
+static bool daemon_route;
 
 /* The buffers (struct mg_vm_link_mem) are the session's: the link runs only
  * while a session is open, and its memory is allocated then. */
@@ -83,7 +95,7 @@ static int64_t registered_at; /* when link.register was answered registered (0: 
 
 static struct k_work_delayable heartbeat_work;
 static struct k_work_delayable reopen_work;
-/* The keepalive: an empty frame on /link-control while a task is active
+/* The keepalive: an empty frame on the control stream while a task is active
  * (CONFIG_MG_VM_KEEPALIVE_MS; host tests set it per test). */
 static struct k_work_delayable keepalive_work;
 static uint32_t keepalive_ms = CONFIG_MG_VM_KEEPALIVE_MS;
@@ -191,15 +203,20 @@ static const char *log_safe(const char *in, size_t n, char *out, size_t out_len)
  * Sending
  * ---------------------------------------------------------------------- */
 
-/* One control message: a body chunk on /link-control carrying the length
- * and the JSON. */
+static const char *control_path(void)
+{
+	return l.service == MG_ENV_DAEMON ? DAEMON_CONTROL_PATH : GADGET_CONTROL_PATH;
+}
+
+/* One control message: a body chunk on the control stream carrying the
+ * length and the JSON. */
 static int send_control(const char *json, size_t len)
 {
 	uint8_t prefix[PREFIX_MAX];
 	uint8_t le[4] = {(uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
 			 (uint8_t)(len >> 24)};
-	int n = mg_env_body_chunk_request_prefix(MG_ENV_DAEMON, CTRL_STREAM, sizeof(le) + len,
-						 prefix, sizeof(prefix));
+	int n = mg_env_body_chunk_request_prefix(l.service, l.stream, sizeof(le) + len, prefix,
+						 sizeof(prefix));
 	const struct mg_vm_iov iov[] = {{prefix, n > 0 ? (size_t)n : 0}, {le, 4}, {json, len}};
 
 	return n < 0 ? n : mg_vm_session_sendv(iov, ARRAY_SIZE(iov));
@@ -333,9 +350,10 @@ static void send_waiting(void)
 		if (now - test_waiting <= WAIT_OPEN_MS) {
 			int err = send_control(hb, sizeof(hb) - 1);
 
-			LOG_INF("mg.link: out: test link.heartbeat on /link-control (%u B, waited "
-				"for the session)%s",
-				(unsigned int)(sizeof(hb) - 1), err ? ": not sent" : "");
+			LOG_INF("mg.link: out: test link.heartbeat on %s (%u B, waited for the "
+				"session)%s",
+				control_path(), (unsigned int)(sizeof(hb) - 1),
+				err ? ": not sent" : "");
 		}
 		test_waiting = 0;
 	}
@@ -354,17 +372,17 @@ bool mg_vm_link_owes(void)
 	       (test_waiting && now - test_waiting <= WAIT_OPEN_MS);
 }
 
-/* An empty body chunk on the open /link-control stream: the VM reads no
- * message from it, and on iOS it keeps a backgrounded app awake (never a new
- * POST, which would be a second link stream for the node). */
+/* An empty body chunk on the open control stream: the VM reads no message
+ * from it, and on iOS it keeps a backgrounded app awake (never a new POST,
+ * which would be a second link stream for the node). */
 static int send_keepalive(void)
 {
 	const struct mg_env_frame f = {
-		.stream_id = CTRL_STREAM,
+		.stream_id = l.stream,
 		.kind = MG_ENV_BODY_CHUNK,
 	};
 	uint8_t msg[16];
-	int n = mg_env_encode_request_message(MG_ENV_DAEMON, &f, msg, sizeof(msg));
+	int n = mg_env_encode_request_message(l.service, &f, msg, sizeof(msg));
 
 	if (n > 0) {
 		const struct mg_vm_iov iov = {msg, (size_t)n};
@@ -411,30 +429,47 @@ void mg_vm_link_test_keepalive(uint32_t ms)
 	}
 }
 
-void mg_vm_link_open(void)
+/* What a Wi-Fi gadget does once its Noise session is up: POST on the
+ * control stream, on the Gadget API or, once this connection fell back, on
+ * the daemon (mgcommands.h, Control stream), and link.register on it. */
+static int open_control(void)
 {
-	static const char verb[] = "POST", path[] = "/link-control";
-	const struct mg_env_frame f = {
-		.stream_id = CTRL_STREAM,
+	static const char verb[] = "POST";
+	struct mg_env_frame f = {
 		.kind = MG_ENV_REQUEST,
 		.verb = {(const uint8_t *)verb, sizeof(verb) - 1},
-		.path = {(const uint8_t *)path, sizeof(path) - 1},
 	};
-	uint8_t msg[32];
+	uint8_t msg[48];
 	int n;
 
-	mg_vm_link_close();
-	l.open = true;
-	l.setup = mg_setup_store_generation();
-	/* What a Wi-Fi gadget does once its Noise session is up. */
-	n = mg_env_encode_request_message(MG_ENV_DAEMON, &f, msg, sizeof(msg));
+	l.stream = daemon_route ? DAEMON_CTRL_STREAM : CTRL_STREAM;
+	l.service = daemon_route ? MG_ENV_DAEMON : MG_ENV_GADGET;
+	l.answered = false;
+	l.ctrl_len = 0;
+	l.skip = 0;
+	f.stream_id = l.stream;
+	f.path = mg_env_str(control_path());
+	n = mg_env_encode_request_message(l.service, &f, msg, sizeof(msg));
 	if (n > 0) {
 		const struct mg_vm_iov iov = {msg, (size_t)n};
 
 		n = mg_vm_session_sendv(&iov, 1);
 	}
 	if (n < 0 || send_register()) {
-		LOG_ERR("mg.link: couldn't open /link-control (%d)", n);
+		LOG_ERR("mg.link: couldn't open %s (%d)", control_path(), n);
+		return n < 0 ? n : -EIO;
+	}
+	LOG_INF("mg.link: POST %s on stream %u (service %u)", control_path(),
+		(unsigned int)l.stream, (unsigned int)l.service);
+	return 0;
+}
+
+void mg_vm_link_open(void)
+{
+	mg_vm_link_close();
+	l.open = true;
+	l.setup = mg_setup_store_generation();
+	if (open_control()) {
 		return;
 	}
 	send_waiting(); /* behind link.register, what waited for the session */
@@ -458,6 +493,12 @@ void mg_vm_link_disconnected(void)
 {
 	(void)k_work_cancel_delayable(&heartbeat_work);
 	hb_waiting = test_waiting = 0;
+	daemon_route = false; /* the next connection tries the Gadget API again */
+}
+
+bool mg_vm_link_daemon_route(void)
+{
+	return daemon_route;
 }
 
 static void reopen_fn(struct k_work *work)
@@ -468,8 +509,8 @@ static void reopen_fn(struct k_work *work)
 	}
 }
 
-/* A Wi-Fi gadget treats a refused or reset /link-control as the end of its
- * session and reconnects (esp32/main/noise_control.cpp): without it the
+/* A Wi-Fi gadget treats a refused or reset control stream as the end of
+ * its session and reconnects (esp32/main/noise_control.cpp): without it the
  * gadget's commands are unreachable. This one asks the client for a new
  * session, with the same backoff. */
 static void control_failed(void)
@@ -488,6 +529,39 @@ static void control_failed(void)
 	LOG_WRN("mg.link: asking for a new session in %u ms", (unsigned int)reopen_ms);
 	k_work_reschedule_for_queue(mg_app_wq(), &reopen_work, K_MSEC(reopen_ms));
 	reopen_ms = MIN(reopen_ms * 2, REOPEN_MAX_MS);
+}
+
+/* The first answer on the Gadget API's control stream refuses it
+ * (mgcommands.h, Control stream): a reset with refused_stream, the phone's
+ * relay carrying only the daemon's service, or a 403 or 404, a VM that
+ * doesn't serve it to this credential. */
+static bool gadget_api_refused(const struct mg_env_frame *f)
+{
+	if (l.service != MG_ENV_GADGET || l.answered) {
+		return false;
+	}
+	return (f->kind == MG_ENV_RESET && f->reset_code == MG_ENV_RESET_REFUSED_STREAM) ||
+	       (f->kind == MG_ENV_RESPONSE && (f->status == 403 || f->status == 404));
+}
+
+/* The daemon's /link-control in its place, in this session and every later
+ * one of the connection; what still comes on the Gadget API's stream is
+ * nobody's. If it can't go now, a new session opens it. */
+static void fall_back(const struct mg_env_frame *f)
+{
+	if (f->kind == MG_ENV_RESET) {
+		LOG_WRN("mg.link: " GADGET_CONTROL_PATH " refused (reset, code %d): the phone "
+			"relays only the daemon; " DAEMON_CONTROL_PATH " for this connection",
+			(int)f->reset_code);
+	} else {
+		LOG_WRN("mg.link: " GADGET_CONTROL_PATH " refused (%d): " DAEMON_CONTROL_PATH
+			" for this connection",
+			(int)f->status);
+	}
+	daemon_route = true;
+	if (open_control()) {
+		control_failed();
+	}
 }
 
 /* ------------------------------------------------------------------------
@@ -694,7 +768,7 @@ static void on_control(char *json, size_t len)
 		type ? type : "-", method ? method : "-", (unsigned int)len);
 }
 
-/* Body bytes of /link-control: u32-LE length, JSON, ... */
+/* Body bytes of the control stream: u32-LE length, JSON, ... */
 static void ctrl_feed(const uint8_t *data, size_t len)
 {
 	while (len > 0) {
@@ -750,14 +824,21 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 	if (!l.open) {
 		return;
 	}
-	if (f.stream_id != CTRL_STREAM) {
+	if (f.stream_id != l.stream) {
 		/* No other streams yet: a Wi-Fi gadget's GET /fs/raw and the
-		 * like would be routed here. Taken and logged (the relay's
-		 * placeholder): its bytes are given back like any other. */
+		 * like would be routed here, and so is what still comes on the
+		 * Gadget API's stream after a fallback. Taken and logged (the
+		 * relay's placeholder): its bytes are given back like any
+		 * other. */
 		LOG_INF("mg.link: in: frame kind %d on stream %lld, %u B body: no handler yet",
 			(int)f.kind, (long long)f.stream_id, (unsigned int)f.body.n);
 		return;
 	}
+	if (gadget_api_refused(&f)) {
+		fall_back(&f);
+		return;
+	}
+	l.answered = true;
 	switch (f.kind) {
 	case MG_ENV_RESPONSE:
 		if (f.status == 200 && f.end_body) {
@@ -766,20 +847,20 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 			 * closed and the session's re-ask reopens. Its inline
 			 * body's control messages count first (a last
 			 * link.unpaired among them). */
-			LOG_INF("mg.link: /link-control open");
+			LOG_INF("mg.link: %s open", control_path());
 			if (f.body.n) {
 				ctrl_feed(f.body.p, f.body.n);
 			}
-			LOG_WRN("mg.link: the VM ended /link-control in its response");
+			LOG_WRN("mg.link: the VM ended %s in its response", control_path());
 		} else if (f.status == 200) {
-			LOG_INF("mg.link: /link-control open");
+			LOG_INF("mg.link: %s open", control_path());
 			/* The response's inline body carries control messages
 			 * too (the ESP32 reads them the same way). */
 			if (f.body.n) {
 				ctrl_feed(f.body.p, f.body.n);
 			}
 		} else {
-			LOG_ERR("mg.link: the VM refused /link-control (%d)", (int)f.status);
+			LOG_ERR("mg.link: the VM refused %s (%d)", control_path(), (int)f.status);
 			control_failed();
 		}
 		break;
@@ -789,16 +870,16 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 			/* A clean end: the client reports closed and the
 			 * session's re-ask reopens (one
 			 * reopen path, not two racing). */
-			LOG_WRN("mg.link: the VM ended /link-control");
+			LOG_WRN("mg.link: the VM ended %s", control_path());
 		}
 		break;
 	case MG_ENV_RESET:
-		LOG_WRN("mg.link: the VM reset /link-control (code %d)", (int)f.reset_code);
+		LOG_WRN("mg.link: the VM reset %s (code %d)", control_path(), (int)f.reset_code);
 		control_failed();
 		break;
 	default:
-		LOG_INF("mg.link: in: frame kind %d on /link-control, %u B: no handler yet",
-			(int)f.kind, (unsigned int)f.body.n);
+		LOG_INF("mg.link: in: frame kind %d on %s, %u B: no handler yet", (int)f.kind,
+			control_path(), (unsigned int)f.body.n);
 		break;
 	}
 }
@@ -816,7 +897,7 @@ int mg_vm_link_send_test(void)
 		return 1;
 	}
 	err = send_control(hb, sizeof(hb) - 1);
-	LOG_INF("mg.link: out: test link.heartbeat on /link-control (%u B)%s",
+	LOG_INF("mg.link: out: test link.heartbeat on %s (%u B)%s", control_path(),
 		(unsigned int)(sizeof(hb) - 1), err ? ": not sent" : "");
 	return err;
 }
@@ -844,6 +925,7 @@ void mg_vm_link_init(void)
 void mg_vm_link_test_clear(void)
 {
 	mg_vm_link_close();
+	daemon_route = false;
 	n_commands = 0;
 	ident = NULL;
 	reopen_ms = REOPEN_MIN_MS;

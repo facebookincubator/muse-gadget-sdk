@@ -17,10 +17,15 @@
 
 Python standard library only. It plays the device side of mg_command_session
 (hello, credentials, state, data, credit, abort) the way mgcommands.h describes it, and
-the device end of the VM session those messages carry: it opens POST
-/link-control on stream 1, registers TEST_COMMANDS with link.register, and
-answers link.invoke with link.result, the way esp32/main/noise_control.cpp
-does over Wi-Fi. While it has an active task (device flag `task`, event
+the device end of the VM session those messages carry: it opens its control
+stream on the VM's Gadget API (stream 1, POST /api/gadget/control on
+SERVICE_GADGET, 6), registers TEST_COMMANDS with link.register, and answers
+link.invoke with link.result, the way esp32/main/noise_control.cpp does over
+Wi-Fi. A phone whose relay carries only the daemon's service resets that
+stream (refused_stream) before any answer, and a VM that doesn't serve it
+answers 403 or 404: the device then opens the daemon's POST /link-control on
+stream 5 (SERVICE_DAEMON, 0) in the same session, registers there, and keeps
+to it for every later session of the connection. While it has an active task (device flag `task`, event
 `task`: a user action, traffic it owes such as a credentials write-back, or a
 wake) a state it didn't ask for (closed, no_network) makes it ask again at
 once with open_request [1]; with no task it asks nothing, and it never asks
@@ -103,6 +108,11 @@ NODE_ID = "gadget-ref-0001"
 DEVICE_MAX_MESSAGE = 16384
 DEVICE_WINDOW = 4096
 CTRL_STREAM_ID = 1
+GADGET_SERVICE = 6                         # SERVICE_GADGET: the VM's Gadget API
+GADGET_CONTROL_PATH = "/api/gadget/control"
+DAEMON_CTRL_STREAM_ID = 5                  # the daemon's /link-control, after a refusal of the Gadget API's
+RESET_REFUSED_STREAM = 4                   # ResetCode refused_stream
+FALLBACK_STATUSES = (403, 404)             # the Gadget API's control stream not served to this credential
 REGISTER_ID = "reg-1"
 TEST_COMMANDS = {
     "display.card": {
@@ -192,6 +202,10 @@ def body_chunk_frame(stream, data, end_body=False) -> bytes:
     return vfield(1, stream) + dfield(4, dfield(1, data) + vfield(2, 1 if end_body else 0), True)
 
 
+def reset_frame(stream, code, reason="") -> bytes:
+    return vfield(1, stream) + dfield(5, vfield(1, code) + dfield(2, reason.encode()), True)
+
+
 def request_envelope(frame: bytes, service: int = 0) -> bytes:
     """ServiceRequestEnvelope: service (Daemon, 0, omitted) and the frame."""
     return vfield(1, service) + dfield(2, frame)
@@ -266,7 +280,7 @@ def envelope_payload(message: bytes):
 
 
 def control_message(obj) -> bytes:
-    """One message on the /link-control stream: u32-LE length, then compact JSON."""
+    """One message on the control stream: u32-LE length, then compact JSON."""
     body = compact(obj).encode()
     return le32(len(body)) + body
 
@@ -360,6 +374,9 @@ class Device:
         self.clear_ctr = None
         self.clear_pending = False           # a sealed clear taken and erased, its answer waiting for what goes out
         self.overruns = 0                    # client fragments past the device's credit, dropped
+        # The client's relay refused the Gadget API's control stream (or the VM did, 403 or 404) on this
+        # connection: every later session opens the daemon's /link-control instead.
+        self.daemon_route = False
         self.reset_session()
 
     def reset_session(self):
@@ -373,7 +390,10 @@ class Device:
         self.in_msg = None      # bytearray of the message being received
         self.in_credited = 0    # bytes of it already given back (a message larger than the window)
         self.in_total = 0
-        self.ctrl = bytearray()  # /link-control body bytes not yet a whole message
+        self.ctrl = bytearray()  # control stream body bytes not yet a whole message
+        self.ctrl_stream = CTRL_STREAM_ID
+        self.ctrl_service = GADGET_SERVICE
+        self.ctrl_answered = False   # anything came on the control stream (no fallback after it)
 
     def write(self, frame: bytes) -> list:
         out = []
@@ -738,9 +758,26 @@ class Device:
         return []
 
     def start_session(self):
-        """What a Wi-Fi device does once its Noise session is up."""
-        self.outq.append(request_envelope(request_frame(CTRL_STREAM_ID, "POST", "/link-control")))
-        self.outq.append(request_envelope(body_chunk_frame(CTRL_STREAM_ID, control_message(register_request()))))
+        """What a Wi-Fi device does once its Noise session is up: the control stream on the Gadget API (or on the
+        daemon's /link-control, once this connection's relay refused it) and link.register on it."""
+        if self.daemon_route:
+            self.ctrl_stream, self.ctrl_service, path = DAEMON_CTRL_STREAM_ID, 0, "/link-control"
+        else:
+            self.ctrl_stream, self.ctrl_service, path = CTRL_STREAM_ID, GADGET_SERVICE, GADGET_CONTROL_PATH
+        self.ctrl_answered = False
+        self.ctrl = bytearray()
+        self.outq.append(request_envelope(request_frame(self.ctrl_stream, "POST", path), self.ctrl_service))
+        self.outq.append(request_envelope(body_chunk_frame(self.ctrl_stream, control_message(register_request())),
+                                          self.ctrl_service))
+
+    def refused_gadget_api(self, frame: dict) -> bool:
+        """The first answer on the Gadget API's control stream refuses it: the relay's reset (refused_stream), or
+        the VM's 403 or 404."""
+        if self.daemon_route or self.ctrl_answered:
+            return False
+        if 5 in frame:
+            return parse(frame[5][0]).get(1, [0])[0] == RESET_REFUSED_STREAM
+        return 3 in frame and parse(frame[3][0]).get(1, [0])[0] in FALLBACK_STATUSES
 
     def on_credit(self, p: bytes) -> list:
         if len(p) < 4:
@@ -843,7 +880,14 @@ class Device:
         """A ServiceResponseEnvelope's payload from the VM: one ServiceFrame."""
         frame = parse(payload)
         stream = frame.get(1, [0])[0]
-        if stream == CTRL_STREAM_ID and 4 in frame:
+        if stream != self.ctrl_stream:
+            return []   # nobody's (a late frame on the Gadget API's stream after the fallback among them)
+        if self.refused_gadget_api(frame):
+            self.daemon_route = True   # for the rest of the connection
+            self.start_session()
+            return []
+        self.ctrl_answered = True
+        if 4 in frame:
             self.ctrl.extend(parse(frame[4][0]).get(1, [b""])[0])
             while len(self.ctrl) >= 4:
                 n = struct.unpack("<I", self.ctrl[:4])[0]
@@ -864,7 +908,8 @@ class Device:
         else:
             result = {"method": "link.result", "id": msg.get("id", ""), "ok": False,
                       "error": f"no command named {name}"}
-        self.outq.append(request_envelope(body_chunk_frame(CTRL_STREAM_ID, control_message(result))))
+        self.outq.append(request_envelope(body_chunk_frame(self.ctrl_stream, control_message(result)),
+                                          self.ctrl_service))
 
     def flush(self) -> list:
         """Sends queued message bytes as far as the client's credit allows."""
@@ -1011,8 +1056,8 @@ class Recorder:
             self.write(f, note if i == 0 else None)
 
 
-def ctrl_response(obj) -> bytes:
-    return response_envelope(body_chunk_frame(CTRL_STREAM_ID, control_message(obj)))
+def ctrl_response(obj, stream=CTRL_STREAM_ID) -> bytes:
+    return response_envelope(body_chunk_frame(stream, control_message(obj)))
 
 
 def split(sub: int, blob: bytes, at: int) -> list:
@@ -1021,24 +1066,25 @@ def split(sub: int, blob: bytes, at: int) -> list:
             bytes([MG_COMMAND_SESSION, sub, LAST | FLAG_SEALED]) + blob[at:]]
 
 
-def invoke(rid: str, command: str, params: dict) -> bytes:
+def invoke(rid: str, command: str, params: dict, stream=CTRL_STREAM_ID) -> bytes:
     return ctrl_response({"method": "link.invoke", "id": rid, "command": command, "params": params,
-                          "timeout_ms": 5000})
+                          "timeout_ms": 5000}, stream)
 
 
 def opened(r: Recorder, client_window=65536, epoch=1, reply=True):
     r.write(hello(65536, client_window) + bytes([SH]), "sealed hello: the client takes 64 KiB messages; the "
                                                          "credentials go sealed (device counter 0)")
-    r.write(state(OPEN, epoch), "the VM session is open: the device opens /link-control and registers")
-    r.send(response_envelope(response_frame(CTRL_STREAM_ID, 200)), "the VM accepts the /link-control stream")
+    r.write(state(OPEN, epoch), "the VM session is open: the device opens its control stream on the Gadget API "
+                                "(POST /api/gadget/control) and registers")
+    r.send(response_envelope(response_frame(CTRL_STREAM_ID, 200)), "the VM accepts the control stream")
     if reply:
         register_reply(r, "the link.register reply: credit back, nothing else")
 
 
-def register_reply(r: Recorder, note: str):
+def register_reply(r: Recorder, note: str, stream=CTRL_STREAM_ID):
     """The VM's answer to link.register, once the registration is out."""
     r.send(ctrl_response({"type": "res", "id": REGISTER_ID,
-                          "result": {"status": "registered", "node_id": NODE_ID}}), note)
+                          "result": {"status": "registered", "node_id": NODE_ID}}, stream), note)
 
 
 def open_exchange(mtu: int) -> dict:
@@ -1054,6 +1100,51 @@ def invoke_exchange(mtu: int) -> dict:
            "link.invoke display.card: credit, then link.result")
     r.send(invoke("inv-2", "device.health", {}), "link.invoke device.health")
     r.send(invoke("inv-3", "device.fly", {}), "an unknown command: ok false with an error string")
+    return r.ex
+
+
+def relay_refusal_exchange() -> dict:
+    r = Recorder("a relay that carries only the daemon's service at MTU 247", 247,
+                 "The device opens its control stream on the VM's Gadget API: stream 1, POST /api/gadget/control "
+                 "on SERVICE_GADGET (6). A client whose relay carries only the daemon's service (0) resets that "
+                 "stream, refused_stream (4), before any answer: the device opens the daemon's POST /link-control on "
+                 "stream 5 (service 0) in the same session and registers there, and every later session of the "
+                 "connection opens it straight away. What comes on stream 1 after that is nobody's.")
+    r.write(hello(65536, 65536) + bytes([SH]), "sealed hello: the credentials go sealed (device counter 0)")
+    r.write(state(OPEN, 1), "the VM session is open: POST /api/gadget/control on stream 1 (service 6), then "
+                            "link.register on it")
+    r.send(response_envelope(reset_frame(CTRL_STREAM_ID, RESET_REFUSED_STREAM, "service 6")),
+           "the relay refuses stream 1 (reset, refused_stream) before any answer: credit back, then POST "
+           "/link-control on stream 5 (service 0) and link.register on it")
+    r.send(response_envelope(response_frame(DAEMON_CTRL_STREAM_ID, 200)), "the VM accepts /link-control")
+    register_reply(r, "the link.register reply on stream 5: credit back, nothing else", DAEMON_CTRL_STREAM_ID)
+    r.send(invoke("inv-1", "device.health", {}, DAEMON_CTRL_STREAM_ID),
+           "link.invoke on /link-control: credit, then link.result on stream 5")
+    r.send(invoke("inv-2", "device.health", {}),
+           "a link.invoke on stream 1, given up: nobody's, credit back and nothing else")
+    r.write(state(CLOSED, 1), "the session ends (no task: nothing asked)")
+    r.write(state(OPEN, 2), "a new session on the same connection: POST /link-control on stream 5 straight away, "
+                            "then link.register")
+    r.send(response_envelope(response_frame(DAEMON_CTRL_STREAM_ID, 200)), "the VM accepts /link-control")
+    register_reply(r, "the link.register reply: credit back, nothing else", DAEMON_CTRL_STREAM_ID)
+    return r.ex
+
+
+def vm_refusal_exchange() -> dict:
+    r = Recorder("a VM that answers the Gadget API's control stream 403 at MTU 247", 247,
+                 "A VM that doesn't serve the Gadget API's control stream to this credential answers it 403 (or "
+                 "404) before anything else on it: the device falls back to the daemon's POST /link-control on "
+                 "stream 5 as for the relay's refusal.")
+    r.write(hello(65536, 65536) + bytes([SH]), "sealed hello: the credentials go sealed (device counter 0)")
+    r.write(state(OPEN, 1), "the VM session is open: POST /api/gadget/control on stream 1 (service 6), then "
+                            "link.register on it")
+    r.send(response_envelope(response_frame(CTRL_STREAM_ID, 403, end_body=True)),
+           "the VM answers 403: credit back, then POST /link-control on stream 5 (service 0) and link.register "
+           "on it")
+    r.send(response_envelope(response_frame(DAEMON_CTRL_STREAM_ID, 200)), "the VM accepts /link-control")
+    register_reply(r, "the link.register reply on stream 5: credit back, nothing else", DAEMON_CTRL_STREAM_ID)
+    r.send(invoke("inv-1", "display.card", {"title": "Standup moved", "body": "Now at 10:30 in Aspen"},
+                  DAEMON_CTRL_STREAM_ID), "link.invoke on /link-control: credit, then link.result on stream 5")
     return r.ex
 
 
@@ -1092,7 +1183,8 @@ def credit_overrun_exchange() -> dict:
 
 
 def credit_counter_exchange() -> dict:
-    first = len(request_envelope(request_frame(CTRL_STREAM_ID, "POST", "/link-control"))) + SEAL_OVERHEAD
+    first = len(request_envelope(request_frame(CTRL_STREAM_ID, "POST", GADGET_CONTROL_PATH), GADGET_SERVICE)) \
+        + SEAL_OVERHEAD
     r = Recorder("credit below the counter at MTU 247", 247,
                  f"The client's window ({first + 2} bytes) takes the device's first sealed message ({first} bytes) and "
                  "leaves 2: a sealed message's first fragment carries the whole 4-byte counter, so the device starts "
@@ -1246,7 +1338,7 @@ def session_exchange() -> dict:
                                   "the device owes that invoke an answer, so it asks again at once")
     r.write(frames[1], "the rest arrives after the session ended: error")
     r.write(state(CONNECTING, 1), "the phone is reconnecting")
-    r.write(state(OPEN, 2), "a new session: the device starts again from /link-control")
+    r.write(state(OPEN, 2), "a new session: the device starts again from its control stream")
     return r.ex
 
 
@@ -1264,7 +1356,7 @@ def reask_exchange() -> dict:
     r.write(state(CLOSED, 1), "closed with no task active: the device asks nothing")
     r.task(True, "a task starts (a talk press): it asks for a session at once, the closed series' first ask")
     r.write(state(CONNECTING, 1), "the client is opening: nothing")
-    r.write(state(OPEN, 2), "open: the device starts again from /link-control")
+    r.write(state(OPEN, 2), "open: the device starts again from its control stream")
     r.write(state(NO_NETWORK, 2), "no_network after a short session: its own series (not the closed "
                                   "one), so the device asks again at once")
     r.task(False, "the task ends")
@@ -1585,7 +1677,7 @@ def no_proof_exchange() -> dict:
 
 
 def keepalive_exchange() -> dict:
-    r = Recorder("an empty control record at MTU 247", 247, "An empty record on /link-control (length 0) is a "
+    r = Recorder("an empty control record at MTU 247", 247, "An empty record on the control stream (length 0) is a "
                  "keepalive: the device skips it and reads the next.")
     opened(r)
     records = ctrl_body(b"") + ctrl_body(compact({"method": "link.invoke", "id": "inv-1", "command": "device.health",
@@ -1621,7 +1713,8 @@ def ctrl_body(body: bytes) -> bytes:
 
 
 def clear_unsent_exchange() -> dict:
-    first = len(request_envelope(request_frame(CTRL_STREAM_ID, "POST", "/link-control"))) + SEAL_OVERHEAD
+    first = len(request_envelope(request_frame(CTRL_STREAM_ID, "POST", GADGET_CONTROL_PATH), GADGET_SERVICE)) \
+        + SEAL_OVERHEAD
     r = Recorder("sealed clear while a device message is reserved but not started at MTU 247", 247,
                  f"The client's window ({first + 2} bytes) leaves 2 bytes after the stream's open, so the "
                  "registration has its counter but no byte out when the clear arrives: it never goes out, its "
@@ -3274,7 +3367,12 @@ def build() -> dict:
                        "session that stayed open 60 s; a closed or no_network after connecting (a "
                        "failed open) counts the same; with no task it asks nothing, and none after "
                        "not_enrolled, auth_failed or "
-                       "too_large until a new hello, a credentials_update or an open. Credentials leave and are "
+                       "too_large until a new hello, a credentials_update or an open. At each open the device opens its "
+                       "control stream on the Gadget API (stream 1, POST /api/gadget/control on SERVICE_GADGET, 6) "
+                       "and sends link.register on it; when the first answer on that stream is a reset with "
+                       "refused_stream (4: a client whose relay carries only the daemon's service) or a 403 or 404, "
+                       "it opens POST /link-control on stream 5 (SERVICE_DAEMON, 0) instead, in the same session "
+                       "and every later one of the connection. Credentials leave and are "
                        "taken only sealed (mgcommands.h, Sealed credentials, Sealed data): every unsealed hello is "
                        "refused insecure, and every session is sealed "
                        "under session_seal's K and proof nonces with node_id; a step with event proof is a new "
@@ -3315,6 +3413,7 @@ def build() -> dict:
             failed_open_exchange(),
             sealed_credentials_exchange(100), sealed_credentials_exchange(247), sealed_bound_exchange(),
             sealed_legacy_exchange(), unsealed_refused_exchange(),
+            relay_refusal_exchange(), vm_refusal_exchange(),
         ],
     }
 

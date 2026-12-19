@@ -46,7 +46,7 @@ is plaintext musegadgets.
 | `src/mg_token_proof.c` | mg_command_token_proof (34): challenge, response, confirm, result, clear |
 | `src/mg_vm_session.c` | mg_command_session (0x89), the device side: hello gating, credentials (sealed only), state, data fragments, credit, credentials_update |
 | `src/mg_seal_crypto.c` | The shared seal's two crypto calls (`../xplat/mg_device_session`) on PSA |
-| `src/mg_vm_link.c` | The gadget's end of its VM session: POST /link-control, link.register, link.invoke -> link.result, link.heartbeat |
+| `src/mg_vm_link.c` | The gadget's end of its VM session: its control stream (POST /api/gadget/control, or /link-control after a refusal), link.register, link.invoke -> link.result, link.heartbeat |
 | `src/mg_vm_commands.c` | The board's device commands (device.health, device.led) and the identity it registers with |
 | `src/mg_envelope.c` | ServiceRequest/ResponseEnvelopes and service frames, byte for byte as `esp32/components/noise_core` (ServiceCodec.cpp) |
 | `src/mg_json.c` | The strict JSON reader and writer (flat objects, nested members as raw text; nested writing) |
@@ -984,7 +984,7 @@ supersedes.
   2048 bytes is `invalid_value`, checked before anything is stored, so the
   old pair stays and the next hello can still send it.
 - **state** open starts a session (a new epoch): `src/mg_vm_link.c` opens
-  stream 1, POST /link-control, and sends link.register (node id,
+  its control stream (below) and sends link.register on it (node id,
   display_name `MuseGadget-XXXXXX`, platform `zephyr`, the version,
   device_family `gadget`, model_id `muse-gadget-<board>` in DEVICE.md's
   `[a-z0-9-]`, the board its Zephyr board name (`CONFIG_BOARD`, `_` as `-`:
@@ -1009,12 +1009,12 @@ supersedes.
   (`mg_vm_link_owes()`: a request waiting for the next open; an
   unregistered link alone owes nothing), a board's wait
   (`mg_vm_wait_active()`; none on this app), or its own open request (the
-  close-then-open after a /link-control reset). With none, nothing is
+  close-then-open after a control stream reset). With none, nothing is
   asked after closed or no_network and the session stays closed (an agent's
   invoke gets node_offline); a task starting asks at once as its series'
   first ask, or, while that series runs (it has asked since its last
   restart), at the series' next step, and one ending stops the series. While a task is active and the session is open,
-  `mg_vm_link.c` sends an empty body chunk on /link-control every
+  `mg_vm_link.c` sends an empty body chunk on its control stream every
   `CONFIG_MG_VM_KEEPALIVE_MS` (15 s, at most 20; never a new POST); none
   with no task, and `CONFIG_MG_VM_IDLE_CLOSE_MS` (20 s) after the last task
   ends it closes its own session with open_request [0]
@@ -1050,16 +1050,30 @@ supersedes.
   handler's payload, or `ok: false` with an `error` string; `busy`, and the
   handler doesn't run, while the send queue might not hold its result (the
   client isn't giving credit). If the VM resets or refuses
-  /link-control, which ends a Wi-Fi gadget's session, the gadget asks the
+  the control stream (other than the fallback's answers, below), which ends a Wi-Fi gadget's session, the gadget asks the
   client for a new one (open_request 0, then 1) after the ESP32's reconnect
   backoff (1 s, doubling to 15 s), starting over at 1 s only after a
-  /link-control that stayed up 60 s past `registered`, so a server that registers and then resets is asked at 1, 2, 4,
+  control stream that stayed up 60 s past `registered`, so a server that registers and then resets is asked at 1, 2, 4,
   8, then every 15 s, never faster and never stopping. A clean end (a 200 head, then the body's
   end) asks nothing itself: the client reports closed and the session's
   re-ask reopens, one path (`test_control_clean_end`). After a
   `registered` reply it sends link.heartbeat every
   `CONFIG_MG_VM_LINK_HEARTBEAT_S` (a day, as the ESP32), each logged
   `mg.link: heartbeat`.
+- **Control stream** (mgcommands.h, Device session, Control stream): stream
+  1, POST /api/gadget/control on the VM's Gadget API (service 6), as a
+  Wi-Fi gadget's. When its first answer refuses it, a reset with
+  refused_stream (4: the phone's relay carries only the daemon's service, as
+  an older Muse app's does) or a 403 or 404
+  (a VM that doesn't serve it to this credential), the gadget opens stream 5,
+  POST /link-control on the daemon (service 0), in the same session and
+  sends link.register there (`mg.link: /api/gadget/control refused ...:
+  /link-control for this connection`), and every later session of the
+  connection opens stream 5 at once; what still comes on stream 1 is
+  nobody's. A new connection tries the Gadget API again
+  (`mg_vm_link_disconnected()`). No timeout: either relay answers. Any other
+  answer is the control stream's own, as above (host
+  `test_control_fallback`; the vectors' relay and VM refusals).
 - **Messages**: one at a time each way, fragmented to ATT MTU - 3, within
   the client's window; a VM message's bytes are given back once all of it
   has arrived and been handled, and those of one larger than the window
@@ -1125,7 +1139,7 @@ supersedes.
   bench key `l` sends one control message, `{"method":"link.heartbeat"}`
   (`mg_vm_link_send_test()`), for testing a relay.
 - **The VM's unpair** (`link.unpaired` or `node.unpaired`, an event on
-  /link-control): the setup goes as at any unpair (`mg_setup_factory_reset()`
+  the control stream): the setup goes as at any unpair (`mg_setup_factory_reset()`
   on the app's queue: tokens, K, the device key, the earlier owner's clips;
   the session ends with it, Link setup advertises again), as the ESP32 and
   Linux gadgets do. Only the setup the session opened on: a setup committed
@@ -1154,7 +1168,7 @@ supersedes.
   exists yet.
 
 RAM: the session takes no base RAM. Its buffers (the 16 KB receive buffer,
-the 4 KB send queue, the credentials both ways, /link-control's both ways
+the 4 KB send queue, the credentials both ways, the control stream's both ways
 and three JSON member tables, about 30 KB with the defaults) are one block
 from the malloc arena (`CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE`, all the RAM
 no static data uses), taken at a hello that's answered and given back,
@@ -2585,8 +2599,10 @@ Apple silicon included (above).
   hellos refused on both links, the send queue and credit, a full notification
   queue at every point of a result and of the hello and credentials, and at
   credentials_saved, a lost client write, link.invoke's
-  checks and failures, busy while the send queue is full, /link-control
-  messages split, joined and oversized, /link-control reset or refused,
+  checks and failures, busy while the send queue is full, control stream
+  messages split, joined and oversized, the control stream reset or refused,
+  its fallback to /link-control (the relay's refused_stream, 403, 404; once
+  per connection; nothing else falls back),
   and the board's commands; the envelope decoder's refusals by hand and the
   codec against `../esp32/components/noise_core`'s ServiceCodec.cpp (random
   frames encoded, random and damaged bytes decoded, by both); the Link setup crypto against

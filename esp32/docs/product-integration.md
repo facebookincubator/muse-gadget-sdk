@@ -253,7 +253,9 @@ Device control, tunnel (including in-place batches/resets), and agent identity u
 `ServiceType::Gadget`: `/api/gadget/control`, `/api/gadget/tunnel`, and
 `/api/gadget/me` (`result.muse_name`). There is no legacy daemon-route fallback
 over Wi-Fi; a BLE-only gadget's device session, through the phone's relay,
-keeps its control stream on the daemon's `POST /link-control`.
+opens it on the Gadget API too, and falls back to the daemon's `POST
+/link-control` for the connection when the phone relays only the daemon's
+service (`noise_ctrl_gadget_api_relayed()` turns false).
 A refused control stream reconnects normally; a refused identity fetch only
 leaves the name unknown. Extra `noise_ctrl_req_*` requests target
 `ServiceType::Daemon`, except `noise_ctrl_req_open_gadget_api()` and

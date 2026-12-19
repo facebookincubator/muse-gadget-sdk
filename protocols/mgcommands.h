@@ -1123,10 +1123,11 @@
  * Device session (the device's own VM session over BLE):
  *   A BLE gadget reaches its owner's VM with the Noise session a Wi-Fi
  *   gadget uses (esp32/main/noise_control.cpp), with the phone as its
- *   network, but on other routes: a Wi-Fi gadget's Link control, tunnel and
- *   agent name use the VM's Gadget API (/api/gadget/control,
- *   /api/gadget/tunnel, /api/gadget/me), and a BLE gadget's session uses the
- *   VM's daemon (POST /link-control). The
+ *   network: its control stream is the VM's Gadget API's POST
+ *   /api/gadget/control on SERVICE_GADGET (6), as a Wi-Fi gadget's is, with
+ *   the daemon's POST /link-control (SERVICE_DAEMON, 0) as the fallback for
+ *   a phone whose relay doesn't carry SERVICE_GADGET (Control stream,
+ *   below). The
  *   device keeps its own credential, as a Wi-Fi gadget does, and hands it
  *   to the app for the session; the app runs TLS, the WebSocket and Noise to
  *   the VM as the gadget's own node, and the device sends and receives that
@@ -1134,12 +1135,29 @@
  *   transport message as the transport framer reassembles it: device ->
  *   client messages are ServiceRequestEnvelopes, client -> device messages
  *   ServiceResponseEnvelopes (esp32/components/noise_core, ServiceCodec.h).
- *   The app never decodes them. So a device's commands are its own
- *   link.register entries on its stream to the daemon's POST /link-control,
- *   Muse runs them
- *   with link.invoke, and its other requests (GET /fs/raw, POST /fs/upload,
- *   /chat/..., /voice/...) are streams of its own; the VM checks what the
- *   gadget role may do.
+ *   The app relays them (it may decode a request to carry it upstream). So
+ *   a device's commands are its own link.register entries on its
+ *   control stream, Muse runs them with link.invoke, and its other requests
+ *   are streams of its own; the VM checks what the gadget role may do.
+ *
+ *   Control stream: at each open the device opens stream 1, POST
+ *   /api/gadget/control on SERVICE_GADGET (6), and sends link.register on
+ *   it. An app whose relay carries only SERVICE_DAEMON (0) answers a request
+ *   on another service with a reset of its stream, code refused_stream (4),
+ *   before any response; a VM that doesn't serve that route to the
+ *   device's credential answers 403 or 404. When the first answer on stream
+ *   1 is one of those, the device opens stream 5, POST /link-control on
+ *   SERVICE_DAEMON, in the same session and sends link.register there (the
+ *   same messages: the two routes speak one protocol), and every later
+ *   session of the connection opens stream 5 straight away; anything that
+ *   comes on stream 1 after that is nobody's. The next connection tries the
+ *   Gadget API again. Any other answer is the control stream's own: a 200
+ *   keeps it, and any other refusal or reset ends it as it would end
+ *   /link-control. There is no timeout: an app's relay answers either way,
+ *   and an app that passes the service through leaves the answer to the VM.
+ *   Such an app refuses the device's other requests on SERVICE_GADGET the
+ *   same way, so on a connection that fell back a device sends a request
+ *   the daemon also serves on the daemon's route.
  *
  *   Opening: after a matching token proof on this connection, the client
  *   sends hello [version, max_message (uint32), window (uint32), hello_flags
@@ -1231,7 +1249,7 @@
  *   Session state: the client reports the VM session with state [state,
  *   epoch (uint16)] (mg_session_state_t): connecting, open, or closed with the
  *   reason it isn't open. open starts a new session with a new epoch: the
- *   device opens its streams from the start (POST /link-control, then
+ *   device opens its streams from the start (its control stream, then
  *   link.register). Any other state ends the session: the device drops
  *   every stream, any partial message and every pending invocation, and
  *   never replays a request in the next session. The device may ask with
@@ -1251,7 +1269,7 @@
  *   isn't back within 20 s). A device sets is_wakeup_supported only on
  *   builds that handle wake and keep BLE up while idle.
  *   While a task is active and the session is open, the device
- *   sends an empty frame on its /link-control stream at least every 20 s;
+ *   sends an empty frame on its control stream at least every 20 s;
  *   with none it sends nothing and lets the session close, which is normal.
  *   After a state it didn't ask for, a device with an active task asks
  *   again with open_request [1] at once, then with backoff while the task
