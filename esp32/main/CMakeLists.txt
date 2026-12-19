@@ -21,7 +21,6 @@ set(GADGET_SRCS
     "ble_client.c"
     "ble_commands_task.c"
     "ble_coex.c"
-    "ble_awake.c"
     "pipeline_bench.cpp"
     "ghash32.c"
     "fast_gcm.c"

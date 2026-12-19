@@ -195,14 +195,6 @@ esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id,
     s_handlers[s_nhandlers++].h = h;
     return ESP_OK;
 }
-
-// ble_awake.h's (this build has a BLE controller that sleeps): how deep the
-// holds are, and how deep as the radio was asked to scan or join.
-static int s_awake_depth, s_awake_holds, s_awake_releases;
-static int s_awake_at_scan = -1, s_awake_at_connect = -1;
-void ble_awake_hold(void) { s_awake_depth++; s_awake_holds++; }
-void ble_awake_release(void) { s_awake_depth--; s_awake_releases++; }
-void ble_awake_controller_up(void) {}
 struct fake_netif { int unused; };
 static struct fake_netif s_netif;
 esp_err_t esp_netif_init(void) { return ESP_OK; }
@@ -313,7 +305,6 @@ static void stall_connect(void) {
 esp_err_t esp_wifi_connect(void) {
     stall_connect();
     s_connect_calls++;
-    s_awake_at_connect = s_awake_depth;
     if (s_scan_running) s_scan_cut = true;
     if (s_attempts++ == 0) s_first_cfg = s_cfg;
     const char *pw = (const char *)s_cfg.sta.password;
@@ -402,7 +393,6 @@ static int by_rssi(const void *a, const void *b) {
 static int s_scans;
 esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
     s_scans++;
-    s_awake_at_scan = s_awake_depth;
     s_scan_running = true;
     s_scan_cut = false;
     void (*during)(void) = s_during_scan;
@@ -1558,23 +1548,6 @@ int main(int argc, char **argv) {
         s_timer->running = true;   // the stop lost behind the wait's restart
         CHECK(timer_due() && s_connect_calls == connects + 1 && wifi_mgr_is_connected());
         printf("PASS reconnect_during_join\n");
-    } else if (!strcmp(which, "ble_awake")) {
-        // The BLE controller is held awake while the radio scans or joins,
-        // and let go after, whatever the outcome.
-        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
-        wifi_scan_entry_t seen[8];
-        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
-        CHECK(s_awake_at_scan == 1 && s_awake_depth == 0);
-        s_during_scan = stop_scan;
-        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == -1);
-        CHECK(s_awake_depth == 0);
-        CHECK(join("home", "longpassword") && on(home));
-        CHECK(s_awake_at_connect == 1 && s_awake_depth == 0);
-        s_awake_at_connect = -1;
-        CHECK(!join("gone", "longpassword"));
-        CHECK(s_awake_at_connect == 1 && s_awake_depth == 0);
-        CHECK(s_awake_holds == s_awake_releases && s_awake_holds == 4);
-        printf("PASS ble_awake\n");
     } else if (!strcmp(which, "connected")) {
         // The network the connection in use is on, and since when.
         int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");

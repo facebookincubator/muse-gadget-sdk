@@ -33,7 +33,6 @@
 #include "freertos/semphr.h"
 #include "freertos/timers.h"
 
-#include "ble_awake.h"
 #include "link_events.h"
 
 static const char *TAG = "link.wifi";
@@ -783,9 +782,6 @@ bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t 
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    // The radio is the join's now: the BLE controller stays out of modem
-    // sleep until it's done (ble_awake.h).
-    ble_awake_hold();
 
     wifi_config_t wc = {0};
     // The driver reads these arrays without a terminator, so a 32-byte SSID
@@ -943,7 +939,6 @@ done:
     portEXIT_CRITICAL(&s_join_lock);
     atomic_store_explicit(&s_connect_pending, false,
                           memory_order_release);
-    ble_awake_release();
     xSemaphoreGive(s_scan_mutex);
     return connected;
 }
@@ -1280,7 +1275,6 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     // or connect from any task), so it couldn't tell which.
     xEventGroupClearBits(s_events, BIT_SCAN_DONE);
     atomic_store(&s_scan_status, 0u);
-    ble_awake_hold();
     int64_t started_us = esp_timer_get_time();
     atomic_store(&s_scanning, true);
     esp_err_t err = esp_wifi_scan_start(&sc, false);
@@ -1295,7 +1289,6 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         }
     }
     atomic_store(&s_scanning, false);
-    ble_awake_release();
     unsigned status = ended ? atomic_load(&s_scan_status) : 1u;
     int took_ms = (int)((esp_timer_get_time() - started_us) / 1000);
     if (atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
