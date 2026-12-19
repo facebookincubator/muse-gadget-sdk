@@ -1485,7 +1485,10 @@ A token refresh never changes it; reset or clear erases it.
 - **challenge** [16-byte client nonce]: a fresh 16-byte device nonce from
   `secure_random` (refused `busy` without a radio on), then response [device nonce, HMAC-SHA256(K, "mg token
   proof v1 device" || client nonce || device nonce)]. The expected confirm is
-  computed now, and K wiped. No key: `not_found`. A new challenge restarts.
+  computed now, and K wiped. No key: `not_found`. A nonce shorter than 16
+  bytes gets `invalid_length` first, before the key check, without
+  restarting the proof, clearing push-to-talk or resetting the session. A
+  new challenge restarts.
 - **confirm** [32-byte MAC]: compared in constant time, result 1 or 0; one
   confirm per challenge, else `invalid_value`.
 - **clear** after result 1 on this connection: result 1, then the board
