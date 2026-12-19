@@ -1,0 +1,40 @@
+diff --git a/esp32/main/led_status.c b/esp32/main/led_status.c
+--- a/esp32/main/led_status.c
++++ b/esp32/main/led_status.c
+@@ -170,20 +170,32 @@
+ #elif CONFIG_HOMEHUB_LED_BACKEND_IDEASPARK_ST7789
+ // ideaspark ESP32 board: 170x320 ST7789 IPS panel on SPI, no status LED.
+ #define LCD_NAME         "ideaspark ST7789"
+ #define LCD_HOST         SPI2_HOST
+ #define LCD_PIN_SCLK     18
+ #define LCD_PIN_MOSI     23
+ #define LCD_PIN_CS       15
+ #define LCD_PIN_DC       2
+ #define LCD_PIN_RST      4
+ #define LCD_PIN_BL       32
+ #define LCD_PCLK_HZ      (40 * 1000 * 1000)
+-#define LCD_H_RES        170
+-#define LCD_V_RES        320
+-// The 170-column panel sits in the middle of the controller's 240 columns.
+-#define LCD_X_GAP        35
+-#define LCD_BAR_ROWS     10
+-#define LCD_ANIM_SCALE   3
++#if CONFIG_ESPTOOLPY_FLASHSIZE_16MB
++/* ideaspark 1.9-inch panel: 170x320. */
++#define LCD_H_RES        170
++#define LCD_V_RES        320
++// The 170-column panel sits in the middle of the controller's 240 columns.
++#define LCD_X_GAP        35
++#define LCD_BAR_ROWS     10
++#define LCD_ANIM_SCALE   3
++#else
++/* ideaspark 1.14-inch panel: 135x240. */
++#define LCD_H_RES        135
++#define LCD_V_RES        240
++#define LCD_X_GAP        0
++#define LCD_BAR_ROWS     10
++#define LCD_ANIM_SCALE   2
++#endif
+ #define LCD_DOT_MARGIN   4
+ // Draw buffers are sent by SPI DMA.
+ #define LCD_BUF_CAPS     MALLOC_CAP_DMA

@@ -1,0 +1,71 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# ideaspark ESP32 development board with a 1.14 inch 135x240 ST7789 display,
+# 4 MB flash (verify with `esptool.py flash_id`) and a CH340 USB-UART bridge.
+# Load last, after sdkconfig.defaults.
+#
+# This profile reuses the ideaspark ST7789 status backend. The display
+# geometry is selected in esp32/main/led_status.c by flash size:
+# 16 MB -> 170x320 (1.9-inch panel); otherwise 135x240 (1.14-inch panel).
+# Apply esp32/devices/ideaspark-114-display.patch before building if it is
+# not already applied.
+
+CONFIG_IDF_TARGET="esp32"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-ideaspark-114"
+CONFIG_MUSE_DEVICE_MODEL_NAME="ideaspark ESP32 with 1.14-inch display"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# No status LED: the display shows the status colour in edge bars.
+CONFIG_HOMEHUB_LED_BACKEND_IDEASPARK_ST7789=y
+# Advertise as <prefix>-Disp-XXXXXX to tell this board apart from real devices.
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-Disp"
+# BOOT button, active low.
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+
+# Signed apps without Secure Boot use the Secure Boot V2 (RSA) scheme.
+CONFIG_ESP32_REV_MIN_3=y
+
+# 4 MB flash; verify the real size with `esptool.py --port PORT flash_id`.
+# If your board has 8 MB, change these two lines to 8MB.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+
+# No PSRAM. mbedtls and every PSRAM-preferred buffer fall back to internal RAM.
+CONFIG_SPIRAM=n
+CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=n
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+
+# Release the classic Bluetooth controller memory; pairing is BLE only.
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n
+CONFIG_BTDM_CTRL_MODE_BTDM=n
+
+# Fewer static Wi-Fi RX buffers for the classic ESP32.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_ESP_WIFI_TX_BA_WIN=16
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+
+# Keep lwIP and Wi-Fi hot paths in flash so the image links.
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_LWIP_EXTRA_IRAM_OPTIMIZATION=n
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+
+# No PSRAM: the home-network tunnel and network discovery do not fit.
+CONFIG_HOMEHUB_TUNNEL=n
