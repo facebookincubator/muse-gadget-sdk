@@ -123,6 +123,12 @@ bool noise_ctrl_is_connected(void);
 // changes with every session (Wi-Fi or BLE); 0 when none is. A session closed and replaced between two calls reads
 // as another one.
 uint32_t noise_ctrl_session_live(void);
+// noise_ctrl_session_live()'s number for the session of this generation (a command's session_generation), whether
+// or not that session takes requests yet: its low 32 bits, never 0.
+static inline uint32_t noise_ctrl_session_live_of(noise_ctrl_session_generation_t generation) {
+    uint32_t live = (uint32_t)generation;
+    return live ? live : 1;
+}
 // Copy the VM bound to this session; never returns its token. May be unknown
 // before the first connection after boot.
 bool noise_ctrl_copy_vm_id(char *out, size_t capacity);

@@ -370,8 +370,7 @@ static uint32_t req_session_live(void) {
 
 static void session_generation_set(noise_ctrl_session_generation_t generation) {
     s_session_generation_counter = generation;
-    uint32_t live = (uint32_t)generation;
-    s_live_session.store(live ? live : 1);
+    s_live_session.store(noise_ctrl_session_live_of(generation));
 }
 
 // The session is owned by the session task; outbound calls from other tasks

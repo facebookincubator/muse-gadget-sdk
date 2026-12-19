@@ -98,7 +98,7 @@ typedef struct cJSON cJSON;
 #if CONFIG_MUSE_AVATAR_FACE
 /* At boot, on the app's task (it reads NVS). Starts no task: the stored
  * picture is read once the boot is healthy, by the worker mg_face_tick()
- * starts. */
+ * starts. A Pick or a Size made before it is kept over the saved one. */
 void mg_face_start(void);
 /* The app's loop, every second or few (the BLE-only loop's 1 s, the Wi-Fi
  * heartbeat's 5 s): notes a session (re)open and starts the worker (an
@@ -114,7 +114,9 @@ cJSON *mg_face_command(cJSON *params, const char *request_id, noise_ctrl_session
 const char *mg_face_own_path(void);
 /* The largest JPEG this gadget takes, for the command's description. */
 uint32_t mg_face_max_bytes(void);
-/* The face picker: the avatar face (true) or Pixel Muse. */
+/* The face picker: the avatar face (true) or Pixel Muse. Refused (nothing
+ * changes) when there's no memory for its lock before the face starts;
+ * mg_face_avatar_picked() says what's picked. */
 void mg_face_pick(bool avatar);
 bool mg_face_avatar_picked(void);
 /* The avatar face's Size: Small (true) or Large. */

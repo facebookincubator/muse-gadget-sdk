@@ -121,7 +121,9 @@ static atomic_bool s_w_done;                    /* the run is over: it suspended
 #endif
 static face_sched_t s_sched FACE_PSRAM_BSS;
 static face_pick_t s_pick FACE_PSRAM_BSS;
+static bool s_pick_made FACE_PSRAM_BSS;             /* a Pick made this boot (mg_face_pick): the saved one doesn't override it */
 static face_size_t s_size FACE_PSRAM_BSS;           /* the avatar face's Size (Large / Small) */
+static bool s_size_made FACE_PSRAM_BSS;             /* a Size set this boot (mg_face_size_set), the same way */
 static bool s_have FACE_PSRAM_BSS;                  /* a picture is stored (and checked) */
 static bool s_from_avatar FACE_PSRAM_BSS;           /* ...the Muse's own avatar (s_rec.source), until a face.jpg */
 static face_rec_t s_rec FACE_PSRAM_BSS;             /* its header */
@@ -130,6 +132,7 @@ static char s_node[FACE_NODE_MAX] FACE_PSRAM_BSS;
 static char s_path[FACE_PATH_MAX] FACE_PSRAM_BSS;
 static bool s_loaded FACE_PSRAM_BSS;                /* the boot's stored picture was looked at */
 static bool s_unread FACE_PSRAM_BSS;                /* ...and couldn't be read then (not "none"): read again */
+static bool s_store_unknown FACE_PSRAM_BSS;         /* ...left by a failed store, its pictures kept until it's read */
 static bool s_shown FACE_PSRAM_BSS;                 /* the picture is on the face */
 static uint64_t s_gen FACE_PSRAM_BSS;               /* sessions seen (a reopen counts) */
 static uint32_t s_open_session FACE_PSRAM_BSS;      /* the session mg_face_tick saw open (noise_ctrl_session_live) */
@@ -152,6 +155,7 @@ static bool s_set_pending FACE_PSRAM_BSS;
 static noise_ctrl_session_generation_t s_set_gen FACE_PSRAM_BSS;
 static char s_set_id[64] FACE_PSRAM_BSS;
 static uint32_t s_set_seq FACE_PSRAM_BSS;   /* the face.set pending: each accepted one's own (never 0) */
+static uint32_t s_set_session FACE_PSRAM_BSS;   /* ...and the session it came on (noise_ctrl_session_live_of its generation) */
 /* The worker's last run, for face?: its stack's high-water mark, internal RAM
  * before and lowest during it, how long it ran, how many runs, and starts put
  * off (a call, a stream, or short internal RAM). */
@@ -258,18 +262,23 @@ static void rec_erase(const char *why)
     ESP_LOGW(TAG, "stored picture erased (%s)", why);
 }
 
-/* A stored record over the most a record holds: never readable, so a bad record (as a damaged one), not a read that
- * failed now. The boot's load erases it under pub_lock after checking again (a store committed meanwhile is kept). */
-static bool rec_oversized(void)
+/* A stored record of a size no record has: never readable, so a bad record (as a damaged one), not a read that
+ * failed now. Why (shorter than the shortest record header, an empty one included, or over the most a record holds),
+ * or NULL. The boot's load erases it under pub_lock after checking again (a store committed meanwhile is kept). */
+static const char *rec_bad_size(void)
 {
     nvs_handle_t h;
     if (nvs_open(FACE_NS, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+        return NULL;
     }
     size_t n = 0;
-    bool over = nvs_get_blob(h, FACE_KEY_REC, NULL, &n) == ESP_OK && n > sizeof(face_rec_t) + FACE_JPEG_MAX;
+    const char *why = NULL;
+    if (nvs_get_blob(h, FACE_KEY_REC, NULL, &n) == ESP_OK) {
+        why = n < FACE_REC_V1_SIZE ? "shorter than a record's header"
+            : n > sizeof(face_rec_t) + FACE_JPEG_MAX ? "over the most a record holds" : NULL;
+    }
     nvs_close(h);
-    return over;
+    return why;
 }
 
 static uint8_t *rec_read(size_t *len)
@@ -281,7 +290,8 @@ static uint8_t *rec_read(size_t *len)
     }
     size_t n = 0;
     uint8_t *blob = NULL;
-    /* (one over the most a record holds isn't read: rec_oversized() says so; the read has no side effect) */
+    /* (an empty one, or one over the most a record holds, isn't read: rec_bad_size() says so; the read has no side
+     * effect) */
     if (nvs_get_blob(h, FACE_KEY_REC, NULL, &n) == ESP_OK && n > 0 && n <= sizeof(face_rec_t) + FACE_JPEG_MAX) {
         blob = FACE_MALLOC(n);
         if (blob && nvs_get_blob(h, FACE_KEY_REC, blob, &n) != ESP_OK) {
@@ -298,18 +308,26 @@ static uint8_t *rec_read(size_t *len)
  * need (face_nvs_plan: a quarter of the partition stays free). NVS writes the
  * new value whole before it drops the old one (a power cut leaves the old).
  * On a partition with room for one record only, the old goes first: the new
- * picture already decoded whole, so only a cut in that window loses both (the
- * default face shows). False: the old one is kept (refused or failed). */
+ * picture already decoded whole, so only a cut or a failed write in that
+ * window loses both (the default face shows). An error before the record is
+ * touched (refused, or no handle) keeps the old one, *tried false. Once the
+ * in-place erase or the write ran (*tried), the error doesn't say which record
+ * NVS holds: one that failed after its erase lost the old, and
+ * ESP_ERR_NVS_REMOVE_FAILED wrote the new one (it wins at the next init) but
+ * may have left the old beside it. */
 static unsigned s_store_refused FACE_PSRAM_BSS;
-static bool rec_write(const uint8_t *blob, size_t len)
+static esp_err_t rec_write(const uint8_t *blob, size_t len, bool *tried)
 {
+    *tried = false;
     nvs_stats_t st;
-    if (nvs_get_stats(NULL, &st) != ESP_OK) {
-        return false;
+    esp_err_t err = nvs_get_stats(NULL, &st);
+    if (err != ESP_OK) {
+        return err;
     }
     nvs_handle_t h;
-    if (nvs_open(FACE_NS, NVS_READWRITE, &h) != ESP_OK) {
-        return false;
+    err = nvs_open(FACE_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
     }
     size_t old = 0;
     if (nvs_get_blob(h, FACE_KEY_REC, NULL, &old) != ESP_OK) {
@@ -326,9 +344,9 @@ static bool rec_write(const uint8_t *blob, size_t len)
         s_store_refused++;
         ESP_LOGW(TAG, "store refused: it would cut into NVS's reserve (old picture kept; %u refused)",
                  s_store_refused);
-        return false;
+        return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
     }
-    esp_err_t err = ESP_OK;
+    *tried = true;
     if (plan == FACE_NVS_IN_PLACE) {
         nvs_erase_key(h, FACE_KEY_REC);
         err = nvs_commit(h);
@@ -345,11 +363,59 @@ static bool rec_write(const uint8_t *blob, size_t len)
     } else if (nvs_get_stats(NULL, &st) == ESP_OK) {
         ESP_LOGI(TAG, "nvs after: %u of %u entries free", (unsigned)st.free_entries, (unsigned)st.total_entries);
     }
-    return err == ESP_OK;
+    return err;
 }
 
 
 /* ---- The face on screen ------------------------------------------------- */
+
+
+/* The pictures handed to muse_ui and the Pick that decides them, one at a time:
+ * a hand-off decided on the Pick (face_apply) is made wholly before a Pick's
+ * change and its clears (mg_face_pick, any task), or decided after them. So no
+ * picture of the last Pick reaches muse_ui after a Pixel pick, not even for a
+ * moment. A mutex (PSRAM), held only across that: no I/O, no logging, no
+ * rendering, nothing that waits on LVGL. Made at its first use, which may be a
+ * Pick before mg_face_start (as pub_lock), published under s_mux; never freed.
+ * show_take() returns the lock it took (NULL: none could be made, and none
+ * was taken), and show_give() gives that one back. A Pick that gets none is
+ * refused: it changes nothing. */
+static SemaphoreHandle_t s_show_lock FACE_PSRAM_BSS;
+static SemaphoreHandle_t show_lock(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    SemaphoreHandle_t lock = s_show_lock;
+    taskEXIT_CRITICAL(&s_mux);
+    if (lock) {
+        return lock;
+    }
+    SemaphoreHandle_t fresh = xSemaphoreCreateMutexWithCaps(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    taskENTER_CRITICAL(&s_mux);
+    if (!s_show_lock) {
+        s_show_lock = fresh;
+        fresh = NULL;
+    }
+    lock = s_show_lock;
+    taskEXIT_CRITICAL(&s_mux);
+    if (fresh) {
+        vSemaphoreDeleteWithCaps(fresh);   /* another caller's was published first: never taken */
+    }
+    return lock;
+}
+static SemaphoreHandle_t show_take(void)
+{
+    SemaphoreHandle_t lock = show_lock();
+    if (lock && xSemaphoreTake(lock, portMAX_DELAY) != pdTRUE) {
+        lock = NULL;   /* (not taken: nothing to give back) */
+    }
+    return lock;
+}
+static void show_give(SemaphoreHandle_t lock)
+{
+    if (lock) {
+        xSemaphoreGive(lock);
+    }
+}
 
 /* The rows with text on the home (muse_home_geom), for the scrim. */
 static int face_bands(int w, int h, face_band_t *b, int max)
@@ -719,12 +785,16 @@ static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *owner_now)
 #endif
 }
 
-/* What shows now: the avatar face over the picture, or the default. */
-static void face_apply(uint16_t *rendered)
+/* What shows now: the avatar face over the picture, or the default (face_apply). */
+static void face_hand_over(uint16_t *rendered)
 {
     taskENTER_CRITICAL(&s_mux);
     bool show = face_avatar_shown(s_pick, s_have);
     taskEXIT_CRITICAL(&s_mux);
+    if (show && !rendered) {
+        face_plain_drop();
+        return;   /* not drawn: both pictures shown stay (never the calling screen's cleared alone) */
+    }
     face_plain_apply(show && rendered);
     if (show && rendered) {
         muse_ui_face_bg_set(rendered);   /* takes it */
@@ -738,6 +808,72 @@ static void face_apply(uint16_t *rendered)
             s_shown = false;
         }
     }
+}
+
+static void face_apply(uint16_t *rendered)
+{
+    SemaphoreHandle_t lock = show_take();   /* the Pick read there holds until both hand-offs are made */
+    face_hand_over(rendered);
+    show_give(lock);
+}
+
+/* A Forget since this pass began (mg_face_forget bumps s_forgets before it
+ * erases): a job writes nothing of the last owner's back, and erases again
+ * when one came while it wrote. */
+static bool face_forgot(void)
+{
+    return atomic_load(&s_forgets) != s_forgets_seen;
+}
+
+/* The stored record is gone after it had loaded (not unreadable for the
+ * moment; an in-place store that failed after its erase loses it too), found
+ * damaged (why: a record that doesn't check, one of a size no record has, or
+ * a picture the decoder refuses; erased with the Muse's name, as the boot's
+ * load does, and dropped even when the erase fails), or no longer known (again:
+ * a store that failed once its write was tried may have left the old record,
+ * the new one or neither; read again by that store at once, as a record the
+ * boot couldn't read is). What it was goes too, under pub_lock as a store's
+ * commit: its header and validator (else a probe matching them would say
+ * "unchanged" and the file would never be read again), its pixel key and both
+ * pictures; not known yet (again), both pictures stay shown until its readback
+ * draws them or finds it gone, and one that can't draw for memory leaves them.
+ * A Forget since this pass began clears all of it itself. Stores run on this
+ * worker, so none came since the record was read. */
+static void face_stored_gone(const char *damaged, bool again)
+{
+    pub_take();
+    if (!face_forgot()) {
+        if (damaged) {
+            ESP_LOGW(TAG, "stored picture damaged (%s): erasing it", damaged);
+            rec_erase("damaged");
+            if (!rec_absent()) {
+                /* (what's left is still bad: never read as a record, written over by the next store, erased
+                 * again by the next boot's load) */
+                ESP_LOGW(TAG, "stored picture not erased now: dropped all the same");
+            }
+            name_save("");
+        }
+        taskENTER_CRITICAL(&s_mux);
+        if (damaged) {
+            s_name[0] = '\0';
+        }
+        s_have = false;
+        s_unread = again;
+        s_store_unknown = again;
+        s_from_avatar = false;
+        memset(&s_rec, 0, sizeof(s_rec));
+        taskEXIT_CRITICAL(&s_mux);
+        face_pixel_identity_locked(NULL, false, true);
+        if (!again) {
+            face_apply(NULL);   /* nothing stored: hidden */
+        }
+        if (again) {
+            ESP_LOGW(TAG, "stored picture not known after a failed store: read again");
+        } else if (!damaged) {
+            ESP_LOGW(TAG, "stored picture gone: looked for again as with none stored");
+        }
+    }
+    pub_give();
 }
 
 /* Renders the stored picture again (a pick change, the boot). */
@@ -761,38 +897,53 @@ static void face_show_stored(void)
     if (!px) {
         ESP_LOGW(TAG, "stored picture not drawn: %s", why);
     }
+    /* Shown under pub_lock, as the boot's load and a store are: a Forget since this pass began wins (nothing of the
+     * record shows; its pass clears the rest). */
+    pub_take();
+    if (face_forgot()) {
+        pub_give();
+        free(px);
+        face_plain_drop();
+        return;
+    }
     face_apply(px);
+    pub_give();
 }
 
 /* The boot's look at the stored picture, once the boot is healthy (so the
  * recovery tiers and SAFE never depend on it): a damaged one is erased. */
-/* A Forget since this pass began (mg_face_forget bumps s_forgets before it
- * erases): a job writes nothing of the last owner's back, and erases again
- * when one came while it wrote. */
-static bool face_forgot(void)
-{
-    return atomic_load(&s_forgets) != s_forgets_seen;
-}
-
 static void face_boot_load(void)
 {
     size_t len;
     uint8_t *blob = rec_read(&len);
-    if (!blob && rec_oversized()) {
+    const char *bad = blob ? NULL : rec_bad_size();
+    if (bad) {
         /* Erased as a bad record (the face is looked for again as with none stored: the avatar may stand in), under
          * pub_lock after checking again: a store's commit (the same lock) since the read is never erased. */
         pub_take();
-        if (rec_oversized()) {
-            ESP_LOGW(TAG, "stored record over the most a record holds");
-            rec_erase("over the most a record holds");
+        bad = rec_bad_size();
+        if (bad) {
+            ESP_LOGW(TAG, "stored record %s", bad);
+            rec_erase(bad);
         }
         pub_give();
     }
     if (!blob) {
         bool absent = rec_absent();
+        if (bad && !absent) {
+            /* Proven bad, though its erase failed: as with none stored, never read again as a record (written over
+             * by the next store, erased again by the next boot's load), not a read to try again. */
+            ESP_LOGW(TAG, "stored picture not erased now: dropped all the same");
+            absent = true;
+        }
         taskENTER_CRITICAL(&s_mux);
+        bool kept = s_store_unknown && absent;
         s_unread = !absent;   /* stored but not read now (the flash read or its buffer): read again later */
+        s_store_unknown = s_store_unknown && !absent;
         taskEXIT_CRITICAL(&s_mux);
+        if (kept) {
+            face_apply(NULL);   /* not known since a failed store (its pictures kept), now gone: they go */
+        }
         if (absent) {
             ESP_LOGI(TAG, "no stored picture; face %s", s_pick == FACE_PICK_AVATAR ? "avatar" : "pixel");
         } else {
@@ -800,12 +951,14 @@ static void face_boot_load(void)
         }
         return;
     }
-    taskENTER_CRITICAL(&s_mux);
-    s_unread = false;
-    taskEXIT_CRITICAL(&s_mux);
     face_rec_t hdr;
     const uint8_t *jpeg;
     face_rec_check_t c = face_rec_check(blob, len, s_node, &hdr, &jpeg);
+    taskENTER_CRITICAL(&s_mux);
+    bool kept = s_store_unknown;   /* a failed store's readback: the pictures shown are the old record's */
+    s_unread = false;
+    s_store_unknown = false;
+    taskEXIT_CRITICAL(&s_mux);
     const char *why = NULL;
     uint16_t *px = NULL;
     int iw = 0, ih = 0, sc = 1;
@@ -814,6 +967,14 @@ static void face_boot_load(void)
     if (c == FACE_REC_OK) {
         px = face_render(jpeg, hdr.jpeg_len, size_now(), &why, &iw, &ih, &sc);
         face_plain_render(jpeg, hdr.jpeg_len);
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        if (kept && px && !s_plain) {
+            /* A failed store's readback replaces both pictures or neither: its calling copy found no memory. */
+            free(px);
+            px = NULL;
+            why = "out of memory";
+        }
+#endif
         pixel_ok = face_pixel_key(jpeg, hdr.jpeg_len, pixel_key);
         /* its pixel key only for the owner it was stored for (another's, or one from before: shown, not published) */
         uint8_t owner_now[32];
@@ -827,7 +988,23 @@ static void face_boot_load(void)
         face_plain_drop();
         rec_erase("damaged");
         name_save("");
+        taskENTER_CRITICAL(&s_mux);
         s_name[0] = '\0';
+        taskEXIT_CRITICAL(&s_mux);
+        if (kept) {
+            face_apply(NULL);   /* the old record's pictures, kept for this readback, go with it */
+        }
+        return;
+    }
+    if (!px && kept) {
+        /* A failed store's readback not drawn for memory: left unread, read again at the next look (what's shown
+         * stays), so a record it left isn't taken as drawn and its ETag never reads "up to date" before it is. */
+        taskENTER_CRITICAL(&s_mux);
+        s_unread = true;
+        s_store_unknown = true;
+        taskEXIT_CRITICAL(&s_mux);
+        face_plain_drop();
+        ESP_LOGW(TAG, "stored picture not drawn for memory: read again at the next look");
         return;
     }
     /* The commit, under pub_lock as a store's: a Forget during the read wins wholly (nothing of the record shows
@@ -1142,12 +1319,29 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     uint8_t *old = blen ? rec_read(&olen) : NULL;
     bool same = old && olen == blen && memcmp(old, blob, blen) == 0;
     free(old);
-    if (!blen || (!same && !rec_write(blob, blen))) {
+    bool tried = false;
+    if (!blen || (!same && rec_write(blob, blen, &tried) != ESP_OK)) {
+        /* Refused, or failed before the write: the old record is kept. Once the write was tried (rec_write), an old
+         * record found gone was lost; else which one NVS holds isn't known, so nothing of the old one is trusted
+         * and what's stored is read back at once. With none stored before there's
+         * nothing to keep or lose (what's left is never taken up as a record: the next look stores the file again). */
+        taskENTER_CRITICAL(&s_mux);
+        bool had = s_have || s_unread;
+        taskEXIT_CRITICAL(&s_mux);
+        bool lost = tried && had && rec_absent();
         pub_give();
         free(blob);
         free(px);
         face_plain_drop();   /* not stored: the old picture's plain one stays with muse_ui */
-        return "couldn't store it (the old picture is kept)";
+        if (tried && had) {
+            face_stored_gone(NULL, !lost);   /* what the old record was goes, both pictures included */
+            if (!lost) {
+                (void)face_record_unread();
+            }
+            return lost ? "couldn't store it (the old picture was lost)"
+                        : "couldn't store it (the stored picture is read again)";
+        }
+        return had ? "couldn't store it (the old picture is kept)" : "couldn't store it";
     }
     if (same) {
         ESP_LOGI(TAG, "the same copy as the stored one: not written again");
@@ -1158,6 +1352,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     taskENTER_CRITICAL(&s_mux);
     s_have = true;
     s_unread = false;
+    s_store_unknown = false;
     s_rec = hdr;
     s_from_avatar = gadget;
     face_pick_t before = s_pick;
@@ -1180,17 +1375,8 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     return NULL;
 }
 
-/* The face.set pending as a look begins (0: none): only that look completes it (set_seq to finish_set). */
-static uint32_t set_seq_now(void)
-{
-    taskENTER_CRITICAL(&s_mux);
-    uint32_t seq = s_set_pending ? s_set_seq : 0;
-    taskEXIT_CRITICAL(&s_mux);
-    return seq;
-}
-
-/* Completes the face.set the look began with (seq, set_seq_now() at its start): a face.set accepted after the look
- * began is left for its own look, never answered from this one. */
+/* Completes the face.set the look answers (seq: the one its pass claimed, with the session the look runs on): a
+ * face.set accepted after that claim is left for its own look, never answered from this one. */
 static void finish_set(uint32_t seq, bool ok, const char *code, const char *message, uint32_t bytes, int w, int h)
 {
     taskENTER_CRITICAL(&s_mux);
@@ -1335,13 +1521,13 @@ static bool avatar_look(void)
     return done;
 }
 
-/* One look: the name, then the file's size and ETag, then what to do. */
-static void face_look(bool forced)
+/* One look: the name, then the file's size and ETag, then what to do. set_seq is the face.set it answers (0: none),
+ * claimed by its pass together with the session the look runs on; only a forced look has one (forced when its pass
+ * began, by s_check_now or a face.set pending then). A face.set accepted after that claim, on this session or a newer
+ * one, never takes this look's answer, nor a refused ETag's "up to date" (refused_again counts only for unforced
+ * looks). */
+static void face_look(bool forced, uint32_t set_seq)
 {
-    /* The face.set this look answers: only a forced look's (s_check_now, which a face.set sets after it's pending,
-     * was read before this), so a face.set accepted after the worker read forced=false never takes a background
-     * look's answer, nor a refused ETag's "up to date" (refused_again counts only for unforced looks). */
-    uint32_t set_seq = forced ? set_seq_now() : 0;
     if (!s_name[0] || forced) {
         read_name();
     }
@@ -1432,6 +1618,7 @@ static void face_forget_now(void)
     taskENTER_CRITICAL(&s_mux);
     s_have = false;
     s_unread = false;
+    s_store_unknown = false;
     s_from_avatar = false;
     memset(&s_rec, 0, sizeof(s_rec));
     s_name[0] = '\0';
@@ -1482,22 +1669,29 @@ static bool face_work_due(bool open, int64_t now)
     if (!muse_board || !muse_board->width) {
         return false;   /* the board and its UI first (this starts beside Link's session) */
     }
-    if (atomic_load(&s_pick_dirty) || atomic_load(&s_size_dirty) || atomic_load(&s_check_now)) {
-        return true;
-    }
     taskENTER_CRITICAL(&s_mux);
-    bool due = atomic_load(&s_forgets) != s_forgets_seen || (!s_loaded && muse_bootguard_is_healthy()) ||
+    bool waits = !s_loaded && !muse_bootguard_is_healthy();   /* the boot's check waits for the healthy mark */
+    bool due = atomic_load(&s_forgets) != s_forgets_seen || (!s_loaded && !waits) ||
                (s_loaded && face_sched_due(&s_sched, open, now));
+    bool set = s_set_pending;   /* a face.set's look, or its retirement (face_work_once) */
     taskEXIT_CRITICAL(&s_mux);
+    /* A Pick, a Size change or a look asked for before then waits with it, kept: face_work_once takes none of them
+     * before the boot's check, and a worker going round on them meanwhile would spin. */
+    due = due || (!waits && (set || atomic_load(&s_pick_dirty) || atomic_load(&s_size_dirty) ||
+                             atomic_load(&s_check_now)));
     return due;
 }
+
 
 /* One pass over what's due (the worker's). */
 static void face_work_once(void)
 {
     unsigned forgets = atomic_load(&s_forgets);
-    if (forgets != s_forgets_seen) {
-        s_forgets_seen = forgets;
+    taskENTER_CRITICAL(&s_mux);   /* (s_forgets_seen is read under it on other tasks) */
+    bool forgot = forgets != s_forgets_seen;
+    s_forgets_seen = forgets;
+    taskEXIT_CRITICAL(&s_mux);
+    if (forgot) {
         face_forget_now();
     }
     if (!s_loaded) {
@@ -1531,7 +1725,10 @@ static void face_work_once(void)
         if (pick != FACE_PICK_AVATAR) {
             s_shown = false;
         } else {
-            if (have) {
+            /* A Size change owed too: saved, and one drawing for both. */
+            if (have && atomic_exchange(&s_size_dirty, false)) {
+                face_size_changed();
+            } else if (have) {
                 face_show_stored();
             }
             atomic_store(&s_check_now, true);   /* the selection's one look */
@@ -1540,10 +1737,26 @@ static void face_work_once(void)
     if (atomic_exchange(&s_size_dirty, false)) {
         face_size_changed();
     }
-    uint32_t session = noise_ctrl_session_live();
-    bool open = session != 0;
     int64_t now = now_us();
     bool forced = atomic_exchange(&s_check_now, false);
+    /* A face.set forces its look while the session it came on is the one open; with none open, it's answered
+     * "unreachable" below. One whose session another has replaced is retired unanswered (its result would be for a
+     * session that's gone), and it forces nothing on the new one. The session, that retirement and the face.set this
+     * pass's look answers are read together, so one accepted on a newer session meanwhile is neither retired as the
+     * old one's nor answered by the old session's look. The scheduled looks are left as they are. */
+    taskENTER_CRITICAL(&s_mux);
+    uint32_t session = noise_ctrl_session_live();
+    bool gone = s_set_pending && session && s_set_session != session;
+    if (gone) {
+        s_set_pending = false;
+    }
+    uint32_t set_seq = s_set_pending ? s_set_seq : 0;
+    forced = forced || s_set_pending;
+    taskEXIT_CRITICAL(&s_mux);
+    bool open = session != 0;
+    if (gone) {
+        ESP_LOGI(TAG, "face.set: another session replaced its own before its look: dropped");
+    }
     if (forced) {
         taskENTER_CRITICAL(&s_mux);
         face_sched_now(&s_sched, now);
@@ -1554,9 +1767,9 @@ static void face_work_once(void)
     taskEXIT_CRITICAL(&s_mux);
     if (due) {
         s_look_session = session;   /* the look is this session's: once it closes, no further request */
-        face_look(forced);
+        face_look(forced, set_seq);
     } else if (forced && !open) {
-        finish_set(set_seq_now(), false, "unreachable", "no session open", 0, 0, 0);
+        finish_set(set_seq, false, "unreachable", "no session open", 0, 0, 0);
     }
 }
 
@@ -1592,9 +1805,9 @@ static void face_worker(void *arg)
         atomic_store(&s_running, false);
         /* More came in meanwhile (a face.set during a look): go round again,
          * unless another kick has started a new worker. */
+        bool more = atomic_load(&s_enabled) && face_work_due(noise_ctrl_session_live() != 0, now_us());
         bool expect = false;
-        if (!atomic_load(&s_enabled) || !face_work_due(noise_ctrl_session_live() != 0, now_us()) ||
-            !atomic_compare_exchange_strong(&s_running, &expect, true)) {
+        if (!more || !atomic_compare_exchange_strong(&s_running, &expect, true)) {
             break;
         }
     }
@@ -1726,14 +1939,38 @@ void mg_face_start(void)
         ESP_LOGI(TAG, "nvs: %u of %u entries free; the face takes JPEGs up to %u bytes", (unsigned)st.free_entries,
                  (unsigned)st.total_entries, (unsigned)s_cap);
     }
-    s_pick = pick_load();
-    s_size = size_load();
+    face_pick_t saved = pick_load();
+    face_size_t saved_size = size_load();
+    taskENTER_CRITICAL(&s_mux);
+    if (!s_pick_made) {
+        s_pick = saved;   /* (a Pick made before this wins over the saved one) */
+    }
+    bool size_owed = s_size_made && s_size != saved_size;   /* (and so does a Size, which the worker then saves) */
+    if (!s_size_made) {
+        s_size = saved_size;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    if (size_owed) {
+        atomic_store(&s_size_dirty, true);
+    }
     name_load(s_name, sizeof(s_name));
     size_t free0 = int_free();
     size_t big0 = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_req.done = xSemaphoreCreateBinaryWithCaps(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_req_lock = xSemaphoreCreateMutexWithCaps(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_req.done || !s_req_lock || !pub_lock()) {
+    /* (a Pick may have made the show lock already: the same one) */
+    bool locks = s_req.done && s_req_lock && pub_lock() && show_lock() != NULL;
+    if (!locks) {
+        /* Only this attempt's own, which nothing else uses before the face starts; pub_lock and the show lock
+         * stay, as the pixel worker and a Pick may hold them. */
+        if (s_req.done) {
+            vSemaphoreDeleteWithCaps(s_req.done);
+        }
+        if (s_req_lock) {
+            vSemaphoreDeleteWithCaps(s_req_lock);
+        }
+        s_req.done = NULL;
+        s_req_lock = NULL;
         ESP_LOGE(TAG, "couldn't start");
         return;
     }
@@ -1827,11 +2064,15 @@ cJSON *mg_face_command(cJSON *params, const char *request_id, noise_ctrl_session
     } else if (face_set_parse(params, mg_face_own_path(), s_cap, &byte_len, etag, sizeof(etag), &code,
                               &message)) {
         taskENTER_CRITICAL(&s_mux);
-        bool busy = s_set_pending;
+        /* One at a time, per session: one pending from a session that has gone (this command's is newer) is
+         * retired unanswered, as results reach only their own session. */
+        bool stale = s_set_pending && s_set_gen != generation;
+        bool busy = s_set_pending && !stale;
         if (!busy) {
             s_set_pending = true;
             s_set_seq = s_set_seq + 1 ? s_set_seq + 1 : 1;
             s_set_gen = generation;
+            s_set_session = noise_ctrl_session_live_of(generation);   /* its own, even before it takes requests */
             snprintf(s_set_id, sizeof(s_set_id), "%s", request_id ? request_id : "");
         }
         taskEXIT_CRITICAL(&s_mux);
@@ -1839,9 +2080,11 @@ cJSON *mg_face_command(cJSON *params, const char *request_id, noise_ctrl_session
             code = "busy";
             message = "a face.set is already being read; try again shortly";
         } else {
+            if (stale) {
+                ESP_LOGI(TAG, "face.set: the one pending from a closed session dropped");
+            }
             ESP_LOGI(TAG, "face.set: %u bytes", (unsigned)byte_len);
-            atomic_store(&s_check_now, true);
-            face_kick();
+            face_kick();   /* its look: forced on its session's next pass (face_work_once) */
             result = cJSON_CreateObject();
             cJSON_AddBoolToObject(result, "_async", true);
             return result;
@@ -1864,24 +2107,41 @@ bool mg_face_avatar_picked(void)
     return v;
 }
 
-void mg_face_pick(bool avatar)
+/* mg_face_pick's: false when refused (no memory for the show lock, before the
+ * face starts), the Pick then unchanged; for the console's answer. */
+static bool face_pick_set(bool avatar)
 {
     /* From any task (Settings runs on LVGL's, whose stack may be in PSRAM):
      * the pick changes now, its NVS write and drawing happen on the face's
      * worker. */
     face_pick_t pick = avatar ? FACE_PICK_AVATAR : FACE_PICK_PIXEL;
+    SemaphoreHandle_t lock = show_take();   /* after a hand-off under way, which then can't follow these clears */
+    if (!lock) {
+        /* No show lock could be made (no memory, before the face's start): refused, nothing changed (the Pick, the
+         * pictures, the saved one), as it can't be ordered against the pictures handed over. Picked again, it takes. */
+        ESP_LOGW(TAG, "face pick refused: no memory for its lock (%s not picked)", avatar ? "avatar" : "pixel");
+        return false;
+    }
     taskENTER_CRITICAL(&s_mux);
     s_pick = pick;
+    s_pick_made = true;
     taskEXIT_CRITICAL(&s_mux);
-    ESP_LOGI(TAG, "face picked: %s", avatar ? "avatar" : "pixel");
     if (!avatar) {
         muse_ui_face_bg_set(NULL);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
         muse_ui_face_plain_set(NULL);   /* any task; s_plain stays the worker's */
 #endif
     }
+    show_give(lock);
+    ESP_LOGI(TAG, "face picked: %s", avatar ? "avatar" : "pixel");
     atomic_store(&s_pick_dirty, true);
     face_kick();
+    return true;
+}
+
+void mg_face_pick(bool avatar)
+{
+    (void)face_pick_set(avatar);
 }
 
 bool mg_face_size_small(void)
@@ -1897,6 +2157,7 @@ void mg_face_size_set(bool small)
     taskENTER_CRITICAL(&s_mux);
     bool changed = s_size != size;
     s_size = size;
+    s_size_made = true;
     taskEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "size picked: %s", face_size_name(size));
     if (changed) {
@@ -1959,8 +2220,8 @@ bool mg_face_console(const char *line)
         return true;
     }
     if (!strcmp(line, "face.pick=avatar") || !strcmp(line, "face.pick=pixel")) {
-        mg_face_pick(line[10] == 'a');
-        printf("@%s ok\n", line);
+        bool ok = face_pick_set(line[10] == 'a');
+        printf(ok ? "@%s ok\n" : "@%s refused: no memory for its lock\n", line);
         fflush(stdout);
         return true;
     }

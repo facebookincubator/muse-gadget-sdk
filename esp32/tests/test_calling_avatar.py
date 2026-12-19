@@ -26,6 +26,7 @@ muse_ui_face_plain_set and muse_ui_face_image) runs on the host against a
 harness with synthetic pixels; the screen's wiring is read from muse_call.c.
 """
 
+import re
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mg_face import FAKES, MAIN, ROOT, compile_and_run, function
 
 MUSE = ROOT / "components/muse"
+
+
+def live_call_side(text: str, start: str) -> str:
+    """From start to its CONFIG_MUSE_GADGET_BLE_LIVE_CALL block's own #else, skipping any #if nested inside."""
+    begin = text.index(start)
+    depth = 0
+    for m in re.finditer(r"^#\s*(if|ifdef|ifndef|elif|else|endif)\b", text[begin:], re.M):
+        word = m.group(1)
+        if word.startswith("if"):
+            depth += 1
+        elif word == "endif":
+            depth -= 1
+        elif depth == 0:
+            return text[begin:begin + m.start()]
+    raise AssertionError(start)
+
 
 HARNESS = r"""
 #include <stdatomic.h>
@@ -74,6 +91,9 @@ static face_pick_t s_pick;
 static bool s_have, s_shown;
 static uint16_t *s_bg;   /* what the home's face got (scrim, Size) */
 static void muse_ui_face_bg_set(uint16_t *px) { free(s_bg); s_bg = px; }
+typedef void *SemaphoreHandle_t;   /* face_apply's show lock: one task here */
+static SemaphoreHandle_t show_take(void) { return NULL; }
+static void show_give(SemaphoreHandle_t lock) { (void)lock; }
 static bool s_decode_fails;
 /* The JPEG decoded: every pixel 0x7bef (a mid grey), no scrim. */
 static const char *mg_face_jpeg_decode(const uint8_t *jpeg, size_t len, uint16_t *px, int w, int h, int *iw,
@@ -177,13 +197,13 @@ class CallingAvatarTest(unittest.TestCase):
 
     def test_plain_picture_handed_over(self) -> None:
         # The avatar picked and stored: the plain picture; the pixel face or no picture: none (black).
-        plain = self.face[self.face.index("static uint16_t *s_plain FACE_PSRAM_BSS;"):]
-        plain = plain[:plain.index("#else")]
+        plain = live_call_side(self.face, "static uint16_t *s_plain FACE_PSRAM_BSS;")
+        apply = function(self.face, "static void face_hand_over(") + "\n" + function(self.face, "static void face_apply(")
         ui = self.ui[self.ui.index("static lv_image_dsc_t s_face_plain_dsc FACE_BG_PSRAM;"):]
         ui = ui[:ui.index(function(ui, "void muse_ui_face_plain_set(")) + len(function(ui, "void muse_ui_face_plain_set("))]
         harness = (HARNESS.replace("@UI_IMAGE@", ui).replace("@UI_PLAIN_SET@", "")
                    .replace("@PLAIN@", plain)
-                   .replace("@APPLY@", function(self.face, "static void face_apply(")))
+                   .replace("@APPLY@", apply))
         with tempfile.TemporaryDirectory(prefix="calling-") as d:
             h = Path(d) / "h.c"
             h.write_text(harness)
