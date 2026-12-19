@@ -167,36 +167,59 @@ def test_repl_uses_service_transport_and_receives_before_ack(monkeypatch, exit_l
             client = asyncio.create_task(run_chat(session_id, input_reader=stdin, output=output))
             try:
                 subscription = await vm.next_frame()
-                assert subscription.value.path == "/chat/subscribe"
-                assert json.loads(subscription.value.body) == ({"session_id": session_id} if session_id else {})
+                if session_id:
+                    assert subscription.value.path == "/chat/subscribe"
+                    assert json.loads(subscription.value.body) == {"session_id": session_id}
+                else:
+                    assert (subscription.value.verb, subscription.value.path) == ("GET", "/api/gadget/chat/events")
                 # No terminal send until subscription readiness.
                 stdin.feed_data(b"/clear\nhello\n")
                 assert not client.done()
                 await vm.send_frame(ServiceFrame.response(subscription.stream_id, ApplicationResponse(
                     status=200, end_body=False)))
+                if not session_id:
+                    await asyncio.sleep(0.05)
+                    assert not client.done()
+                    # The Gadget API's stream is live once it says so.
+                    await vm.send_frame(ServiceFrame.body_chunk(subscription.stream_id, BodyChunk(
+                        data=b'{"event":"subscribed"}\n')))
                 request = await vm.next_frame()
-                assert request.value.path == "/chat/stream"
-                assert json.loads(request.value.body)["message"] == "hello"
-                for item in [event('message.user', 'u', display_text='hello'),
+                if session_id:
+                    assert request.value.path == "/chat/stream"
+                    assert json.loads(request.value.body)["message"] == "hello"
+                    early = [event('message.user', 'u', display_text='hello'),
                              event('message.user', 'web', display_text='Web question'),
                              event("delta.text_append", "r", parent="u", text="Early reply"),
                              event("delta.message_done", "r", parent="u", content="Early reply"),
-                             event("message.assistant", "phone-reply", parent="phone", content="Phone reply")]:
+                             event("message.assistant", "phone-reply", parent="phone", content="Phone reply")]
+                    ack = b'{"message_id":"u","session_id":"chat"}'
+                    late = [event('message.user', 'u', display_text='hello'),
+                            event('message.user', 'phone', content='Phone question'),
+                            event('message.assistant', 'after', content='After ack')]
+                else:
+                    assert request.value.path == "/api/gadget/chat/messages"
+                    assert json.loads(request.value.body)["text"] == "hello"
+                    # The Gadget API's records, which carry no user messages.
+                    early = [{"event": "delta.text_append", "seq": 1, "message_id": "r", "text": "Early reply"},
+                             {"event": "delta.message_done", "seq": 2, "message_id": "r", "status": "completed"},
+                             {"event": "message.assistant", "seq": 3, "message_id": "phone-reply",
+                              "reply_to_message_id": "phone", "text": "Phone reply"}]
+                    ack = b'{"ok":true,"result":{"message_id":"u"}}'
+                    late = [{"event": "message.assistant", "seq": 4, "message_id": "after", "text": "After ack"}]
+                for item in early:
                     await vm.send_frame(ServiceFrame.body_chunk(subscription.stream_id, BodyChunk(
                         data=json.dumps(item).encode() + b"\n")))
                 await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
-                    status=200, body=b'{"message_id":"u","session_id":"chat"}', end_body=True)))
-                for item in [event('message.user', 'u', display_text='hello'),
-                             event('message.user', 'phone', content='Phone question'),
-                             event('message.assistant', 'after', content='After ack')]:
+                    status=200, body=ack, end_body=True)))
+                for item in late:
                     await vm.send_frame(ServiceFrame.body_chunk(subscription.stream_id, BodyChunk(
                         data=json.dumps(item).encode() + b'\n')))
                 while ('After ack' not in output.getvalue()
-                       or 'User: Web question' not in output.getvalue()):
+                       or session_id and 'User: Web question' not in output.getvalue()):
                     await asyncio.sleep(0.01)
                 assert "Early reply" in output.getvalue()
                 assert 'Phone reply' in output.getvalue()
-                assert 'User: Phone question' in output.getvalue()
+                assert ('User: Phone question' in output.getvalue()) == bool(session_id)
                 assert output.getvalue().count('User: hello') == 1
                 assert 'Screen clearing is unavailable' in output.getvalue()
                 assert 'User: /clear' not in output.getvalue()
@@ -438,9 +461,11 @@ def test_rejected_terminal_send_is_reported_and_connections_close(monkeypatch):
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 
-@pytest.mark.parametrize("session_id", [None, "chat"])
 @pytest.mark.parametrize("combined", [True, False])
-def test_follow_ups_are_ordered_and_progress_is_shown(monkeypatch, session_id, combined):
+def test_follow_ups_are_ordered_and_progress_is_shown(monkeypatch, combined):
+    # On a side chat, whose statuses name the request they belong to; the main chat's (the Gadget API's) name none.
+    session_id = "chat"
+
     async def scenario():
         session, vm, stop, session_task = await registered_session()
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:

@@ -62,7 +62,7 @@ def test_all_request_types_wait_for_lock_before_advancing_noise(monkeypatch):
                                    end=True)
                 else:
                     assert frame.stream_id == session._stream_id
-            assert paths == {"/chat/stream", "/synthetic-tts", "/synthetic-voice"}
+            assert paths == {"/api/gadget/chat/messages", "/synthetic-tts", "/synthetic-voice"}
             assert (await chat)["ok"]
             assert await tts == b"speech"
             await control

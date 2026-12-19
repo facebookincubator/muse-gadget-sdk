@@ -39,7 +39,7 @@ pairing and control protocols, so the same app pairs either.
 | `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
-| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
+| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, the Gadget API (`/api/gadget/control`, main-chat turns and events, speech), side chats on the daemon (`/chat/stream`, `/chat/subscribe`) |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
 | `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |
 | `video_call.py`, `voice_video.py`, `rtc/` | Video calls: JOIN over Noise, SRTP media (ICE-lite over UDP/TCP, Opus, H.264), H.264 outputs |
@@ -301,11 +301,17 @@ never has a command's parameters, output or error message.
   refresh or a wake only on a 307 or 308. Any other redirect fails the request, which
   the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
-  Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
-  other request goes to the daemon (`SERVICE_DAEMON`). Both directions carry
-  JSON messages, each prefixed with a little-endian u32 length. The device
-  sends `link.register`, then a `link.result` for each `link.invoke`.
-  `link.unpaired` means the Muse removed the device.
+  Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Both
+  directions carry JSON messages, each prefixed with a little-endian u32
+  length. The device sends `link.register`, then a `link.result` for each
+  `link.invoke`. `link.unpaired` means the Muse removed the device.
+- Every request goes to the Gadget API (`/api/gadget/*` on `SERVICE_GADGET`,
+  `GADGET_SERVICE` in `link_client.py`), with no fallback to the daemon's
+  older routes, except where the Gadget API has no route: a side chat's
+  turns and events, and video calls, go to the daemon (`SERVICE_DAEMON`).
+  Every frame of a request, its body chunks and its reset too, names the
+  service its request did (`stream_http(..., service=)`,
+  `stream_request(..., service=)`).
 - After `musegadget run` ended in an exception, or was killed while the
   machine stayed up, the next run sends one `link.error_report` once it has
   registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
@@ -317,18 +323,37 @@ never has a command's parameters, output or error message.
   `device_family: "gadget"`; other families are reserved for Muse's own
   devices.
 - Messages from the device to the Muse (`musegadget send-user-msg`) go as separate
-  `POST /chat/stream` requests on the same session, with `device_id` set to the
-  node id and `"output_modality": "text"`. `session_id` picks the chat;
-  `chat_id` is not an API field and is ignored. The response is only the ack
-  (`message_id`); the reply appears in the Muse chat. Replies are text: to
-  speak them, use a text-to-speech API of your choice.
-- `send-user-msg --wait` (the local socket's `"wait"`) opens `/chat/subscribe`
-  before sending and returns the answer's text: what follows the message's own
-  `message.user` event, as on the ESP32, read through `MuseTurn`. A new side
-  chat is created by the message, so it is sent first. One waiting request per
-  chat at a time; the whole wait, queueing included, is bounded by its seconds,
-  plus at most 2 s of cleanup. On a new side chat, an answer finished before
-  the follow-up subscription opens is missed and the wait times out.
+  `POST /api/gadget/chat/messages` requests on the same session, to the
+  owner's main chat: `{"text": ..., "output_modality": "text"}`, with `items`
+  for a picture or a voice note (the Gadget API puts the text before them).
+  The Gadget API rejects any other field and takes the device from the
+  connection; this client has no device key, so Muse records no device for
+  the turn. The response is only the ack (`result.message_id`); the reply
+  appears in the Muse chat. The Gadget API serves only the main chat, so
+  `session_id` (a side chat) still goes to the daemon's `POST /chat/stream`,
+  with `device_id` set to the node id; `chat_id` is not an API field and is
+  ignored. Replies are text: to speak one, pass its text to
+  `LinkSession.speak()` (`POST /api/gadget/voice/speak`).
+- The main chat's events come from `GET /api/gadget/chat/events`: NDJSON
+  whose first record, `{"event":"subscribed"}`, says the subscription is live,
+  then six event types, each one flat record of its public fields.
+  `subscribe_chat` yields them in the form a side chat's
+  (`POST /chat/subscribe`) have, the fields in a `payload` and
+  `message.assistant`'s `text` as its `display_text`
+  (`link_client.gadget_chat_event()`), so `MuseTurn` and the terminal chat
+  read both. The main chat's stream carries no user messages.
+- `send-user-msg --wait` (the local socket's `"wait"`) subscribes before
+  sending (on the main chat, the message goes once `subscribed` arrives) and
+  returns the answer's text, read through `MuseTurn`. On a side chat that is
+  what follows the message's own `message.user` event, as on the ESP32. On the
+  main chat, which has no `message.user`, it is what follows the
+  acknowledgement, until a new reply names another message as the one it
+  answers; one that names this message opens it again
+  (`service._ReplyReader`). A new side chat is created by the message, so it
+  is sent first. One waiting request per chat at a time; the whole wait,
+  queueing included, is bounded by its seconds, plus at most 2 s of cleanup.
+  On a new side chat, an answer finished before the follow-up subscription
+  opens is missed and the wait times out.
 - The VM accepts at most 256 KB per control message, so command output
   is cut at 96 KB per stream.
 
@@ -596,14 +621,12 @@ run_command=...)` is one encrypted session with a Muse VM.
 - `await request(method, path, body=b"", *, headers=None, timeout=60,
   service="daemon")` sends one buffered request and returns a dict with `ok`,
   `status` and `response`. `service="gadget"` addresses the Gadget API.
-- `send_chat(message, session_id=None, *, output_modality="text",
-  device=None)` sends a user message as coming from this device. Without
-  `session_id` it goes to the main chat.
-- `send_voice(wav_bytes, session_id=None, *, message="", output_modality=None,
-  device=None)` sends a WAV voice note of at most 2 MiB.
-- `device="mcu-wearable"` on a spoken turn (dictation or a voice note) asks
-  Muse for short plain sentences, for that request only. Omit it for typed
-  messages.
+- `send_chat(message, session_id=None, *, output_modality="text")` sends a
+  user message from this device. Without `session_id` it goes to the main
+  chat, through the Gadget API; with one, to that side chat.
+  `output_modality="voice"` asks for a reply written to be spoken.
+- `send_voice(wav_bytes, session_id=None, *, message="", output_modality=None)`
+  sends a WAV voice note of at most 2 MiB.
 - `send_image(image_bytes, mime_type, session_id=None, *, message="",
   filename=None, output_modality="text")` sends a picture of at most
   `link_client.MAX_IMAGE_BYTES` (2 MiB), with `message` as its text.
@@ -617,15 +640,18 @@ run_command=...)` is one encrypted session with a Muse VM.
   `SideChat.exists` is false for an ID that Muse does not know yet. The first
   `send_chat` to that ID creates the chat. The lookup closes its subscription
   without reading events.
-- `subscribe_chat(session_id=None, *, opened=None)` yields Muse's chat events.
+- `subscribe_chat(session_id=None, *, opened=None)` yields Muse's chat events,
+  each `{"type": "event", "event": ..., "payload": {...}}`, with `seq` when
+  the stream numbers it (the main chat's: see "Talking to the Muse").
   `opened`, an `asyncio.Event`, is set once Muse accepts that subscription.
   `chat_subscribed` is set while a subscription is open.
-- `stream_tts(message_id)` yields MP3 audio for a reply that Muse gave in voice
-  mode.
+- `speak(text, *, audio_format="mp3")` yields `text` spoken in the Muse's
+  voice as Muse produces it: MP3, or with `"pcm16"` 16-bit mono PCM at
+  24 kHz. The text goes to no chat; to speak a reply, pass its text.
 - `send_chat`, `send_voice` and `send_image` are coroutines that return a
-  dict with `ok`, `status` and `response`. `subscribe_chat` and `stream_tts`
+  dict with `ok`, `status` and `response`. `subscribe_chat` and `speak`
   are async iterators.
-- `open_side_chat`, `subscribe_chat` and `stream_tts` raise `HttpStreamError`
+- `open_side_chat`, `subscribe_chat` and `speak` raise `HttpStreamError`
   on refused HTTP requests. It has `status` and `path` attributes.
 
 ### Following one request
