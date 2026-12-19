@@ -73,3 +73,10 @@ CONFIG_MUSE_BOOTGUARD=y
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
 # Speaker volume until one is saved in Settings.
 CONFIG_MUSE_DEFAULT_VOLUME=50
+
+# A bonded phone can keep 8 subscriptions here (musegadgets Control and Data,
+# Battery, the log mirror, SMP, the setup and status characteristics,
+# Service Changed): room for every bond's (CONFIG_BT_NIMBLE_MAX_BONDS, 3 by
+# default), so a phone's subscription never finds the table full (mg_ble.c
+# refuses one that does rather than unpair another phone).
+CONFIG_BT_NIMBLE_MAX_CCCDS=24

@@ -112,7 +112,10 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             what a Wi-Fi gadget does on its session: registers its device
             commands (link.register), answers link.invoke, and opens its own
             requests, with the same code (main/noise_control.cpp). Turns on
-            NimBLE's security manager with bonding (Just Works). Only a
+            NimBLE's security manager with bonding (Just Works; no bond is
+            forgotten for another phone: a full bond table refuses a new
+            phone's pairing, and a phone that pairs again replaces its old
+            bond once its token proof matched). Only a
             sealed hello (mgcommands.h, Sealed credentials; what the Muse apps
             send) gets the credentials, on any link; an unsealed one is
             answered insecure, bonded or not.

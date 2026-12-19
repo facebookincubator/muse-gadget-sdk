@@ -324,6 +324,8 @@ bool mg_ble_wants_advertising(void);
 bool mg_ble_stalled(void);
 /* Before the host starts (the companion's configure_host): with HID, the security manager and bonds. */
 void mg_ble_configure_host(void);
+/* At each host sync, before anything is advertised (the companion's on_sync): the bond write guard again. */
+void mg_ble_host_synced(void);
 /* With HID: the 16-bit service UUID and GAP appearance to advertise beside ours (0: none). */
 uint16_t mg_ble_adv_uuid16(void);
 uint16_t mg_ble_adv_appearance(void);
