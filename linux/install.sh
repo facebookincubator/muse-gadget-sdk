@@ -132,6 +132,7 @@ Usage: install.sh [options]
                     as in no_proxy.
   --uninstall       Remove musegadget. Keeps the device identity and pairing
                     in $STATE_DIR unless --purge is also given.
+  --purge           Remove the device identity and pairing. Requires --uninstall.
   -h, --help        Show this help.
 EOF
 }
@@ -1708,6 +1709,9 @@ main() {
             *) usage >&2; die "unknown option: $1" ;;
         esac
     done
+    if [ "$PURGE" = 1 ] && [ "$UNINSTALL" = 0 ]; then
+        die "--purge requires --uninstall."
+    fi
     if [ "$PROXY" = none ]; then
         PROXY="" REMOVE_PROXY=1
         [ -z "$NO_PROXY_HOSTS" ] || die "--no-proxy goes with a proxy, not --proxy none."
