@@ -162,11 +162,6 @@ void muse_chat_tail_words(const char *src, char *out, size_t cap)
     strlcpy(out, src, cap);
 }
 
-const char *muse_voice_call_device_id(void)
-{
-    return "gadget-00a1b2";
-}
-
 /* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
  * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
 #ifndef MUSE_VC_CALL_HOOKS_ELSEWHERE   /* (test_muse_voice_call links a firmware's from an archive of their own instead) */
@@ -850,7 +845,7 @@ static void connection_lost(void)
     poll(2, 1000000);
     auto ends = end_calls_for(old_id);
     assert(ends.size() == 1 && count("end_call") == 1 && count("media") == 1);
-    assert(ends[0].path == "/voice/end-call" && ends[0].end);
+    assert(ends[0].path == "/api/gadget/voice/calls/end?call_id=" + old_id && ends[0].end);
     assert(ends[0].body.find("\"thread_id\":\"00000000-0000-4000-8000-000000000002\"") != std::string::npos);
     assert(muse_voice_call_busy());
     answer_end(ends[0].id);

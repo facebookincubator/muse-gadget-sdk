@@ -22,18 +22,21 @@
  * muse_voice_call.cpp moves bytes between it, the session's streams and the
  * voice task.
  *
- * The wire, over the Muse session's HTTP-over-Noise connection:
- *   POST /voice/realtime?call_id=ID, body left open (NDJSON both ways):
+ * The wire, over the Muse session's HTTP-over-Noise connection, on the VM's
+ * Gadget API (SERVICE_GADGET):
+ *   POST /api/gadget/voice/calls?call_id=ID, body left open (NDJSON both ways):
  *     up:   one hatch.voice.call.start admission record, then
  *           input_audio_buffer.append lines: 40 ms (960 samples) of 24 kHz
  *           mono PCM16LE each, base64, paced to real time;
  *     down: server events, one per line. Audio arrives as
  *           continuous_audio_video.delta audio_delta.audio_frames (or the
  *           older response.output_audio.delta delta), 24 kHz PCM16LE base64.
- *   POST /voice/end-call {call_id, call_started_at, call_ended_at, thread_id?}
- *     on every way out of a call while the connection is up: closing the
- *     media alone doesn't end the call. Server policy may also end a call
- *     before the client's own limits.
+ *   POST /api/gadget/voice/calls/end?call_id=ID {call_id, call_started_at,
+ *     call_ended_at, thread_id?} (thread_id is ignored there: a gadget's call
+ *     is on the main chat) on every way out of a call while the connection is
+ *     up: closing the media alone doesn't end the call. Server policy may also
+ *     end a call before the client's own limits. A call this gadget didn't
+ *     start there is refused (403), and one that's gone already answers ok.
  */
 
 #include <stdbool.h>
@@ -471,7 +474,7 @@ typedef struct {
 
 /* What the I/O side must do next (bits). */
 enum {
-    MUSE_VC_ACT_END_CALL = 1 << 0,     /* POST /voice/end-call (muse_vc_end_call_body) */
+    MUSE_VC_ACT_END_CALL = 1 << 0,     /* POST /api/gadget/voice/calls/end (muse_vc_end_call_body) */
     MUSE_VC_ACT_HALF_CLOSE = 1 << 1,   /* empty body chunk with end_body on the media */
     MUSE_VC_ACT_RESET_MEDIA = 1 << 2,  /* reset the media stream */
     MUSE_VC_ACT_RESET_END_CALL = 1 << 3, /* give up on the end-call stream */
@@ -563,17 +566,26 @@ uint32_t muse_vc_call_lost(muse_vc_call_t *c, int64_t now_us);
 /* Deadlines, and the next step of an ending call. */
 uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
 
-/* The admission record line (newline-terminated). device_id may be empty. It
- * names no device class unless muse_vc_set_admission_kind() set one: the wearable one drops speech Muse takes as not
- * addressed to it, such as a call's opening sentences (#344). Without a
- * screen it adds "screen":false; with one it leaves the key out. */
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
+/* The call's paths on the Gadget API, for call_id: the call, and its end. */
+#define MUSE_VC_CALL_PATH "/api/gadget/voice/calls?call_id="
+#define MUSE_VC_END_CALL_PATH "/api/gadget/voice/calls/end?call_id="
+/* prefix (one of the above) and call_id, percent-encoded but for [A-Za-z0-9-._~], into out. False if it doesn't fit
+ * cap. */
+bool muse_vc_call_path(const char *prefix, const char *call_id, char *out, size_t cap);
+/* The admission record line (newline-terminated): the fields the Gadget API's
+ * call takes. The device is the connection's (its device key), never named
+ * here. It names no device class unless muse_vc_set_admission_kind() set one:
+ * the wearable one drops speech Muse takes as not addressed to it, such as a
+ * call's opening sentences (#344). */
+bool muse_vc_admission(const char *call_id, bool greeting, char *out, size_t cap);
 /* The kind of Muse client the admission record names, and the caller's IANA
- * time zone, for a platform whose calls join as another kind of client. Both
- * unset by default: the record names no kind and no zone, as above. Set them once,
- * before the first call; NULL or "" unsets one. False, and nothing changed,
- * for a kind outside [a-z0-9-] or over 31 bytes, or a zone outside
- * [A-Za-z0-9_+/-] or over 63 bytes. */
+ * time zone. Both unset by default: the record names no kind and no zone, as
+ * above. Set them once, before the first call; NULL or "" unsets one. The
+ * Gadget API takes one kind, MUSE_VC_KIND_MCU_WEARABLE (a screenless device:
+ * presentation only), and refuses a call naming any other. False, and nothing
+ * changed, for another kind, or a zone outside [A-Za-z0-9_+/-] or over 63
+ * bytes. */
+#define MUSE_VC_KIND_MCU_WEARABLE "mcu-wearable"
 bool muse_vc_set_admission_kind(const char *kind, const char *timezone);
 /* The capability offer that follows the admission record: the gadget ends the
  * call on a session_control stop (it drains playback, then sends end-call), so

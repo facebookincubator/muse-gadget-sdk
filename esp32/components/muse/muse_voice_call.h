@@ -142,12 +142,6 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *out);
  * first reply is done and the server doesn't hear the caller talking. */
 bool muse_voice_call_working(void);
 
-/* Provided by the app: the Link node id ("gadget-xxxxxx", or the id stored at
- * an earlier setup, such as "homelink-xxxxxx") the call names as
- * its device, or "" if unknown. Called on the session task, whose stack is in
- * PSRAM: it must not read flash. */
-const char *muse_voice_call_device_id(void);
-
 /* Any task, on the way out: ends an open call (its end-call over the live
  * session), and a start not placed yet, and places no other (from the call on,
  * no mic audio is taken, and no append sent but one already going out), waiting up to

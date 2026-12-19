@@ -270,11 +270,11 @@ static int mode_time(void)
 
 static muse_vc_turns_t s_turns;
 
-/* admission CALL_ID DEVICE_ID GREETING SCREEN, endcall CALL_ID THREAD WALL_MS ELAPSED_MS */
-static int mode_admission(const char *id, const char *dev, int greeting, int screen)
+/* admission CALL_ID GREETING, endcall CALL_ID THREAD WALL_MS ELAPSED_MS */
+static int mode_admission(const char *id, int greeting)
 {
     char out[MUSE_VC_ADMISSION_MAX];
-    if (!muse_vc_admission(id, dev, greeting, screen, out, sizeof(out))) {
+    if (!muse_vc_admission(id, greeting, out, sizeof(out))) {
         printf("!toolong\n");
         return 0;
     }
@@ -282,16 +282,28 @@ static int mode_admission(const char *id, const char *dev, int greeting, int scr
     return 0;
 }
 
-/* admkind CALL_ID DEVICE_ID KIND ZONE [KIND ZONE ...]: each muse_vc_set_admission_kind ("-" NULL) prints 1 or 0,
- * then the record (greeting off, a screen) */
+/* admkind CALL_ID KIND ZONE [KIND ZONE ...]: each muse_vc_set_admission_kind ("-" NULL) prints 1 or 0,
+ * then the record (greeting off) */
 static int mode_admkind(int argc, char **argv)
 {
-    for (int i = 4; i + 1 < argc; i += 2) {
+    for (int i = 3; i + 1 < argc; i += 2) {
         const char *k = strcmp(argv[i], "-") ? argv[i] : NULL;
         const char *z = strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
         printf("%d\n", muse_vc_set_admission_kind(k, z));
     }
-    return mode_admission(argv[2], argv[3], 0, 1);
+    return mode_admission(argv[2], 0);
+}
+
+/* callpath CALL_ID CAP: the call's path and its end's (MUSE_VC_CALL_PATH, MUSE_VC_END_CALL_PATH) into CAP bytes, a
+ * line each, "!" for one that didn't fit */
+static int mode_callpath(const char *id, size_t cap)
+{
+    char out[512];
+    const char *prefixes[] = { MUSE_VC_CALL_PATH, MUSE_VC_END_CALL_PATH };
+    for (int i = 0; i < 2; i++) {
+        printf("%s\n", cap <= sizeof(out) && muse_vc_call_path(prefixes[i], id, out, cap) ? out : "!");
+    }
+    return 0;
 }
 
 static int mode_endcall(const char *id, const char *thread, long long wall_ms, long long elapsed_ms)
@@ -944,8 +956,9 @@ int main(int argc, char **argv)
     if (!strcmp(m, "resample") && argc == 5) return mode_resample(atoi(argv[2]), atoi(argv[3]), (size_t)atol(argv[4]));
     if (!strcmp(m, "down") && argc == 4) return mode_down((unsigned)atoi(argv[2]), argv[3]);
     if (!strcmp(m, "time")) return mode_time();
-    if (!strcmp(m, "admission") && argc == 6) return mode_admission(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]));
-    if (!strcmp(m, "admkind") && argc >= 6 && argc % 2 == 0) return mode_admkind(argc, argv);
+    if (!strcmp(m, "admission") && argc == 4) return mode_admission(argv[2], atoi(argv[3]));
+    if (!strcmp(m, "admkind") && argc >= 5 && argc % 2 == 1) return mode_admkind(argc, argv);
+    if (!strcmp(m, "callpath") && argc == 4) return mode_callpath(argv[2], (size_t)atol(argv[3]));
     if (!strcmp(m, "endcall") && argc == 6) return mode_endcall(argv[2], argv[3], atoll(argv[4]), atoll(argv[5]));
     if (!strcmp(m, "saved") && argc == 5) return mode_saved(argv[2], atoll(argv[3]), argv[4]);
     if (!strcmp(m, "savedend") && argc == 3) return mode_savedend(atoll(argv[2]));
