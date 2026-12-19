@@ -1255,18 +1255,37 @@ try:
     text = open(path).read()
 except FileNotFoundError:
     text = ""
-active = re.search(r"^\s*ExchangeMTU\s*=\s*(\d+)\s*$", text, re.M)
-if active and int(active.group(1)) <= 256:
-    print("unchanged"); sys.exit()
-line = "ExchangeMTU = 256"
-if active:
-    text = text[:active.start()] + line + text[active.end():]
-elif re.search(r"^\s*#\s*ExchangeMTU\s*=.*$", text, re.M):
-    text = re.sub(r"^\s*#\s*ExchangeMTU\s*=.*$", line, text, count=1, flags=re.M)
-elif re.search(r"^\[GATT\]\s*$", text, re.M):
-    text = re.sub(r"^\[GATT\]\s*$", "[GATT]\n" + line, text, count=1, flags=re.M)
+lines = text.splitlines(keepends=True)
+start = None
+end = len(lines)
+for i, raw in enumerate(lines):
+    if raw.strip().startswith("["):
+        if start is not None:
+            end = i
+            break
+        if raw.strip() == "[GATT]":
+            start = i + 1
+line = "ExchangeMTU = 256\n"
+if start is None:
+    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line
 else:
-    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line + "\n"
+    commented = None
+    for i in range(start, end):
+        active = re.fullmatch(r"\s*ExchangeMTU\s*=\s*(\d+)\s*", lines[i])
+        if active:
+            if int(active.group(1)) <= 256:
+                print("unchanged"); sys.exit()
+            lines[i] = line
+            break
+        if commented is None and re.match(r"\s*#\s*ExchangeMTU\s*=", lines[i]):
+            commented = i
+    else:
+        if commented is not None:
+            lines[commented] = line
+        else:
+            lines[start - 1] = lines[start - 1].rstrip("\n") + "\n"
+            lines.insert(start, line)
+    text = "".join(lines)
 if text != "":
     try:
         shutil.copy2(path, path + ".pre-musegadget")
