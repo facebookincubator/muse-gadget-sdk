@@ -390,7 +390,12 @@ static bool muse_apps_vm_job(void (*run)(void *), void (*drop)(void *), void *ar
 @FIELD@
 @SEND@
 int main(void) {
-    if (gadget_chat_send(NULL, "hi") != 5 || jobs != 1 || !strstr(posted, "\"node_id\":\"gadget-0a1b2c\"")) return 1;
+    if (gadget_chat_send(NULL, "hi") != 5 || jobs != 1) return 1;
+#if MUSE_LINK_GADGET_API
+    if (strcmp(posted, "{\"text\":\"[clock on the gadget] hi\",\"output_modality\":\"text\"}")) return 1;
+#else
+    if (!strstr(posted, "\"node_id\":\"gadget-0a1b2c\"")) return 1;
+#endif
     node = "";
     if (gadget_chat_send(NULL, "hi") != GADGET_ERR_OFFLINE || jobs != 1) return 2;
     puts("PASS");
@@ -400,7 +405,11 @@ int main(void) {
         source = (source.replace("@DEFINES@", defines).replace("@JOB@", job)
                   .replace("@FIELD@", function(priv, "static inline size_t muse_chat_node_field("))
                   .replace("@SEND@", function(chat, "int32_t gadget_chat_send(")))
-        self.assertIn(b"PASS", build_and_run(source))
+        # The Gadget API's turn is the text alone (the connection names the device); the daemon's (the device
+        # session over BLE) names the node.
+        for gadget in (1, 0):
+            with self.subTest(gadget_api=gadget):
+                self.assertIn(b"PASS", build_and_run("#define MUSE_LINK_GADGET_API %d\n" % gadget + source))
 
     def test_no_large_static_buffers(self):
         for path in (CHAT, FILES, VM):
