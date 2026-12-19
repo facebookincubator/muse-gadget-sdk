@@ -582,17 +582,16 @@ bool muse_apps_text_insert(lv_obj_t *ta, uint32_t *held, const char *add)
     if (add[0] == LV_KEY_DEL && !add[1]) {   /* LVGL asks this way before it deletes a character */
         return true;
     }
+    /* The text grows by what LVGL takes of it (sizing it to the text as it inserts). */
     const char *text = textarea_text(ta);
-    size_t n = strlen(add);
-    if ((text ? strlen(text) : 0) + n > TEXT_MAX) {
+    muse_apps_text_call_t c = {.adds = true};
+    c.n = muse_apps_text_takes(ta, add, &c.chars, &c.last, false);
+    if ((text ? strlen(text) : 0) + c.n > TEXT_MAX) {
         return false;
     }
     if (!held || ta == s_calling) {   /* an app's call inserting: begin charged for it */
         return true;
     }
-    /* The text grows by what LVGL takes of it (sizing it to the text as it inserts). */
-    muse_apps_text_call_t c = {.adds = true};
-    c.n = muse_apps_text_takes(ta, add, &c.chars, &c.last, false);
     size_t to = text_most(ta, text_held(ta), &c, true);
     return !c.n || to <= *held || charge_to(held, to);   /* only ever more: muse_apps_text_settle follows after */
 }

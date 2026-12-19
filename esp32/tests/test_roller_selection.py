@@ -21,11 +21,11 @@ class RollerSelection(unittest.TestCase):
 #include <stdbool.h>
 #include <stdlib.h>
 typedef void *wasm_exec_env_t;
-typedef struct { bool infinite; } roller_t;
-typedef struct { int type; void *obj; void *ext; } slot_t;
-static roller_t infinite={true};
-static slot_t slot={W_ROLLER,0,0};
+typedef struct { int type; void *obj; } slot_t;
+static slot_t slot={W_ROLLER,0};
+static bool inf;   /* the roller's mode, LVGL's own */
 static slot_t *obj_arg(int obj) { return obj==1 ? &slot : NULL; }
+static bool roller_infinite(void *obj) { (void)obj; return inf; }
 enum {LV_ANIM_OFF,LV_ANIM_ON};
 /* LVGL 9.5.0's index arithmetic (lv_roller.c): an infinite roller holds PAGES
  * copies of its N options. A select is read on the page shown, and only one
@@ -35,18 +35,18 @@ enum {LV_ANIM_OFF,LV_ANIM_ON};
 static uint32_t id=N*(PAGES/2);
 static int last_index=-1,last_animation=-1;
 static uint32_t lv_roller_get_option_count(void *obj) { (void)obj;return N; }
-static uint32_t lv_roller_get_selected(void *obj) { (void)obj;return slot.ext ? id%N : id; }
+static uint32_t lv_roller_get_selected(void *obj) { (void)obj;return inf ? id%N : id; }
 static void lv_roller_set_selected(void *obj,uint32_t index,int animation) {
  (void)obj;last_index=index;last_animation=animation;
- uint32_t count=slot.ext ? N*PAGES : N;
- if(slot.ext && index<N) {
+ uint32_t count=inf ? N*PAGES : N;
+ if(inf && index<N) {
   uint32_t page=id/N,shown=id-page*N;
   int32_t signed_index=index;
   if((uint32_t)abs((int16_t)(shown-index))>N/2) signed_index+=shown>index ? N : -N;
   index=signed_index+N*page;
  }
  id=index<count ? index : count-1;
- if(slot.ext && animation==LV_ANIM_OFF) id=id%N+N*(PAGES/2);
+ if(inf && animation==LV_ANIM_OFF) id=id%N+N*(PAGES/2);
 }
 ''' + function + r'''
 int main(void) {
@@ -60,7 +60,7 @@ int main(void) {
  assert(gadget_ui_roller_select(0,1,0,0)==0 && last_index==0 && last_animation==LV_ANIM_OFF);
  /* Infinite: selections made before the last animation ended still land on
   * the option asked for, across the wrap in both directions. */
- slot.ext=&infinite; id=N*(PAGES/2);
+ inf=true; id=N*(PAGES/2);
  const int jumps[]={59,30,1,58,0,31,59};
  for(int i=0;i<7;i++) assert(gadget_ui_roller_select(0,1,jumps[i],1)==0 && lv_roller_get_selected(0)==(uint32_t)jumps[i]);
  for(int i=1;i<=2*N;i++) assert(gadget_ui_roller_select(0,1,(59+i)%N,1)==0 && lv_roller_get_selected(0)==(uint32_t)((59+i)%N));

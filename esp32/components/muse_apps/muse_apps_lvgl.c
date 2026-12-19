@@ -444,15 +444,21 @@ static const char *grow_text(lv_obj_t *o)
     return NULL;
 }
 
-/* add: the text, or the character (lv_textarea_add_char's c). A dropdown's
- * new option comes with a newline. */
+/* add: the text, or the character (lv_textarea_add_char's c), counted as
+ * LVGL takes it: a text area keeps what its max length and accepted
+ * characters let in. A dropdown's new option comes with a newline. */
 static bool grows_too_far(lv_obj_t *o, const char *add, uint32_t c)
 {
     const char *now = grow_text(o);
     char ch[5] = {0};
     memcpy(ch, &c, 4);
-    bool newline = lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o);   /* not the first */
-    return (now ? strlen(now) : 0) + strlen(add ? add : ch) + newline > MAX_TEXT;
+    size_t n, chars;
+    if (lv_obj_has_class(o, &lv_textarea_class)) {
+        n = add ? muse_apps_text_takes(o, add, &chars, NULL, false) : muse_apps_text_char_takes(o, ch, &chars);
+    } else {
+        n = strlen(add ? add : ch) + (lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o));
+    }
+    return (now ? strlen(now) : 0) + n > MAX_TEXT;
 }
 
 /* The flag a dedicated setter sets or clears (its bool), or 0. */
@@ -859,6 +865,16 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     }
     if ((f->flags & LF_TEXT) && o) {
         muse_apps_text_fit(o);   /* a label's whole text, without the dots LVGL put in it */
+    }
+    if (f->fn == (void *)lv_textarea_add_char) {
+        /* LVGL inserts c's bytes up to their NUL, but compares the whole value with a line break: the
+         * bytes it inserts, as the one value both read. */
+        uint8_t b[4];
+        memcpy(b, &a[1].u, 4);
+        for (int i = 1; i < 4; i++) {
+            b[i] = b[i - 1] ? b[i] : 0;
+        }
+        memcpy(&a[1].u, b, 4);
     }
     const char *now = (f->flags & LF_GROW) ? grow_text(o) : NULL;
     if (now && !utf8_ok(now)) {   /* LVGL would insert past its end */

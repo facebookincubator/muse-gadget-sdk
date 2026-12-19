@@ -145,6 +145,7 @@ typedef struct {
     bool running;
     bool ui_locked;
     bool has_manifest;
+    int api_minor;                  /* the API 1.x its manifest asks for (0 without one) */
     char uses[MAX_NAMES][NAME_LEN];
     int n_uses;
     char requires[MAX_NAMES][NAME_LEN];
@@ -255,6 +256,11 @@ static bool listed(char names[][NAME_LEN], int n, const char *name)
         }
     }
     return false;
+}
+
+int muse_apps_api_minor(void)
+{
+    return s_app.api_minor;
 }
 
 bool muse_apps_permitted(const char *perm)
@@ -1221,6 +1227,7 @@ bool muse_apps_manifest_info(const uint8_t *bytes, size_t len, char *name, size_
 static bool check_manifest(const uint8_t *bytes, size_t len, char *err, size_t err_len)
 {
     s_app.has_manifest = false;
+    s_app.api_minor = 0;
     s_app.n_uses = s_app.n_requires = 0;
     size_t mlen = 0;
     const uint8_t *m = find_manifest(bytes, len, &mlen);
@@ -1260,6 +1267,7 @@ static bool check_manifest(const uint8_t *bytes, size_t len, char *err, size_t e
         if (ok) {
             snprintf(s_app.name, sizeof(s_app.name), "%s", name->valuestring);
             s_app.has_manifest = true;
+            s_app.api_minor = minor;
         }
     }
     cJSON_Delete(j);
