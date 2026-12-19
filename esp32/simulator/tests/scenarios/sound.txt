@@ -1,0 +1,11 @@
+# Muse plays a sound (sound.play): the woken home shows the sound icon in its top row.
+face=idle
+caption=
+wifi=connected
+ble=connected
+paired=true
+battery=72
+battery_mv=3970
+usb=true
+sound=true
+advance=1200

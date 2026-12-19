@@ -88,6 +88,7 @@ static void usage(FILE *out, const char *argv0)
             "  ble_name=MuseGadget-M5SW-43A0E4 (the advertised name)\n"
             "  speaker=true|false brightness=10..100 advance=MILLISECONDS\n"
             "  image=RRGGBB|hide  (a test picture drawn through muse_ui_image_*)\n"
+            "  sound=true|false   (Muse's sound.play clip playing: the home's sound icon)\n"
             "  bench.out=true|false (the bench switch on for the central: \"Bench\" in the top row)\n"
             "  talk=both|screen|button (Settings > Talk)\n"
             "  call=true|false    (a Wi-Fi voice call: muse_voice_in_call, muted reply captions)\n"
@@ -867,6 +868,10 @@ static bool apply_setting(const char *key, const char *value, bool real_time)
     }
     if (!strcmp(key, "speaker") && parse_bool(value, &flag)) {
         sim_services_set_speaker(flag);
+        return true;
+    }
+    if (!strcmp(key, "sound") && parse_bool(value, &flag)) {
+        sim_services_set_sound(flag);
         return true;
     }
     if (!strcmp(key, "brightness") && parse_long(value, 10, 100, &number)) {

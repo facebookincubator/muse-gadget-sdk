@@ -1150,11 +1150,13 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   Ask for it in parts with a `Range: bytes=<first>-<last>` header of at most
   `noise_ctrl_req_max_body()` bytes: the reply is a `206` whose body is that
   range (or a `200` with the whole file), and it has to fit the frame bound
-  below. `main/image_fetch.c` (`vm_get_range()`, for `display.show_image`)
-  and `main/mg_face.c` (the avatar face, `CONFIG_MUSE_AVATAR_FACE`: off by
+  below. `main/image_fetch.c` (`vm_get_range()`, for `display.show_image`),
+  `main/mg_face.c` (the avatar face, `CONFIG_MUSE_AVATAR_FACE`: off by
   default, on in the BLE gadget overlays; it only reads its own face.jpg,
   and while there's none, the Muse's own avatar from `/api/gadget/identity`
-  on the Gadget API) read VM files this way.
+  on the Gadget API) and `main/sound_play.c` (`sound.play`,
+  `CONFIG_MUSE_SOUND_PLAY`: an MP3 of up to 512 KB, each range bound to the
+  session that asked) read VM files this way.
 - `POST /fs/upload`: writes a file, as a `multipart/form-data` body with the
   text fields `path` (required), `overwrite` (`true` or `1` replaces an
   existing file; otherwise it is kept) and `create_parent` (missing parent

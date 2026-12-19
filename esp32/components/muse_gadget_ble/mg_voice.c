@@ -345,6 +345,31 @@ void mg_voice_claim(bool claim)
     mg_play_kick();
 }
 
+bool mg_voice_reply_waiting(void)
+{
+    if (!mg_active()) {
+        return false;
+    }
+    mg_lock();
+    bool waiting = mg_proto_sound_yield_owed(mg_proto_get());
+    mg_unlock();
+    return waiting;
+}
+
+bool mg_voice_claim_idle(void)
+{
+    if (!mg_active()) {
+        return true;
+    }
+    mg_lock();
+    bool claimed = mg_proto_claim_audio_idle(mg_proto_get());
+    mg_unlock();
+    if (claimed) {
+        mg_play_kick();
+    }
+    return claimed;
+}
+
 bool mg_voice_playing(void)
 {
     if (!mg_active()) {

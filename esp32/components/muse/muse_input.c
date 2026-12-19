@@ -971,6 +971,7 @@ static void talk_input(unsigned ev)
             }
             muse_state_poke();
             muse_passcode_request_keypad(MUSE_PASS_WHY_TALK);
+            muse_voice_clip_pressed();   /* it talks to nothing, but Muse's sound stops */
             swallow = true;
         } else if (muse_state_asleep()) {
             set_asleep(false, muse_board->talk_button);

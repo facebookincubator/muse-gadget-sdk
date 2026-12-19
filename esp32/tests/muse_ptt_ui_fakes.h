@@ -74,6 +74,8 @@ typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(m) ((void)(m))
 #define portEXIT_CRITICAL(m) ((void)(m))
+#define taskENTER_CRITICAL(m) portENTER_CRITICAL(m)
+#define taskEXIT_CRITICAL(m) portEXIT_CRITICAL(m)
 #ifndef portTICK_PERIOD_MS
 #define portTICK_PERIOD_MS 1
 #endif

@@ -301,6 +301,7 @@ __attribute__((unused)) static bool muse_passcode_locked(void) { return locked; 
 __attribute__((unused)) static bool muse_passcode_locked_at_press(void) { return locked; }
 enum { MUSE_PASS_WHY_TALK };
 static void muse_passcode_request_keypad(int why) { (void)why; }
+static void muse_voice_clip_pressed(void) {}
 /* `confirm`: the next press confirms; `armed`: a pairing prompt waits for a press. */
 static uint32_t s_up_seq;     /* the input loop's: the showing this poll's press was last seen up at */
 static uint32_t seq;          /* the prompt's showings (muse_link_prompt_seq) */

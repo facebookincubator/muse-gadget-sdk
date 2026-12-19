@@ -209,6 +209,9 @@ typedef struct {
      * output rate), set by the owner; MG_PLAY_DEPTH_UNKNOWN when it can't say. */
     uint32_t out_us;
     mg_play_state_t state;
+    /* The playback task still has audio to write for a stream, or its tail after a stop: set and cleared by it
+     * under the owner's lock, so nothing else writes the speaker until it's done. */
+    bool writing;
     mg_play_params_t params;
     uint32_t generation;        /* bumped by every start and stop */
     uint32_t stream;            /* bumped by every start: the playback task starts over on a change */

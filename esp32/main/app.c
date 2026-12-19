@@ -88,6 +88,7 @@
 #include "led_status.h"
 #include "session_image.h"
 #include "daily_wake.h"
+#include "sound_play.h"
 #include "mg_face.h"
 #include "button.h"
 #include "tunnel_netif.h"
@@ -5080,6 +5081,11 @@ static cJSON *on_ws_command(
         cJSON *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(result, "ok", true);
         return result;
+    }
+#endif
+#if CONFIG_MUSE_SOUND_PLAY
+    if (strcmp(command, "sound.play") == 0) {
+        return sound_play_command(params, request_id, session_generation);
     }
 #endif
 #if CONFIG_MUSE_SESSION_IMAGE

@@ -18,6 +18,9 @@
 #include "muse_motion_core.h"
 #include "muse_board.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_SOUND_PLAY
+#include "muse_voice.h"   /* face-down quiet stops a waiting sound */
+#endif
 #include "esp_log.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -100,7 +103,15 @@ bool muse_motion_tick(uint32_t now)
     atomic_store(&s_z, a.z);
     bool wake = muse_motion_update(&s_core, a, now);
     atomic_store(&s_pose, s_core.pose);
-    atomic_store(&s_quiet, muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN);
+    bool quiet = muse_settings_face_down_quiet() && s_core.pose == MUSE_POSE_DOWN;
+    bool was_quiet = atomic_exchange(&s_quiet, quiet);
+#if CONFIG_MUSE_SOUND_PLAY
+    if (quiet && !was_quiet) {
+        muse_voice_clip_mute_changed();   /* face down: a sound waiting stops for good */
+    }
+#else
+    (void)was_quiet;
+#endif
     wake = wake && muse_settings_lift_wake();
     if (wake && asleep) {
         atomic_fetch_add(&s_wakes, 1);

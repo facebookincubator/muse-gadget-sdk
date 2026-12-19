@@ -1089,6 +1089,36 @@ menu "ESP32 Device SDK"
             show it here. Neither the phone app nor the server knows about
             it. BLE-only gadgets with the full UI.
 
+    config MUSE_SOUND_PLAY
+        bool "sound.play: Muse plays an MP3 from its VM on the speaker"
+        depends on MUSE_VOICE_SESSION && SPIRAM && HOMEHUB_DAEMON_REQUESTS && !MUSE_VOICE_SESSION_COMPACT_BUFFERS
+        # The download is bound to the session that asked, and a BLE-only gadget's session runs through the phone,
+        # which closes it when idle.
+        depends on !MUSE_GADGET_BLE_STANDALONE
+        # Not with the BLE commands, nor with apps and the avatar face: either makes link.register larger than 8 KB.
+        depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && MUSE_AVATAR_FACE)
+        # Not on a classic ESP32 (the StickC Plus2's 2 MB, the Core2's bank-switched PSRAM): its memory for the
+        # file and its sound beside the voice buffers isn't measured.
+        depends on !IDF_TARGET_ESP32
+        # Boards with no speaker.
+        depends on !MUSE_BOARD_WAVESHARE_S3_143 && !MUSE_BOARD_LILYGO_S3_AMOLED_175 && !MUSE_BOARD_SEEED_XIAO_S3_147
+        depends on !MUSE_BOARD_RETERMINAL_STICKY && !MUSE_BOARD_WAVESHARE_S3_LCD7 && !MUSE_BOARD_WAVESHARE_S3_LCD128
+        depends on !MUSE_BOARD_WXM_WG1200
+        default y
+        help
+            Registers sound.play (main/sound_play.h): Muse saves an MP3 on
+            its VM and passes its path; the gadget reads it over its own
+            session, decodes it to 16 kHz mono and plays it at the user's
+            volume once it isn't talking, listening or playing a phone's
+            reply. Up to 512 KB, cut at 30 s, 8 kHz frames skipped; refused
+            while the speaker is muted or quiet face down, and while another
+            sound waits or plays. A talk press, a phone's or Muse's reply, a
+            mute, an owner change or the end of the session it came on stops
+            it. Its PSRAM: the file (as long as it is, 512 KB at most) until
+            it's decoded, and the sound (960 KB at most) until it has
+            played; about 1.5 MB at once while it decodes, one sound at a
+            time.
+
     config HOMEHUB_PRE_DVT_GPIO
         bool "Use pre-DVT GPIO assignments"
         depends on HOMEHUB_LED_BACKEND_PWM_RGB

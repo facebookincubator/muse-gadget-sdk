@@ -3884,11 +3884,12 @@ static void update_chrome(float now)
     if (strcmp(wifi, lv_label_get_text(s_wifi_icon)) != 0) {
         lv_label_set_text(s_wifi_icon, wifi);
     }
-    if (s_mute_icon) {   /* speaker_volume 0, for as long as it lasts (the home has its own row) */
-        const char *mute = muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()) ? LV_SYMBOL_MUTE : "";
+    if (s_mute_icon) {   /* speaker_volume 0, or Muse's sound playing, for as long as it lasts (the home has its own row) */
+        bool muted = muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume());
+        const char *mute = muted ? LV_SYMBOL_MUTE : muse_voice_sound_playing() ? LV_SYMBOL_VOLUME_MAX : "";
         if (strcmp(mute, lv_label_get_text(s_mute_icon)) != 0) {
             lv_label_set_text(s_mute_icon, mute);
-            ESP_LOGI(TAG, "top row: muted icon %s", mute[0] ? "on" : "off");
+            ESP_LOGI(TAG, "top row: %s icon %s", muted || !mute[0] ? "muted" : "sound", mute[0] ? "on" : "off");
         }
     }
     s_idle_name = idle_name(w.state);

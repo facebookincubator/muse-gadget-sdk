@@ -73,6 +73,7 @@ static bool muse_menu_is_open(void) { return false; }
 #define MUSE_PASS_WHY_TALK 2
 static bool muse_passcode_locked_at_press(void) { return false; }   /* test_muse_passcode covers the lock */
 static void muse_passcode_request_keypad(int why) { (void)why; }
+static void muse_voice_clip_pressed(void) {}
 static void muse_state_poke(void) {}
 static int64_t s_press_us;   /* when the touch went down (muse_ui.c) */
 typedef struct lv_indev lv_indev_t;

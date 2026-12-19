@@ -143,6 +143,14 @@ static const char *TAG = "muse_chat_session";
 #define MP3_HOLD (1441 + 4)               /* the largest MP3 frame and the next header */
 #define MP3_POLL_ROOM (SCRATCH + 8192)     /* stop reading the socket below this much MP3 room */
 static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP3 buffer empty");
+#define MP3_DECODE_PRIORITY 2              /* a whole file (muse_chat_mp3_decode): below the session tasks' 5 */
+#define MP3_DECODE_SLICE_US 20000          /* then it gives up the core for a tick */
+#define MP3_DECODE_WINDOW (16 * 1024)      /* per call: any frame and the next headers, and a bound on its search */
+/* A window with no frame in it: the next starts this far back, so a frame it cut off (a free-format one is found
+ * from three headers up to 2304 bytes apart) is whole in the next. */
+#define MP3_DECODE_BACKUP (2 * 2304 + 8)
+#define MP3_DECODE_JUNK_MAX (32 * 1024)    /* searched since the last frame decoded: no more */
+#define MP3_DECODE_JUNK_TOTAL (64 * 1024)  /* nor in all: a file's whole search stays bounded */
 #define EV_TEXT 72
 #define CAPTION_TEXT 1024                  /* a message's text, for captions timed to its speech */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
@@ -2958,6 +2966,10 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
         s_incoming = true;
     } else {
         cJSON_Delete(row);
+        if (!cJSON_GetArraySize(s_pending.replies)) {
+            cJSON_Delete(s_pending.replies);   /* nothing held: no empty array for the voice task to wake for */
+            s_pending.replies = nullptr;
+        }
     }
 }
 
@@ -4780,7 +4792,7 @@ static void chat_task(void *arg)
                 send_reset(stream.id);
             }
         }
-        if (s_turn.phase == P_IDLE && s_pending.replies) {
+        if (s_turn.phase == P_IDLE && cJSON_GetArraySize(s_pending.replies)) {
             s_incoming = true;   /* held rows not played yet (a press or a typed turn came first) */
         }
 
@@ -5193,6 +5205,11 @@ extern "C" bool muse_chat_incoming(void)
     return true;
 }
 
+extern "C" bool muse_chat_reply_waiting(void)
+{
+    return muse_options_pending() || s_incoming.load();
+}
+
 extern "C" muse_chat_ev_t muse_chat_turn_event(char *text, size_t cap)
 {
     ev_t ev;
@@ -5280,37 +5297,133 @@ extern "C" size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms)
     return xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), pdMS_TO_TICKS(wait_ms)) / sizeof(int16_t);
 }
 
-/* Bench test: decodes the embedded test_reply.mp3 exactly as a reply is decoded. */
-static size_t mp3_selftest(int16_t **pcm_out)
+/* An ID3v2 tag at p: its whole size (header, body and a v2.4 footer), else 0. */
+static size_t id3v2_size(const uint8_t *p, size_t len)
 {
-    extern const uint8_t mp3_start[] asm("_binary_test_reply_mp3_start");
-    extern const uint8_t mp3_end[] asm("_binary_test_reply_mp3_end");
-    size_t len = mp3_end - mp3_start;
+    if (len < 10 || memcmp(p, "ID3", 3) || p[3] < 2 || p[3] > 4 || p[4] || ((p[6] | p[7] | p[8] | p[9]) & 0x80)) {
+        return 0;
+    }
+    size_t n = 10 + ((size_t)p[6] << 21 | (size_t)p[7] << 14 | (size_t)p[8] << 7 | p[9]) +
+               (p[3] == 4 && (p[5] & 0x10) ? 10 : 0);
+    return n < len ? n : len;
+}
+
+/* Where the next ID3v2 tag at or after from starts, else len. */
+static size_t id3v2_next(const uint8_t *p, size_t from, size_t len)
+{
+    for (const uint8_t *q = p + from; q < p + len;) {
+        q = (const uint8_t *)memchr(q, 'I', p + len - q);
+        if (!q) {
+            break;
+        }
+        if (id3v2_size(q, p + len - q)) {
+            return q - p;
+        }
+        q++;
+    }
+    return len;
+}
+
+/* Decodes an MP3 in memory to MIC_RATE mono, at most cap samples, resampled as
+ * a reply is; 8 kHz frames are skipped. *truncated: samples were left out, past
+ * cap or past MP3_DECODE_JUNK_MAX (or _TOTAL) without a frame. *pcm_out NULL:
+ * out of memory. Otherwise the caller frees it, and 0 samples means it isn't MP3. */
+static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, int16_t **pcm_out, bool *truncated,
+                             int64_t deadline_us = 0)
+{
+    *pcm_out = nullptr;
+    *truncated = false;
+    if (cap > SIZE_MAX / sizeof(int16_t)) {
+        return 0;   /* more samples than memory holds: its size would wrap */
+    }
+    if (len >= 128 && !memcmp(mp3_start + len - 128, "TAG", 3)) {
+        len -= 128;   /* an ID3v1 tag at the end: not audio, and it hides the last frame's end */
+    }
     mp3dec_t *dec = (mp3dec_t *)psram_alloc(sizeof(mp3dec_t));
     int16_t *pcm = (int16_t *)psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
-    size_t cap = MIC_RATE * 10;
-    int16_t *out = (int16_t *)psram_alloc(cap * sizeof(int16_t));
-    if (!dec || !pcm || !out) {
+    /* One frame resampled: never more than a stereo frame's count, and resample()'s 2. */
+    int16_t *frame = (int16_t *)psram_alloc((MINIMP3_MAX_SAMPLES_PER_FRAME + 2) * sizeof(int16_t));
+    int16_t *out = (int16_t *)psram_alloc((cap ? cap : 1) * sizeof(int16_t));
+    if (!dec || !pcm || !frame || !out) {
         free(dec);
         free(pcm);
+        free(frame);
         free(out);
         return 0;
     }
     mp3dec_init(dec);
     resampler_t rs;
-    int rate = 0, frames = 0;
-    size_t off = 0, n = 0;
-    int64_t t0 = now_us();
-    while (off < len) {
+    int rate = 0, frames = 0, skipped = 0;
+    size_t off = 0, n = 0, gap = 0, junk = 0;
+    /* The next tag: the search stops at it, so a frame just before it is taken as filling what's left (minimp3
+     * takes one only if a header or the end follows), and the tag is skipped by its size, not searched. */
+    size_t tag_at = id3v2_next(mp3_start, 0, len);
+    int64_t t0 = now_us(), slice = t0;
+    /* Bytes that produced no samples, searched or in a frame: past either limit the rest isn't searched. */
+    auto no_samples = [&](size_t bytes) {
+        gap += bytes;
+        junk += bytes;
+        return (*truncated = gap > MP3_DECODE_JUNK_MAX || junk > MP3_DECODE_JUNK_TOTAL);
+    };
+    while (off < len && !*truncated) {
+        int64_t now = now_us();
+        if (deadline_us && now >= deadline_us) {
+            *truncated = true;
+            break;
+        }
+        /* Without this a long file holds core 0 from the idle task and everything below this priority. */
+        if (now - slice >= MP3_DECODE_SLICE_US) {
+            vTaskDelay(1);
+            slice = now_us();
+        }
+        if (off == tag_at) {
+            off += id3v2_size(mp3_start + off, len - off);
+            tag_at = id3v2_next(mp3_start, off, len);
+            continue;
+        }
+        size_t limit = tag_at;
+        int window = limit - off < MP3_DECODE_WINDOW ? (int)(limit - off) : MP3_DECODE_WINDOW;
         mp3dec_frame_info_t info;
-        int samples = mp3dec_decode_frame(dec, mp3_start + off, len - off, pcm, &info);
+        /* The header alone first: 8 kHz (MPEG-2.5) frames are skipped, never decoded (sound.play asks
+         * for 11 kHz or more). */
+        int found = mp3dec_decode_frame(dec, mp3_start + off, window, nullptr, &info);
+        if (!info.frame_bytes) {
+            break;
+        }
+        size_t step = info.frame_bytes;
+        if (!found && step == (size_t)window && window == MP3_DECODE_WINDOW && off + window < limit) {
+            step = window - MP3_DECODE_BACKUP;
+        }
+        size_t searched = found ? (size_t)info.frame_offset : step;
+        if (no_samples(searched)) {
+            break;
+        }
+        off += searched;   /* what's before the frame is searched once */
+        if (!found) {
+            continue;
+        }
+        if (info.hz == 8000) {
+            skipped++;
+            size_t bytes = info.frame_bytes - info.frame_offset;
+            off += bytes;
+            if (no_samples(bytes)) {
+                break;
+            }
+            continue;
+        }
+        window = limit - off < MP3_DECODE_WINDOW ? (int)(limit - off) : MP3_DECODE_WINDOW;
+        int samples = mp3dec_decode_frame(dec, mp3_start + off, window, pcm, &info);
         if (!info.frame_bytes) {
             break;
         }
         off += info.frame_bytes;
-        if (!samples) {
+        if (!samples) {   /* a frame minimp3 refuses, an MP2 one included */
+            if (no_samples(info.frame_bytes)) {
+                break;
+            }
             continue;
         }
+        gap = 0;
         frames++;
         if (info.channels == 2) {
             for (int k = 0; k < samples; k++) {
@@ -5321,42 +5434,74 @@ static size_t mp3_selftest(int16_t **pcm_out)
             rate = info.hz;
             resampler_init(&rs, info.hz, MIC_RATE);
         }
-        if (n + (size_t)samples * MIC_RATE / rate + 2 > cap) {
-            break;
+        size_t got = resample(&rs, pcm, samples, frame);
+        if (got > cap - n) {
+            got = cap - n;
+            *truncated = true;
         }
-        n += resample(&rs, pcm, samples, out + n);
+        memcpy(out + n, frame, got * sizeof(int16_t));
+        n += got;
     }
-    ESP_LOGI(TAG, "mp3 selftest: %u bytes, %d frames at %d Hz -> %u samples (%.2f s) in %lld ms",
-             (unsigned)len, frames, rate, (unsigned)n, n / (double)MIC_RATE, (now_us() - t0) / 1000);
+    ESP_LOGI(TAG, "mp3 decode: %u bytes, %d frames at %d Hz (%d at 8 kHz skipped) -> %u samples (%.2f s%s) in %lld ms",
+             (unsigned)len, frames, rate, skipped, (unsigned)n, n / (double)MIC_RATE, *truncated ? ", cut" : "",
+             (now_us() - t0) / 1000);
     free(dec);
     free(pcm);
+    free(frame);
+    if (n && n < cap) {
+        int16_t *fit = (int16_t *)heap_caps_realloc(out, n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (fit) {
+            out = fit;
+        }
+    }
     *pcm_out = out;
     return n;
 }
 
-struct selftest_t {
+struct decode_t {
     TaskHandle_t caller;
+    const uint8_t *mp3;
+    size_t len, cap;
     int16_t *pcm;
     size_t n;
+    bool truncated;
+    int64_t deadline_us;
 };
 
-/* minimp3 wants ~16 KB of stack, more than the voice task has. */
-extern "C" size_t muse_chat_mp3_selftest(int16_t **pcm_out)
+/* minimp3 wants ~16 KB of stack, more than its callers have: a task of its
+ * own, its stack in PSRAM, below the network's priority. */
+extern "C" size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm_out,
+                                       bool *truncated, int64_t deadline_us)
 {
-    selftest_t st = { xTaskGetCurrentTaskHandle(), nullptr, 0 };
+    decode_t d = { xTaskGetCurrentTaskHandle(), mp3, len, max_frames, nullptr, 0, false, deadline_us };
+    *pcm_out = nullptr;
+    if (truncated) {
+        *truncated = false;
+    }
     auto body = [](void *arg) {
-        auto *st = (selftest_t *)arg;
-        st->n = mp3_selftest(&st->pcm);
-        xTaskNotifyGive(st->caller);
+        auto *d = (decode_t *)arg;
+        d->n = mp3_decode_buf(d->mp3, d->len, d->cap, &d->pcm, &d->truncated, d->deadline_us);
+        xTaskNotifyGive(d->caller);
         vTaskSuspend(NULL);   /* the caller deletes it, which frees the PSRAM stack */
     };
     TaskHandle_t task;
-    if (xTaskCreatePinnedToCoreWithCaps(body, "mp3_selftest", 32 * 1024, &st, 5, &task, 0,
+    if (xTaskCreatePinnedToCoreWithCaps(body, "mp3_decode", 32 * 1024, &d, MP3_DECODE_PRIORITY, &task, 0,
                                         MALLOC_CAP_SPIRAM) != pdPASS) {
         return 0;
     }
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     vTaskDeleteWithCaps(task);
-    *pcm_out = st.pcm;
-    return st.n;
+    *pcm_out = d.pcm;
+    if (truncated) {
+        *truncated = d.truncated;
+    }
+    return d.n;
+}
+
+/* Bench test: decodes the embedded test_reply.mp3 exactly as a reply is decoded. */
+extern "C" size_t muse_chat_mp3_selftest(int16_t **pcm_out)
+{
+    extern const uint8_t mp3_start[] asm("_binary_test_reply_mp3_start");
+    extern const uint8_t mp3_end[] asm("_binary_test_reply_mp3_end");
+    return muse_chat_mp3_decode(mp3_start, (size_t)(mp3_end - mp3_start), MIC_RATE * 10, pcm_out, nullptr, 0);
 }

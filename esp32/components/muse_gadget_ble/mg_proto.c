@@ -2658,6 +2658,7 @@ static void stream_abort(mg_proto_t *p, bool notify)
     }
     rx_audio_ended(p, true);   /* the device's own end */
     mg_play_stop(pl, false);
+    p->audio_paused = false;   /* nothing waits for the device's sound now */
     if (notify) {
         send_stops(p, mg_stream_audio_buffer_drop);
     }
@@ -2748,10 +2749,11 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     bool call = p->call.state == mg_live_call_state_connecting || p->call.state == mg_live_call_state_live;
-    if (p->audio_claimed && !call) {
+    if (p->audio_claimed && !call && !p->audio_yields) {
         /* The device's own sound has the audio path. A push-to-talk turn
          * doesn't refuse: the stream waits under credits (p->turn); in a
-         * Live call neither does the device's sound (mg_proto_play_held). */
+         * Live call neither does the device's sound (mg_proto_play_held),
+         * nor one that gives way to a reply: that one stops for it. */
         send_error(p, mg_command_stream_audio, mg_error_code_busy);
         return;
     }
@@ -2776,7 +2778,7 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
     /* The stream's counters start at 0: nothing it allowed is in flight yet (the measure itself stays). */
     p->flight_edge = 0;
     p->flight_head = p->flight_n = 0;
-    p->audio_paused = p->audio_claimed && call;   /* the device's sound playing: it waits for it */
+    p->audio_paused = p->audio_claimed && (call || p->audio_yields);   /* it waits for the device's sound */
     /* A second stream: Data stays with the first until change_data_type. After a device end that
      * left Data held, a start with video on keeps it held (the writes in flight are the ended
      * stream's, never the video's); alone, the new stream takes it. */
@@ -2843,6 +2845,9 @@ static void cmd_stream_audio(mg_proto_t *p, const uint8_t *a, size_t n)
         bool owing = pl->state == MG_PLAY_DRAINING || pl->state == MG_PLAY_DONE;
         p->stops_owed = !owing ? 1 : p->stops_owed < UINT8_MAX ? (uint8_t)(p->stops_owed + 1) : UINT8_MAX;
         mg_play_stop(pl, action == mg_stream_audio_buffer_keep);
+        if (pl->state != MG_PLAY_DRAINING) {
+            p->audio_paused = false;   /* ended with nothing left to play: nothing waits for the device's sound */
+        }
         if (pl->state == MG_PLAY_IDLE) {
             rx_audio_ended(p, false);
             send_stops(p, mg_stream_audio_buffer_drop);
@@ -3623,6 +3628,7 @@ bool mg_proto_barge_held(const mg_proto_t *p)
 void mg_proto_claim_audio(mg_proto_t *p, bool claim)
 {
     p->audio_claimed = claim;
+    p->audio_yields = false;
     if (!claim) {
         if (p->audio_paused) {
             p->audio_paused = false;
@@ -3638,6 +3644,27 @@ void mg_proto_claim_audio(mg_proto_t *p, bool claim)
         return;
     }
     stream_abort(p, p->connected && mg_proto_ready(p));
+}
+
+bool mg_proto_claim_audio_idle(mg_proto_t *p)
+{
+    /* Not while the playback task still writes a stopped stream's last chunk and tail: one writer at a time. */
+    if (p->cfg.play && (mg_play_active(p->cfg.play) || p->cfg.play->writing)) {
+        return false;
+    }
+    mg_proto_claim_audio(p, true);
+    p->audio_yields = true;
+    return true;
+}
+
+bool mg_proto_sound_yield_owed(const mg_proto_t *p)
+{
+    return p->audio_claimed && p->audio_yields && p->audio_paused;
+}
+
+bool mg_proto_speaker_claimed(const mg_proto_t *p)
+{
+    return p->audio_claimed || p->turn;
 }
 
 bool mg_proto_play_held(const mg_proto_t *p)
@@ -3697,6 +3724,7 @@ void mg_proto_stream_finished(mg_proto_t *p)
     bool keep = pl->done_keep;
     rx_audio_ended(p, !keep);   /* keep: the client's stop played out; else the device ended it (starved, no memory) */
     pl->state = MG_PLAY_IDLE;
+    p->audio_paused = false;   /* done means nothing waits, however it got here (an OTA stop included) */
     mg_play_release(pl);
     if (p->connected) {
         send_stops(p, keep ? mg_stream_audio_buffer_keep : mg_stream_audio_buffer_drop);

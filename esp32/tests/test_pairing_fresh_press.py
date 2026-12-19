@@ -108,6 +108,7 @@ static bool s_talk_down;
 #define MUSE_PASS_WHY_TALK 2
 static bool muse_passcode_locked_at_press(void) { return false; }   /* test_muse_passcode covers the lock */
 static void muse_passcode_request_keypad(int why) { (void)why; }
+static void muse_voice_clip_pressed(void) {}
 
 /* Link (link_pairing.c, modelled): a pairing waiting for its press (confirm_required), its prompt armed, and its
  * armings counted (link_pairing_confirm_seq): a press confirms only if Muse passes the arming it was seen up under,

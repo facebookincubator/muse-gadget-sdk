@@ -41,6 +41,7 @@ void sim_services_set_chat_status(muse_chat_state_t state, const char *detail);
 void sim_services_set_link_state(muse_link_state_t state);
 void sim_services_set_brightness(int pct);
 void sim_services_set_speaker(bool on);
+void sim_services_set_sound(bool on);
 /* A speaker change, and who made it (sim_stubs.c keeps the count). */
 void sim_stubs_count_volume(muse_vol_by_t by);
 

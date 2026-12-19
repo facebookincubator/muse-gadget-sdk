@@ -185,6 +185,8 @@ muse_chat_fail_t muse_chat_turn_failure(void);
  * reply (muse_chat_turn_event and the rest), though nobody pressed anything.
  */
 bool muse_chat_incoming(void);
+/* A late reply or an options turn muse_chat_incoming() would take, left for it. Any task. */
+bool muse_chat_reply_waiting(void);
 
 /*
  * The page of reply text holding what's being said after `played` frames of
@@ -219,6 +221,12 @@ size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms);
 
 /* Bench test: decodes a built-in MP3 to 16 kHz; caller frees *pcm. Returns frames. */
 size_t muse_chat_mp3_selftest(int16_t **pcm);
+/* An MP3 in memory to 16 kHz mono, at most max_frames samples, skipping 8 kHz frames; *truncated (may be
+ * NULL): samples were left out, past max_frames or after 32 KB without a frame (64 KB in all). Returns frames.
+ * *pcm NULL: out of memory; else the caller frees it, and 0 frames means it isn't MP3. deadline_us
+ * (0: none) stops it between frames, cut. Blocks. */
+size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated,
+                            int64_t deadline_us);
 
 /*
  * As muse_chat_turn_audio, for a note recorded before the turn began: takes

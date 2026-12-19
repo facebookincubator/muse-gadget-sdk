@@ -58,7 +58,7 @@ class StopWatchPTT(unittest.TestCase):
         # phone instead.
         # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -89,11 +89,13 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_VOICE_SESSION {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
+                f'#define CONFIG_MUSE_SOUND_PLAY {int(board in (1, 3))}\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {int(bool(ble))}\n'
+                f'#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL {int(ble == 2)}\n'
                 + ('#define CONFIG_MUSE_VIDEO 1\n' if board == 5 else ''))
             ui = (MUSE / 'muse_ui.c').read_text()
 
@@ -153,7 +155,7 @@ class StopWatchPTT(unittest.TestCase):
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
                     command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'),
-                                '-I', str(ROOT.parent / 'protocols'), str(MG / 'mg_route.c')]
+                                '-I', str(ROOT.parent / 'protocols'), '-I', str(ROOT / 'components/muse_vstream/include'), str(MG / 'mg_route.c')]
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))
@@ -164,7 +166,7 @@ class StopWatchPTT(unittest.TestCase):
                     # Without the firmware's hook the link fails, naming it: no default stands in for it.
                     cls.handsfree_unlinked = subprocess.run([*command, '-lm', '-o', str(stage / 'voice_nohook')],
                                                             capture_output=True, text=True)
-                cls.binaries[(kind, board, realtime) + ((1,) if ble else ())] = out
+                cls.binaries[(kind, board, realtime) + ((ble,) if ble else ())] = out
                 if kind == 'input' and (board, realtime) == (1, 1):
                     # The same input, a test image (MUSE_NO_PERSON): injected input takes every person gate.
                     tb = stage / 'input_tb'
@@ -182,7 +184,7 @@ class StopWatchPTT(unittest.TestCase):
                     cls.binaries[('input_mirror', board, realtime)] = mirror
 
     def run_case(self, kind, scenario, board=1, realtime=1, ble=0):
-        key = (kind, board, realtime) + ((1,) if ble else ())
+        key = (kind, board, realtime) + ((ble,) if ble else ())
         result = subprocess.run([str(self.binaries[key]), str(scenario)],
                                 capture_output=True, text=True, timeout=10,
                                 env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
@@ -216,6 +218,277 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_saved_note_picked_before_an_account_change_never_goes(self):
         self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_a_sound_play_clip_is_queued_for_its_owner_and_session(self):
+        # Played whole; refused while another waits, muted, for an earlier owner or a session that has gone, or
+        # with no speaker or voice task (288). An owner change (289) or the same owner's switch to another VM
+        # (296) drops one still queued.
+        for scenario in (288, 289, 296):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=0)
+
+    def test_a_sound_play_clip_plays_from_the_voice_loop_once_a_client_is_idle(self):
+        # Through voice_task: played at its idle pass (251), after a late reply from Muse waiting then (237), and
+        # on from where it stopped after one arriving during it (238); on a musegadgets BLE build it waits for a
+        # client's reply to end before claiming the speaker (250), and a reply starting at the claim (232) or
+        # during the clip (239) keeps the speaker or is held while the clip stops for it, never cut short,
+        # refused or played over, the clip going on after it (239). Every chunk is written under the claim.
+        for scenario in (251, 237, 238):
+            for realtime in (0, 1):
+                with self.subTest(scenario=scenario, realtime=realtime):
+                    self.run_case('voice', scenario, board=1, realtime=realtime)
+        # A chirp's (235) or the bench loopback's (236) claim in the same pass pauses a Live call's reply for that
+        # sound only, never for the clip; the loopback plays under its claim.
+        for scenario in (250, 232, 235, 236, 239):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=0, ble=1)
+
+    def test_a_talk_press_during_the_reply_that_stopped_a_clip_stops_it_for_good(self):
+        # A late reply from Muse stops the clip; a tap of the talk key while it plays: the clip never goes on (241).
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 241, board=1, realtime=realtime)
+
+    def test_a_sound_play_clip_wakes_a_dark_screen_and_shows_its_icon_until_it_ends(self):
+        # The screen lit and held lit through every chunk with the sound icon up and no caption; afterwards the
+        # usual timeout runs (242).
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 242, board=1, realtime=realtime)
+
+    def test_a_press_in_a_realtime_call_stops_a_waiting_clip(self):
+        self.run_case('voice', 245, board=1, realtime=1)
+
+    def test_a_call_starting_drops_a_waiting_clip(self):
+        # A clip behind a client's reply with a hands-free call kept for the loop (264), and one put back
+        # behind the reply that stopped it, the call asked for while that reply plays (265): the call takes
+        # the speaker and the sound is gone by the time it starts, so neither plays after it. A kept call
+        # that can't start, Wi-Fi off, leaves the sound to play after the reply (266), and one
+        # queued once a call is under way still waits the call out (267).
+        for scenario in (264, 265, 266, 267):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=1, ble=1)
+
+    def test_a_call_asked_for_that_cant_start_leaves_a_waiting_clip(self):
+        # On an idle speaker: the call decides first, and the sound plays whole after it (268).
+        self.run_case('voice', 268, board=1, realtime=1, ble=1)
+
+    def test_a_clip_sits_out_a_call_waiting_for_wifi(self):
+        # Wi-Fi napping: the call gets its ten seconds first (298, it never starts and the sound plays whole
+        # after it; 299, Wi-Fi returns inside the wait and the starting call drops the sound).
+        for scenario in (298, 299):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=1, ble=1)
+
+    def test_a_call_starting_at_a_press_settles_a_clips_tail_first(self):
+        # No hold gate before a realtime call: hands-free by the firmware's hook (300) or push-to-talk (301),
+        # none of the clip's settle goes up as call audio. A barge-in's drain in record() counts too (302).
+        self.run_case('voice', 300, board=1, realtime=1)
+        self.run_case('voice', 301, board=1, realtime=1)
+        self.run_case('voice', 302, board=1, realtime=0)
+
+    def test_a_clips_settle_reaches_neither_the_wake_detector_nor_its_note(self):
+        # The detector hears nothing of the settle and the room again after it (303); a seeded wake note's
+        # first fresh chunk comes after the settle's reads (304).
+        self.run_case('voice', 303, board=1, realtime=0)
+        self.run_case('voice', 304, board=1, realtime=0)
+
+    def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
+        # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280),
+        # with press-to-toggle notes (281) and for a press in the clip's last chunk (282) too.
+        self.run_case('voice', 280, board=1, realtime=0)
+        self.run_case('voice', 281, board=3, realtime=0)
+        self.run_case('voice', 282, board=1, realtime=0)
+
+    def test_a_clips_settle_neither_outlasts_it_nor_waits_for_the_hold(self):
+        # A phone's reply after the clip doesn't stretch the clip's settle into the next press (283); a press
+        # already past its hold still has the clip's tail settled first (284).
+        self.run_case('voice', 283, board=1, realtime=0)
+        self.run_case('voice', 284, board=1, realtime=0)
+
+    def test_a_clips_settle_gives_way_to_a_failing_mic_and_a_clients_capture(self):
+        # A press's gate gives up on the clip's settle when the mic fails (285); a client's capture after the
+        # clip takes its tail, so the next press keeps all its own reads (286).
+        self.run_case('voice', 285, board=1, realtime=0)
+        self.run_case('voice', 286, board=1, realtime=0, ble=1)
+
+    def test_a_waking_press_after_a_clip_leaves_its_tail_out_of_the_note(self):
+        # The screen put to sleep during a clip, then a waking press held: the clip's tail is settled first (287).
+        self.run_case('voice', 287, board=1, realtime=0)
+
+    def test_a_phone_live_call_starting_drops_the_sound(self):
+        # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
+        # really starts (connecting or live), not when one is only asked for.
+        self.run_case('voice', 269, board=1, realtime=0)
+        # With the Live call compiled in (ble=2): a proven phone call holds the sound, an unproven one doesn't.
+        self.run_case('voice', 269, board=1, realtime=0, ble=2)
+        call = (MUSE / 'muse_call.c').read_text()
+        start = call.index('static void set_phase(')
+        body = call[start:call.index('\n}\n', start)]
+        starts = body.index('if (starts) {')
+        self.assertIn('muse_voice_clip_call_started();', body[starts:])
+        # muse_call.c itself isn't host-compiled: the unproven mark gates the drop, read raw because the phase
+        # isn't stored yet, and an unproven call leaves no ended tail.
+        self.assertIn('if (!(atomic_load(&s_call) & MUSE_CALL_WORD_UNPROVEN)) {', body[starts:body.index('muse_voice_clip_call_started();', starts)])
+        self.assertIn('if (!muse_call_unproven()) {\n                s_ended_us = now_us();', body)
+
+    def test_an_unproven_call_proven_drops_the_sound(self):
+        # An unproven central's call (connecting) keeps a sound asked for before it; once the phone reports it proven
+        # (live), it's the owner's call and the sound goes, as for one that starts proven. muse_call.c's own
+        # client_state() and set_phase() with the real call word (muse_call_lock.h) and phone states; the rest is
+        # stubbed, as muse_call.c isn't host-compiled whole.
+        call = (MUSE / 'muse_call.c').read_text()
+
+        def function(head):
+            start = call.index('\n' + head + '\n{') + 1   # the definition, not a forward declaration
+            return call[start:call.index('\n}\n', start) + 3]
+
+        heads = ('static muse_call_phase_t call_phase(void)', 'static void call_store_phase(muse_call_phase_t phase)',
+                 'static void call_store_unproven(bool unproven)',
+                 'const char *muse_call_phase_name(muse_call_phase_t phase)',
+                 'static void set_phase(muse_call_phase_t phase)', 'bool muse_call_unproven(void)',
+                 'bool muse_call_owner_active(void)', 'static void client_state(uint8_t state, bool unproven)')
+        harness = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "muse_call.h"
+#include "muse_call_backstop.h"
+#include "muse_call_lock.h"
+#include "muse_call_video_met.h"
+#include "mgcommands.h"
+#define CONFIG_MUSE_SOUND_PLAY 1
+#define CONFIG_MUSE_VIDEO 0
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define BANNER_ENDED_MS 1500
+#define BANNER_PROBLEM_MS 3000
+#define BANNER_SETUP_MS 5000
+#define BANNER_SETUP "setup"
+enum { MUSE_PASS_WHY_PHONE_CALL };
+static atomic_uint s_call;
+static volatile int64_t s_ended_us, s_live_us;
+static muse_call_timers_t s_timers;
+static volatile uint32_t s_close_gen;
+static volatile bool s_check_volume;
+static bool s_hinted;
+static volatile uint8_t s_held_state;
+static int64_t s_held_us;
+static int drops;
+static void muse_voice_clip_call_started(void) { drops++; }
+static int64_t now_us(void) { return 1000000; }
+static void muse_lcd_bands_video_met(uint32_t *f, uint32_t *m, uint32_t *g, uint32_t *gm) { *f = *m = *g = *gm = 0; }
+static void vstats_edge(void) {}
+static void muse_subs_call_end(void) {}
+static bool muse_state_asleep(void) { return false; }
+static void muse_state_set_asleep(bool asleep) { (void)asleep; }
+static void muse_state_poke(void) {}
+static bool muse_passcode_locked(void) { return false; }
+static void muse_passcode_request_keypad(int why) { (void)why; }
+static void mg_ble_live_call_held(bool held) { (void)held; }
+static void mg_ble_live_call(bool on) { (void)on; }
+static int mg_ble_live_call_failure_reason(void) { return 0; }
+static void held_teardown(void) {}
+static bool ui_stream_on(void) { return false; }
+static void finish(const char *banner, int ms, const char *why) { (void)banner; (void)ms; (void)why; }
+static void client_state(uint8_t state, bool unproven);
+""" + ''.join(function(h) for h in heads) + r"""
+int main(void)
+{
+    client_state(mg_live_call_state_connecting, true);
+    printf("unproven connecting: %s, owner %d, drops %d\n", muse_call_phase_name(call_phase()),
+           muse_call_owner_active(), drops);
+    client_state(mg_live_call_state_live, false);
+    printf("proven live: %s, owner %d, drops %d\n", muse_call_phase_name(call_phase()), muse_call_owner_active(),
+           drops);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            shutil.copyfile(MUSE / 'muse_call.h', stage / 'muse_call.h')   # beside the stand-ins for its UI headers
+            (stage / 'lvgl.h').write_text('typedef struct lv_obj_t lv_obj_t;\n')
+            (stage / 'muse_touch.h').write_text('typedef struct muse_touch_gesture muse_touch_gesture_t;\n')
+            (stage / 'call.c').write_text(harness)
+            out = stage / 'call'
+            built = subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Werror',
+                                    '-Wno-unused-function', '-g', *sanitizer_flags(), '-I', str(stage),
+                                    '-I', str(MUSE), '-I', str(ROOT.parent / 'protocols'), str(stage / 'call.c'),
+                                    '-o', str(out)], capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(out)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stdout.splitlines(), ['unproven connecting: connecting, owner 0, drops 0',
+                                                   'proven live: live, owner 1, drops 1'])
+
+    def test_a_capture_and_a_late_reply_in_one_chunk_take_the_capture_first(self):
+        self.run_case('voice', 263, board=1, realtime=0, ble=1)
+
+    def test_a_power_off_drops_a_waiting_clip_even_if_it_fails(self):
+        self.run_case('voice', 259, board=1, realtime=0)
+        # A download finishing during the shutdown wait is refused too (305).
+        self.run_case('voice', 305, board=1, realtime=0)
+
+    def test_a_call_or_a_press_while_a_sound_downloads_refuses_it(self):
+        # A phone's Live call or a talk press starting after sound.play was asked for, before its sound is ready (307).
+        self.run_case('voice', 307, board=1, realtime=0)
+
+    def test_a_mute_as_a_clip_is_queued_refuses_it(self):
+        self.run_case('voice', 257, board=1, realtime=0)
+        # One undone again inside that window refuses it too (306).
+        self.run_case('voice', 306, board=1, realtime=0)
+
+    def test_a_mute_undone_within_one_chunk_stops_a_clip_for_good(self):
+        self.run_case('voice', 255, board=1, realtime=0)
+
+    def test_a_press_as_a_clip_hands_over_to_a_reply_stops_it_for_good(self):
+        self.run_case('voice', 247, board=1, realtime=0)
+
+    def test_a_talk_press_stops_a_waiting_clip_at_the_press(self):
+        self.run_case('voice', 249, board=1, realtime=1)
+
+    def test_a_mute_reaches_a_waiting_clip_from_its_listeners(self):
+        # The speaker settings' listener (muse_app.c) and face-down quiet (muse_motion.c) tell the voice task
+        # (muse_voice_clip_mute_changed, scenario 244), so a mute stops a waiting clip whatever loop runs.
+        app = (MUSE / 'muse_app.c').read_text()
+        for case in ('    case MUSE_SETTING_VOLUME:', '    case MUSE_SETTING_SPEAKER:'):
+            body = app[app.index(case):]
+            body = body[:body.index('break;')]
+            self.assertIn('muse_voice_clip_mute_changed();', body)
+        motion = (MUSE / 'muse_motion.c').read_text()
+        self.assertIn('if (quiet && !was_quiet) {\n        muse_voice_clip_mute_changed();', motion)
+
+    def test_a_clients_capture_stops_a_waiting_clip(self):
+        self.run_case('voice', 246, board=1, realtime=0, ble=1)
+
+    def test_a_clip_puts_up_no_caption(self):
+        self.run_case('voice', 248, board=1, realtime=0)
+
+    def test_a_sound_play_clip_for_an_ended_session_frees_its_slot(self):
+        self.run_case('voice', 243, board=1, realtime=0)
+
+    def test_a_mute_while_a_reply_holds_a_stopped_clip_stops_it_for_good(self):
+        self.run_case('voice', 244, board=1, realtime=0, ble=1)
+
+    def test_a_sound_play_clip_waits_out_a_long_reply(self):
+        # A client's reply the clock jumps 31 s inside (233, BLE build): a clip queued behind it plays whole
+        # after it, and one stopped for it goes on from its fourth chunk, as one queued during a 35 s reply
+        # over Wi-Fi plays after it (234).
+        self.run_case('voice', 233, board=1, realtime=0, ble=1)
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 234, board=1, realtime=realtime)
+
+    def test_a_sound_play_clip_stops_between_chunks(self):
+        # A talk press (left queued for the loop), a mute, an owner change, a shutdown, a failed write, a
+        # switch to another VM or a face-down quiet (290-294, 297, 240); on a musegadgets BLE build a client's
+        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played.
+        for scenario in (290, 291, 292, 293, 294, 297, 240):
+            for realtime in (0, 1):
+                with self.subTest(scenario=scenario, realtime=realtime):
+                    self.run_case('voice', scenario, board=1, realtime=realtime)
+        self.run_case('voice', 295, board=1, realtime=0, ble=1)
 
     def test_another_hand_set_account_drops_the_saved_notes(self):
         # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can

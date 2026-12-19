@@ -5469,9 +5469,14 @@ static void player(void *arg)
     _Static_assert(MG_PLAY_MAX_OUT >= MG_PLAY_CHUNK, "the chain's scratch is the FIFO's last chunk");
     static mg_trim_t trim;   /* the drift trim, per stream */
     mg_trim_reset(&trim);
+    bool spoke = false;   /* this stream wrote some of its audio to the speaker */
     for (;;) {
         mg_lock();
         mg_play_state_t state = s_play.state;
+        if (state != MG_PLAY_IDLE) {
+            s_play.writing = true;
+        }
+        bool claimed = mg_proto_speaker_claimed(&s_proto);   /* the device's sound or turn has the speaker */
         bool fresh = state != MG_PLAY_IDLE && (!dec || s_play.stream != stream);
         /* The adaptive start's move at this stream's start, logged with it. */
         const char *start_note = fresh ? s_play.start_note : NULL;
@@ -5534,12 +5539,14 @@ static void player(void *arg)
                 mg_chain_discard(&chain);   /* the touch-down silenced the speaker: none of the chain's tail plays */
             }
             nrewind = 0;   /* a dropped reply's (a hold's stop_streaming drop, a client's): never played */
-            for (int i = 0; i < MG_PLAY_TAIL_CHUNKS; i++) {
+            /* One that never played, held for the device's sound: no tail over that sound. */
+            for (int i = 0; (spoke || !claimed) && i < MG_PLAY_TAIL_CHUNKS; i++) {
                 speaker(mg_chain_silence(&chain, silence, chain_scratch, MG_PLAY_CHUNK), MG_PLAY_CHUNK);   /* its tail out */
             }
         }
         if (state == MG_PLAY_IDLE) {
             mg_lock();
+            s_play.writing = false;   /* its popped chunk and its tail are out (a new stream sets it again) */
             mg_play_release(&s_play);
             mg_unlock();
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -5569,8 +5576,20 @@ static void player(void *arg)
                 ESP_LOGI(PLAY_TAG, "resumed after the talk press (a tap; %lu ms held)", (unsigned long)(kept_us / 1000));
             }
         }
-        if (held && !fresh) {
+        if (held) {
+            /* Before a new stream's decoder too: one held from its start opens none until it may play. */
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));   /* the turn's, the sound's or the press's; their end kicks */
+            continue;
+        }
+        if (fresh && state == MG_PLAY_DONE) {
+            /* Ended before it played (held, then keep with nothing buffered): no decoder for it, since a failed
+             * open would answer its keep with a drop. */
+            stream = new_stream;
+            mg_lock();
+            if (s_play.stream == stream && s_play.state == MG_PLAY_DONE) {
+                mg_proto_stream_finished(&s_proto);
+            }
+            mg_unlock();
             continue;
         }
         if (fresh) {
@@ -5579,6 +5598,7 @@ static void player(void *arg)
             }
             stream = new_stream;
             pp = new_pp;
+            spoke = false;
             memset(&st, 0, sizeof(st));
             memset(&spk, 0, sizeof(spk));
             s_boost.env = 0;
@@ -5624,6 +5644,7 @@ static void player(void *arg)
             if (nrewind && flush_seq == flush_seen) {
                 mg_play_ramp_in(rewind, nrewind, MG_REWIND_RAMP);
                 speaker(rewind, nrewind);   /* post-chain already: as it is */
+                spoke = true;
             } else if (nrewind) {
                 mg_chain_discard(&chain);   /* a flush in the pause took the reply: the chain's part of it too */
             }
@@ -5634,9 +5655,10 @@ static void player(void *arg)
                 mg_chain_audio(&chain, fifo, padded);
                 mg_level_add(&spk, fifo, nfifo, speaker_muted());
                 speaker(fifo, padded);
+                spoke = true;
                 nfifo = 0;
             }
-            for (int i = 0; i < MG_PLAY_TAIL_CHUNKS; i++) {
+            for (int i = 0; (spoke || !claimed) && i < MG_PLAY_TAIL_CHUNKS; i++) {
                 speaker(mg_chain_silence(&chain, silence, chain_scratch, MG_PLAY_CHUNK), MG_PLAY_CHUNK);   /* its last 2 ms play */
             }
             mg_lock();
@@ -5679,6 +5701,7 @@ static void player(void *arg)
              * speaker, ramped in, then the FIFO and the ring, every sample once and in order. */
             mg_play_ramp_in(rewind, nrewind, MG_REWIND_RAMP);
             speaker(rewind, nrewind);   /* post-chain already; the chain goes on from the next sample */
+            spoke = true;
             nrewind = 0;
         }
         if (st.idle_gaps != idle_seen) {
@@ -5724,6 +5747,7 @@ static void player(void *arg)
             mg_chain_audio(&chain, fifo, whole);
             mg_level_add(&spk, fifo, whole, speaker_muted());
             speaker(fifo, whole);
+            spoke = true;
             if (n) {
                 mg_lct_mark(MG_LCT_T6P_AUDIO_PLAYED);   /* a call's first reply audio (once per call) */
             }

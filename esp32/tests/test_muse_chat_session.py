@@ -88,7 +88,8 @@ static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
 static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
-static void *psram_alloc(size_t n) { return malloc(n); }
+static bool psram_fails;
+static void *psram_alloc(size_t n) { return psram_fails ? nullptr : malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
 static int presence_sets;
@@ -2255,6 +2256,12 @@ int main(int argc, char **argv) {
     case 51: emptied_transcript_drops_the_streamed_reply(); break;
     case 52: typed_emptied_reply_tells_the_reader(); break;
     case 53: emptied_row_drops_a_held_reply(); break;
+    case 137: {   /* no memory to hold a late reply: no empty array left for the voice task to wake for */
+        detach(); psram_fails = true;
+        event("message.assistant", "late", "note", "Held answer");
+        psram_fails = false;
+        assert(!s_pending.replies && !s_incoming && s_pending.active);
+        break; }
     case 55: emptied_row_drops_a_held_reply_during_a_turn(); break;
     case 56: later_emptied_row_drops_a_done_reply(); break;
     case 57: later_emptied_row_tells_the_reader(); break;
@@ -2835,6 +2842,9 @@ int main(int argc, char **argv) {
 
     def test_an_emptied_row_drops_a_held_late_reply(self):
         self.run_case(53)
+
+    def test_no_memory_for_a_late_reply_leaves_nothing_held(self):
+        self.run_case(137)
 
     def test_an_emptied_reply_is_not_reviewed(self):
         self.run_case(54, watcher=True)
@@ -3471,3 +3481,385 @@ int main(int argc, char **argv) {
 
     def test_a_disconnect_mid_line_releases_the_grown_buffer(self):
         self.run_case(6)
+
+
+class Mp3Decode(unittest.TestCase):
+    """The production mp3_decode_buf() (sound.play and the bench MP3 test) on the real minimp3: test_reply.mp3, an
+    8 kHz mixed-block frame it skips, and a file that's all near-headers."""
+
+    @staticmethod
+    def frame_8khz_mixed() -> bytes:
+        # MPEG-2.5 Layer III, 8 kb/s, 8 kHz, stereo: 72 bytes. Both channels' side info asks for a mixed block
+        # (window switching, block type 2, mixed), the case upstream minimp3 wrote past its buffers decoding.
+        bits = '0' * 8 + '00'   # main_data_begin, private bits
+        for _ in range(2):
+            bits += '0' * 12 + '0' * 9 + format(150, '08b') + '0' * 9   # part2_3_length, big_values, gain, scf
+            bits += '1' + '10' + '1' + '0' * 10 + '0' * 9   # window switching, short, mixed, tables, gains
+            bits += '00'   # scalefac_scale, count1table_select
+        bits += '0' * (-len(bits) % 8)
+        side = int(bits, 2).to_bytes(len(bits) // 8, 'big')
+        frame = bytes.fromhex('ffe31800') + side
+        return frame + bytes(72 - len(frame))
+
+    @staticmethod
+    def near_headers() -> bytes:
+        # 512 KB of free-format headers 112 bytes apart, cycling through the 21 kinds minimp3 tells apart, so no
+        # two of a kind sit closer than its 2304-byte free-format search: every one is searched, none is a frame.
+        kinds = [(b1, sr) for b1 in (0xFF, 0xFD, 0xFB, 0xF7, 0xF5, 0xF3, 0xE3) for sr in range(3)]
+        out = bytearray(512 * 1024)
+        for n, at in enumerate(range(0, len(out) - 4, 112)):
+            b1, sr = kinds[n % len(kinds)]
+            out[at:at + 4] = bytes((0xFF, b1, sr << 2, 0))
+        return bytes(out)
+
+    @classmethod
+    def headers_then_8khz(cls) -> bytes:
+        # 512 KB of 6,000-byte runs of near-headers, each followed by twelve 8 kHz frames (minimp3 takes a frame
+        # once ten more headers match): every run is searched, and only the 8 kHz frames are found, which are never
+        # decoded.
+        junk = cls.near_headers()[:6000]
+        block = junk + cls.frame_8khz_mixed() * 12
+        out = block * (512 * 1024 // len(block))
+        return out + bytes(512 * 1024 - len(out))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        (out / '8khz.mp3').write_bytes(cls.frame_8khz_mixed())
+        (out / 'headers.mp3').write_bytes(cls.near_headers())
+        (out / 'headers8k.mp3').write_bytes(cls.headers_then_8khz())
+        cls.files = out
+        # A copy of minimp3 with 64 floats after its grbuf, set before each decode and counted after it.
+        header = (ROOT / 'components/minimp3/include/minimp3.h').read_text()
+        for old, new in (
+            ('float grbuf[2][576], scf[40]', 'float grbuf[2][576], past_grbuf[64], scf[40]'),
+            ('    memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos));',
+             '    for (int k_ = 0; k_ < 64; k_++) scratch.past_grbuf[k_] = 1000.0f + k_;\n'
+             '    memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos));'),
+            ('    return success*hdr_frame_samples(dec->header);',
+             '    { extern int written_past_grbuf; for (int k_ = 0; k_ < 64; k_++)'
+             ' written_past_grbuf += scratch.past_grbuf[k_] != 1000.0f + k_; }\n'
+             '    return success*hdr_frame_samples(dec->header);'),
+        ):
+            assert header.count(old) == 1, old
+            header = header.replace(old, new)
+        (out / 'canary').mkdir()
+        (out / 'canary' / 'minimp3.h').write_text(header)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        resampler = source[source.index('struct resampler_t {'):]
+        resampler = resampler[:resampler.index('};') + 3]
+        resample = source[source.index('static void resampler_init('):source.index('/* ---- Turn: dictation')]
+        decode = source[source.index('/* An ID3v2 tag at p'):source.index('struct decode_t {')]
+        defines = "\n".join(re.search(r'#define %s .*' % name, source).group(0)
+                            for name in ('MP3_DECODE_SLICE_US', 'MP3_DECODE_WINDOW', 'MP3_DECODE_BACKUP',
+                                         'MP3_DECODE_JUNK_MAX', 'MP3_DECODE_JUNK_TOTAL'))
+        code = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+extern "C" {
+#include "minimp3.h"
+int real_mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                             mp3dec_frame_info_t *info);
+}
+#define MIC_RATE 16000
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+#define ESP_LOGI(...) ((void)0)
+''' + defines + r'''
+static int64_t clock_us;
+static int yields, allocs, fail_alloc;
+static size_t shrunk_to;
+static int64_t now_us() { return clock_us += 1000; }   /* each look at the clock: 1 ms of decoding */
+static void vTaskDelay(int ticks) { assert(ticks == 1); yields++; }
+static void *psram_alloc(size_t n) { return ++allocs == fail_alloc ? nullptr : malloc(n); }
+static void *heap_caps_realloc(void *p, size_t n, int caps) {
+    assert(caps & MALLOC_CAP_SPIRAM);
+    shrunk_to = n;
+    return realloc(p, n);
+}
+/* Every call into minimp3: how many, the most and the total it was given to search, and any 8 kHz frame it
+ * decoded. */
+static int calls, widest, decoded_8khz;
+static long given, searched;   /* searched: bytes a header-only call went past without a frame, or before one */
+static int skipped_8khz;       /* 8 kHz frames a header-only call found */
+extern "C" { int written_past_grbuf; }
+extern "C" int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                                   mp3dec_frame_info_t *info) {
+    calls++;
+    given += mp3_bytes;
+    if (mp3_bytes > widest) widest = mp3_bytes;
+    int samples = real_mp3dec_decode_frame(dec, mp3, mp3_bytes, pcm, info);
+    if (!pcm) searched += samples ? info->frame_offset : info->frame_bytes;
+    if (!pcm && samples && info->hz == 8000) skipped_8khz++;
+    if (pcm && info->frame_bytes && info->hz == 8000) decoded_8khz++;
+    return samples;
+}
+''' + resampler + resample + decode + r'''
+static size_t read_file(const char *path, uint8_t *buf, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    size_t len = fread(buf, 1, cap, f);
+    fclose(f);
+    return len;
+}
+/* n copies of the file's frames (its tag left out), each behind a tag of `tag` bytes (0: none), with `zeros`
+ * zero bytes between copies. Returns the length. */
+static size_t join(uint8_t *out, const uint8_t *mp3, size_t len, int n, size_t tag, size_t zeros) {
+    size_t at = 0;
+    for (int i = 0; i < n; i++) {
+        if (i && zeros) {
+            memset(out + at, 0, zeros);
+            at += zeros;
+        }
+        if (tag) {
+            memcpy(out + at, "ID3\x04\x00\x00", 6);
+            size_t body = tag - 10;
+            out[at + 6] = (uint8_t)((body >> 21) & 0x7f);
+            out[at + 7] = (uint8_t)((body >> 14) & 0x7f);
+            out[at + 8] = (uint8_t)((body >> 7) & 0x7f);
+            out[at + 9] = (uint8_t)(body & 0x7f);
+            memset(out + at + 10, 0, body);
+            at += tag;
+        }
+        memcpy(out + at, mp3 + 45, len - 45);
+        at += len - 45;
+    }
+    return at;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 5);
+    static uint8_t mp3[64 * 1024];
+    size_t len = read_file(argv[1], mp3, sizeof(mp3));
+    assert(len > 0 && len < sizeof(mp3));
+    const size_t big = MIC_RATE * 10;
+    int16_t *all, *pcm;
+    bool cut;
+    size_t n = mp3_decode_buf(mp3, len, big, &all, &cut);
+    assert(all && n > 4 * 1152 && n < big && !cut);
+    assert(shrunk_to == n * sizeof(int16_t));   /* the output kept is what was decoded */
+    assert(yields > 0);                         /* a long decode gives up the core */
+    /* Room for exactly all of it: all of it, not cut (no frame dropped for want of its estimate). */
+    size_t got = mp3_decode_buf(mp3, len, n, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* An ID3v1 tag after the last frame (128 bytes from "TAG"): the same sound as without it, not a frame short. */
+    static uint8_t with_id3v1[sizeof(mp3) + 128];
+    memcpy(with_id3v1, mp3, len);
+    memset(with_id3v1 + len, ' ', 128);
+    memcpy(with_id3v1 + len, "TAGA title", 10);
+    got = mp3_decode_buf(with_id3v1, len + 128, big, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* A cap whose bytes wrap: nothing, rather than a buffer too small. */
+    got = mp3_decode_buf(mp3, len, SIZE_MAX / 2 + 2, &pcm, &cut);
+    assert(!got && !pcm);
+    /* One sample short, and a cap inside a frame: what fits, cut. */
+    const size_t caps[] = {n - 1, n / 2 + 7, 1};
+    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        got = mp3_decode_buf(mp3, len, caps[i], &pcm, &cut);
+        assert(pcm && got == caps[i] && cut && !memcmp(pcm, all, got * sizeof(int16_t)));
+        free(pcm);
+    }
+    /* Not an MP3: a buffer, no samples. */
+    static uint8_t junk[4096];
+    memset(junk, 0x55, sizeof(junk));
+    got = mp3_decode_buf(junk, sizeof(junk), big, &pcm, &cut);
+    assert(pcm && !got && !cut);
+    free(pcm);
+    /* The 8 kHz frame: decoded directly, minimp3 (with its g_scf_mixed[1] fix) stays inside grbuf; through
+     * mp3_decode_buf its header is read and the frame never decoded, so nothing lands past the 576 values. */
+    static uint8_t one[72];
+    assert(read_file(argv[2], one, sizeof(one)) == 72);
+    static mp3dec_t raw;
+    static mp3d_sample_t raw_pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    mp3dec_frame_info_t raw_info;
+    mp3dec_init(&raw);
+    written_past_grbuf = 0;
+    assert(real_mp3dec_decode_frame(&raw, one, sizeof(one), raw_pcm, &raw_info) == 576 && raw_info.hz == 8000);
+    assert(!written_past_grbuf);
+    calls = decoded_8khz = written_past_grbuf = 0;
+    got = mp3_decode_buf(one, sizeof(one), big, &pcm, &cut);
+    assert(pcm && !got && !cut && calls == 1 && !decoded_8khz && !written_past_grbuf);
+    free(pcm);
+    /* 512 KB of near-headers: searched a window at a time, never a call given more, and given up after
+     * MP3_DECODE_JUNK_MAX bytes without a frame: three windows, not the whole file. */
+    static uint8_t near[512 * 1024];
+    assert(read_file(argv[3], near, sizeof(near)) == sizeof(near));
+    calls = widest = 0;
+    given = searched = 0;
+    got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+    assert(pcm && !got && cut);
+    assert(widest == MP3_DECODE_WINDOW && calls <= 4 && given <= 4L * MP3_DECODE_WINDOW);
+    assert(searched <= MP3_DECODE_JUNK_MAX + MP3_DECODE_WINDOW);
+    free(pcm);
+    /* Near-headers with 8 kHz frames after every 6,000 bytes: what's before each 8 kHz frame counts, so the search
+     * stops as soon. */
+    assert(read_file(argv[4], near, sizeof(near)) == sizeof(near));
+    calls = 0;
+    searched = 0;
+    int found_8khz = 0;
+    for (size_t at = 0; at + 4 <= sizeof(near); at++) found_8khz += !memcmp(near + at, "\xff\xe3\x18\x00", 4);
+    assert(found_8khz > 500);
+    got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+    assert(pcm && !got && cut && !decoded_8khz && skipped_8khz > 0);
+    assert(searched <= MP3_DECODE_JUNK_MAX + MP3_DECODE_WINDOW && calls <= 64);
+    free(pcm);
+    /* Contiguous frames that produce no samples count too: 512 KB of 8 kHz frames, and of Layer III
+     * frames minimp3 refuses (11,025 Hz, side info it won't take), each stop at the junk limit. */
+    for (int kind = 0; kind < 2; kind++) {
+        size_t frame_len = kind ? 52 : 72;
+        for (size_t at = 0; at < sizeof(near); at++) {
+            near[at] = kind && at % frame_len == 5 ? 0xFF : kind && at % frame_len == 6 ? 0xFF : 0;
+        }
+        for (size_t at = 0; at + 4 <= sizeof(near); at += frame_len) {
+            memcpy(near + at, kind ? "\xff\xe3\x10\xc0" : "\xff\xe3\x18\x00", 4);
+        }
+        calls = 0;
+        got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+        assert(pcm && !got && cut && calls <= 1500);
+        free(pcm);
+    }
+    static uint8_t joined[512 * 1024];
+    const size_t room = 10 * MIC_RATE * 6;
+    int16_t *ref;
+    bool ref_cut;
+    /* Twelve files joined, each behind a 6 KB tag (72 KB of tags, more than MP3_DECODE_JUNK_TOTAL): each tag is
+     * skipped by its size, and all of it decodes as the files joined without tags do. */
+    size_t plain = join(joined, mp3, len, 12, 0, 0);
+    size_t want = mp3_decode_buf(joined, plain, room, &ref, &ref_cut);
+    assert(ref && want > 11 * n && !ref_cut);
+    size_t tagged = join(joined, mp3, len, 12, 6 * 1024, 0);
+    got = mp3_decode_buf(joined, tagged, room, &pcm, &cut);
+    assert(pcm && got == want && !cut && !memcmp(pcm, ref, want * sizeof(int16_t)));
+    free(pcm);
+    free(ref);
+    /* 40 KB of zeros between two copies: the search stops at MP3_DECODE_JUNK_MAX, the second copy unread, cut.
+     * (minimp3 takes a frame followed by zeros only at the end of what it's given: each copy before a gap is
+     * short of its last frame, 384 samples here.) */
+    const size_t last = 384;
+    size_t gapped = join(joined, mp3, len, 2, 0, 40 * 1024);
+    got = mp3_decode_buf(joined, gapped, room, &pcm, &cut);
+    assert(pcm && cut && got == n - last);
+    free(pcm);
+    /* Six copies with 31 KB of zeros between: each gap is under MP3_DECODE_JUNK_MAX (the count starts again at
+     * every frame), but three of them pass MP3_DECODE_JUNK_TOTAL: three copies, cut. */
+    gapped = join(joined, mp3, len, 6, 0, 31 * 1024);
+    got = mp3_decode_buf(joined, gapped, room, &pcm, &cut);
+    assert(pcm && cut && got + 3 * last + 24 >= 3 * n && got <= 3 * n + 24);
+    free(pcm);
+    /* Ten bytes inside a frame's audio shaped like an ID3v2 header but with no real version (2.5.0): not a
+     * tag, so nothing is skipped and every frame decodes. */
+    memcpy(joined, mp3, len);
+    memcpy(joined + 2005, "ID3\x05\x00\x00\x00\x01\x00\x00", 10);
+    got = mp3_decode_buf(joined, len, room, &pcm, &cut);
+    assert(pcm && !cut && got == n);
+    free(pcm);
+    /* A v2.3 tag with the flag v2.4 uses for a footer: no footer, so nothing of the first frame is skipped. */
+    memcpy(joined, mp3, len);
+    joined[3] = 3;
+    joined[5] = 0x10;
+    got = mp3_decode_buf(joined, len, big, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* The file behind zeros that put its first frames across the first window's end: every sample, as without
+     * them. The ID3 tag is behind the zeros too, so it's searched, not skipped. */
+    static uint8_t padded[64 * 1024];
+    for (size_t zeros = MP3_DECODE_WINDOW - 400; zeros <= MP3_DECODE_WINDOW + 16; zeros++) {
+        memset(padded, 0, zeros);
+        memcpy(padded + zeros, mp3, len);
+        got = mp3_decode_buf(padded, zeros + len, big, &pcm, &cut);
+        assert(pcm && got == n && !memcmp(pcm, all, n * sizeof(int16_t)));
+        free(pcm);
+    }
+    /* Its first two frames alone (a 381-byte chime, tag included), likewise. */
+    const size_t chime = 45 + 192 + 144;
+    int16_t *alone;
+    size_t two = mp3_decode_buf(mp3, chime, big, &alone, &cut);
+    assert(alone && two > 0);
+    for (size_t zeros = MP3_DECODE_WINDOW - 600; zeros <= MP3_DECODE_WINDOW + 16; zeros++) {
+        memset(padded, 0, zeros);
+        memcpy(padded + zeros, mp3, chime);
+        got = mp3_decode_buf(padded, zeros + chime, big, &pcm, &cut);
+        assert(pcm && got == two && !memcmp(pcm, alone, two * sizeof(int16_t)));
+        free(pcm);
+    }
+    free(alone);
+    /* An ID3v2 tag larger than MP3_DECODE_JUNK_MAX (cover art) is skipped by its size, not searched. */
+    const size_t tag = 40 * 1024;
+    memcpy(padded, mp3, 10);
+    padded[6] = (uint8_t)(((tag - 10) >> 21) & 0x7f);
+    padded[7] = (uint8_t)(((tag - 10) >> 14) & 0x7f);
+    padded[8] = (uint8_t)(((tag - 10) >> 7) & 0x7f);
+    padded[9] = (uint8_t)((tag - 10) & 0x7f);
+    memcpy(padded + 10, mp3 + 10, 35);
+    memset(padded + 45, 0, tag - 45);
+    memcpy(padded + tag, mp3 + 45, len - 45);
+    got = mp3_decode_buf(padded, tag + len - 45, big, &pcm, &cut);
+    assert(pcm && got == n && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* The real file again, all its calls inside the window too. */
+    widest = 0;
+    got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
+    assert(pcm && got == n && widest <= MP3_DECODE_WINDOW);
+    free(pcm);
+    /* A deadline stops it between frames, cut (the fake clock moves 1 ms a look). */
+    got = mp3_decode_buf(mp3, len, big, &pcm, &cut, clock_us + 3000);
+    assert(pcm && got < n && cut);
+    free(pcm);
+    /* Out of memory, any of its four allocations: no buffer at all. */
+    for (fail_alloc = 1; fail_alloc <= 4; fail_alloc++) {
+        allocs = 0;
+        got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
+        assert(!pcm && !got);
+    }
+    free(all);
+    puts("mp3 decode: ok");
+    return 0;
+}
+'''
+        (out / 'decode.cpp').write_text(code)
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        sanitizers = sanitizer_flags('-fno-sanitize-recover=undefined')
+        steps = [
+            # minimp3's own decode_frame under another name, so the harness's wrapper sees every call.
+            [*cc, '-std=c11', '-O1', '-w', *sanitizers, '-Dmp3dec_decode_frame=real_mp3dec_decode_frame',
+             '-I', str(out / 'canary'),
+             '-c', str(ROOT / 'components/minimp3/src/minimp3.c'), '-o', str(out / 'minimp3.o')],
+            # The fake ESP_LOGI drops its arguments.
+            [*cxx, '-std=gnu++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-but-set-variable', *sanitizers,
+             '-I', str(ROOT / 'components/minimp3/include'),
+             str(out / 'decode.cpp'), str(out / 'minimp3.o'), '-o', str(out / 'decode')],
+        ]
+        for step in steps:
+            result = subprocess.run(step, capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'decode'
+
+    def test_the_8khz_frame_is_the_mixed_block_case(self):
+        # MPEG-2.5 (version bits 00), Layer III, 8 kb/s at 8 kHz, stereo; each channel's side info sets window
+        # switching, block type 2 (short) and the mixed-block flag.
+        frame = self.frame_8khz_mixed()
+        self.assertEqual((len(frame), frame[:4].hex()), (72, 'ffe31800'))
+        bits = ''.join(format(b, '08b') for b in frame[4:21])
+        at = 10
+        for _ in range(2):
+            at += 12 + 9 + 8 + 9
+            self.assertEqual(bits[at:at + 4], '1101')
+            at += 4 + 10 + 9 + 2
+
+    def test_cut_only_when_samples_are_left_out_8khz_refused_and_each_search_bounded(self):
+        # Also: test_reply.mp3 with an ID3v1 tag appended decodes to the same samples as without it.
+        result = subprocess.run([str(self.binary), str(ROOT / 'components/muse/test_reply.mp3'),
+                                 str(self.files / '8khz.mp3'), str(self.files / 'headers.mp3'),
+                                 str(self.files / 'headers8k.mp3')],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('mp3 decode: ok', result.stdout)

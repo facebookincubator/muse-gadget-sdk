@@ -40,6 +40,7 @@ set(GADGET_SRCS
     "ota.c"
     "image_fetch.c"
     "session_image.c"
+    "sound_play.c"
     "mg_face.c"
     "mg_face_core.c"
     "mg_face_jpeg.c"

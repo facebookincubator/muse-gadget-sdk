@@ -2473,6 +2473,16 @@ static char *build_register_json(void) {
     }
 #endif
 
+#if CONFIG_MUSE_SOUND_PLAY
+    {
+        cJSON *sound_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(sound_required, "path", string_param("e.g. workspace/chime.mp3"));
+        add_command(commands, "sound.play",
+                    "Plays an MP3 saved on this VM on the speaker (max 512 KB, cut at 30 s). Success means queued.",
+                    sound_required, nullptr);
+        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sound.play"), "timeout_ms", 60000);
+    }
+#endif
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_advertise(commands);   // app.run and app.stop
 #endif

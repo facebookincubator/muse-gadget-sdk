@@ -2813,6 +2813,38 @@ static void test_stream(void)
     write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
     CHECK(note_is(-1, MG_CH_CONTROL, "19 1d 01 0400") && !mg_play_active(&pl));
     mg_proto_claim_audio(&p, false);
+    /* A sound that waits for the client (mg_proto_claim_audio_idle): never claimed over an open stream, which
+     * goes on untouched; claimed once none is open, and a start then is busy. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    clear_notes();
+    CHECK(!mg_proto_claim_audio_idle(&p) && !nnotes && mg_play_active(&pl) && !p.audio_claimed);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    CHECK(!mg_play_active(&pl));
+    clear_notes();
+    CHECK(mg_proto_claim_audio_idle(&p) && !nnotes && p.audio_claimed);
+    /* A reply starting under it is taken (buffer_update, not busy) and held, and says so for the sound to stop;
+     * the release lets it play. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    CHECK(nnotes == 1 && notes[0].d[0] == 0x1d && notes[0].d[1] == 0x05 && mg_play_active(&pl));
+    CHECK(p.audio_paused && mg_proto_play_held(&p) && mg_proto_sound_yield_owed(&p));
+    mg_proto_claim_audio(&p, false);
+    CHECK(!p.audio_paused && !mg_proto_play_held(&p) && !mg_proto_sound_yield_owed(&p) && mg_play_active(&pl));
+    /* A bench sound's claim (mg_proto_claim_audio) still refuses a start: busy. */
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    mg_proto_claim_audio(&p, true);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    CHECK(note_is(-1, MG_CH_CONTROL, "19 1d 01 0400") && !mg_play_active(&pl) && !mg_proto_sound_yield_owed(&p));
+    mg_proto_claim_audio(&p, false);
+    /* Stopped (drop) with the playback task still writing its last chunk and tail: not claimed until it's done. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    pl.writing = true;
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    CHECK(!mg_play_active(&pl));
+    CHECK(!mg_proto_claim_audio_idle(&p) && !p.audio_claimed);
+    pl.writing = false;
+    CHECK(mg_proto_claim_audio_idle(&p) && p.audio_claimed);
+    mg_proto_claim_audio(&p, false);
     /* A push-to-talk turn: a playing stream ends (drop), but a start during
      * the turn is taken (buffer_update, not busy) and waits; the throughput
      * test is refused meanwhile. */
@@ -5378,6 +5410,61 @@ static void test_reply_stream(void)
  * A chirp (or any sound of the device's) during a call's reply pauses the call's one stream and resumes it
  * after: no stop_streaming, no flush, nothing lost; Data during the sound is kept, and a start_streaming
  * then is taken and waits the same way. Outside a call the sound still ends a reply (test_stream). */
+/* A sound that gives way (mg_proto_claim_audio_idle): a reply held for it that ends without playing (stop
+ * drop, stop keep with nothing buffered, a replacing start's end, a disconnect) leaves nothing owed, so the
+ * sound isn't stopped for a reply that's gone. */
+static void test_sound_yield_ends_with_the_reply(void)
+{
+    static mg_play_t pl;
+    mg_play_init(&pl, 16384);
+    mg_proto_config_t cfg = { .play = &pl };
+    mg_proto_ops_t ops = base_ops();
+    ops.play_kick = f_kick;
+    static mg_proto_t p;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    CHECK(mg_proto_claim_audio_idle(&p) && p.audio_claimed && mg_proto_speaker_claimed(&p));
+    for (int how = 0; how < 3; how++) {
+        write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+        CHECK(mg_play_active(&pl) && mg_proto_sound_yield_owed(&p));
+        if (how == 0) write_hex(&p, MG_CH_CONTROL, "1d 03 01");   /* stop, drop */
+        if (how == 1) write_hex(&p, MG_CH_CONTROL, "1d 03 00");   /* stop, keep: nothing buffered */
+        if (how == 2) {
+            mg_proto_disconnect(&p);
+            CHECK(!mg_play_active(&pl) && !p.audio_paused && !mg_proto_sound_yield_owed(&p));
+            mg_proto_connect(&p);
+            mg_proto_set_mtu(&p, 247);
+            mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+            mg_proto_subscribe(&p, MG_CH_DATA, true);
+        }
+        CHECK(!p.audio_paused && !mg_proto_sound_yield_owed(&p) && p.audio_claimed);
+        if (pl.state == MG_PLAY_DONE) mg_proto_stream_finished(&p);
+        CHECK(!mg_play_active(&pl));
+    }
+    /* Kept with audio buffered, it still wants to play: owed until the sound lets it. */
+    static uint8_t sbc[600];
+    size_t n = sbc_frames(sbc, sizeof(sbc));
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    mg_proto_write(&p, MG_CH_DATA, sbc, n);
+    CHECK(pl.len > 0);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 00");
+    CHECK(pl.state == MG_PLAY_DRAINING && mg_proto_sound_yield_owed(&p));
+    mg_proto_claim_audio(&p, false);
+    CHECK(!mg_proto_sound_yield_owed(&p) && !mg_proto_play_held(&p) && !mg_proto_speaker_claimed(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");   /* the draining reply above goes first */
+    /* An OTA's media stop (mg_ble.c's smp_media_stop: stop, DONE, finished) under a held reply owes nothing either. */
+    CHECK(mg_proto_claim_audio_idle(&p));
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 01");
+    mg_proto_write(&p, MG_CH_DATA, sbc, n);
+    mg_play_stop(&pl, false);
+    pl.state = MG_PLAY_DONE;
+    mg_proto_stream_finished(&p);
+    CHECK(!mg_play_active(&pl) && !p.audio_paused && !mg_proto_sound_yield_owed(&p) && p.audio_claimed);
+}
+
 static void test_own_sound_in_call(void)
 {
     static mg_play_t pl;
@@ -9529,6 +9616,7 @@ int main(int argc, char **argv)
     test_live_call();
     test_reply_stream();
     test_own_sound_in_call();
+    test_sound_yield_ends_with_the_reply();
     test_barge_pause();
     test_subtitles();
     test_replies_keep_order_behind_kept_answers();
