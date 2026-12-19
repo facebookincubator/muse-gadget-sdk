@@ -76,6 +76,13 @@ static const uint8_t PKG_IV[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', 
 #define STEP 4096u                 /* package bytes per verify step */
 #define STEPS_PER_SERVICE 4
 #define CARRY (sizeof(mg_bk_image_id_t) - 1)
+/* The writer's pause after each sector it stores, ms. A sector's flash work is a burst of synchronous requests to the
+ * CP's flash server: the AP's flash client sends every read and program as 512-byte requests (flash_client.c), each
+ * served with the CP's scheduler suspended, and an erase also parks CPU1. The vendor's AP-to-CP IPC heartbeat shares
+ * that channel, and the CP asserts after 6 s without one. Bursts back to back for a whole download are the likely
+ * cause of the heartbeat timeouts seen on long forced ota.url downloads; the pause leaves the channel and both cores
+ * to the heartbeat between sectors, about 1 s over a 2 MB package. */
+#define SECTOR_PAUSE_MS 2u
 
 typedef struct {
 	z_stream z;
@@ -151,7 +158,7 @@ static int g_program(uint32_t a, const uint8_t *p, uint32_t n)
 	if (mg_bk_ota_port_program(a, p, n)) {
 		return MG_SMP_EUNKNOWN;
 	}
-	uint8_t back[512];   /* the flash driver's IPC read size */
+	uint8_t back[512];   /* the flash client's request size (flash_ipc.h): a longer read goes out in these anyway */
 	for (uint32_t i = 0; i < n; i += sizeof(back)) {
 		uint32_t k = n - i < sizeof(back) ? n - i : sizeof(back);
 		if (mg_bk_ota_port_read(a + i, back, k) || memcmp(back, p + i, k)) {
@@ -162,7 +169,8 @@ static int g_program(uint32_t a, const uint8_t *p, uint32_t n)
 	return MG_SMP_EOK;
 }
 
-/* Erases a sector unless it already reads erased. */
+/* Erases a sector unless it already reads erased: one request's worth at a time, so a sector holding data is found
+ * at its first one. */
 static int g_clean(uint32_t a)
 {
 	uint8_t b[512];
@@ -441,7 +449,8 @@ static int be_begin(void *ctx, uint32_t payload_len, uint32_t *resume_off)
 }
 
 /* One received sector to flash: erased unless it reads erased, programmed, read back; a mismatch gets one more erase
- * and program (sector erases only: on this flash a 64 KiB block erase can leave sectors unerased). */
+ * and program (sector erases only: on this flash a 64 KiB block erase can leave sectors unerased). Then the pause
+ * (SECTOR_PAUSE_MS), so no two sectors' requests run back to back. */
 static int store_sector(eng_t *e, uint32_t a, uint32_t n)
 {
 	int rc = g_clean(a);
@@ -460,6 +469,7 @@ static int store_sector(eng_t *e, uint32_t a, uint32_t n)
 	if (!rc && e->got == e->len && e->rewrites) {
 		logf_("ota: stored, %u sectors written twice", e->rewrites);
 	}
+	mg_bk_ota_port_pause(SECTOR_PAUSE_MS);
 	return rc;
 }
 

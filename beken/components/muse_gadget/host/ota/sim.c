@@ -119,8 +119,36 @@ static bool engine_range(uint32_t a, uint32_t n)
 }
 
 /* ---- the engine's port ---- */
+/* The requests the board's flash client sends for each call (flash_client.c: every read and program in 512-byte
+ * requests), and the writer's pauses. */
+static sim_req_t s_req;
+
+static unsigned requests(uint32_t n)
+{
+	return (n + 511) / 512;
+}
+
+void sim_req_reset(void)
+{
+	memset(&s_req, 0, sizeof(s_req));
+}
+
+sim_req_t sim_req(void)
+{
+	return s_req;
+}
+
+void mg_bk_ota_port_pause(uint32_t ms)
+{
+	s_req.pauses++;
+	s_req.pause_ms += ms;
+	s_req.last_pause = true;
+}
+
 int mg_bk_ota_port_read(uint32_t addr, void *buf, uint32_t n)
 {
+	s_req.reads += requests(n);
+	s_req.last_pause = false;
 	if (s_dead || addr >= SIM_FLASH_SIZE || n > SIM_FLASH_SIZE - addr) {
 		return -1;
 	}
@@ -144,6 +172,8 @@ static uint8_t rnd8(void)
 
 int mg_bk_ota_port_erase(uint32_t addr)
 {
+	s_req.erases++;
+	s_req.last_pause = false;
 	if (s_dead || mg_bk_ota_claim_stale(sim_claim_held, sim_claim_gen, sim_owner_gen)) {
 		return -1;
 	}
@@ -169,6 +199,8 @@ int mg_bk_ota_port_erase(uint32_t addr)
 int mg_bk_ota_port_program(uint32_t addr, const void *buf, uint32_t n)
 {
 	const uint8_t *p = buf;
+	s_req.programs += requests(n);
+	s_req.last_pause = false;
 	if (s_dead || mg_bk_ota_claim_stale(sim_claim_held, sim_claim_gen, sim_owner_gen)) {
 		return -1;
 	}
