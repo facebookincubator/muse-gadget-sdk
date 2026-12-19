@@ -3478,6 +3478,10 @@ static void build_volume_hint(void)
     lv_obj_add_flag(s_volume_hint, LV_OBJ_FLAG_HIDDEN);
 }
 
+#if CONFIG_MUSE_WIFI_PORTAL
+static void on_settings_prompt_frame(lv_event_t *e);   /* a Settings page's prompt: below */
+#endif
+
 static void build_overlays(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -3679,6 +3683,11 @@ static void build_overlays(void)
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#if CONFIG_MUSE_WIFI_PORTAL
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_RENDER_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_ui_init();   /* Live call subtitles: their band, below the ring */
 #endif
@@ -4640,6 +4649,77 @@ bool muse_ui_card_shown(void)
 {
     return atomic_load(&s_card_shown);
 }
+
+#if CONFIG_MUSE_WIFI_PORTAL
+bool muse_ui_touch_confirms(uint32_t *up_seq)
+{
+    /* As on_pair_ok's touch-down: a finger's counts from where it was last read lifted, a bench press (only where
+     * injected touches confirm) from the showing now once the touch has been read under it. */
+    *up_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
+    return touch_confirms();
+}
+
+bool muse_ui_settings_prompt_covered(void)
+{
+    /* As the setup prompt's (update_chrome): the screen dark, the video view, a subtitle band, or a card over it. */
+    bool covered = muse_state_asleep() || atomic_load(&s_card_shown);
+#if CONFIG_MUSE_VIDEO
+    covered |= muse_video_is_open();
+#endif
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    covered |= muse_subs_band_drawn();
+#endif
+    return covered;
+}
+
+/* A Settings page's prompt (muse_ui_settings_prompt_ask): the setup prompt's frame rule (on_prompt_frame), on a frame
+ * of the whole screen, kept apart here after the last assert so builds without it compile this file as before. */
+static prompt_frame_t s_settings_frame;
+static uint32_t s_settings_faults, s_settings_scans;
+static void (*s_settings_shown)(uint32_t seq);
+
+void muse_ui_settings_prompt_ask(void (*shown)(uint32_t seq))
+{
+    s_settings_shown = shown;
+    s_settings_frame = shown ? PROMPT_FRAME_ASKED : PROMPT_FRAME_NONE;
+    s_settings_faults = muse_display_faults();
+    if (shown) {
+        lv_obj_invalidate(lv_screen_active());   /* a frame with the prompt in it */
+    }
+}
+
+static void on_settings_prompt_frame(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_RENDER_READY && s_settings_frame == PROMPT_FRAME_ASKED) {
+        s_settings_frame = PROMPT_FRAME_SENT;
+        (void)muse_display_scans(&s_settings_scans);
+    } else if (code == LV_EVENT_REFR_READY && s_settings_frame == PROMPT_FRAME_SENT) {
+        s_settings_frame = PROMPT_FRAME_SENDING_NEXT;
+        lv_obj_invalidate(lv_screen_active());   /* the next refresh, which draws only once the panel has the last */
+    } else if (code == LV_EVENT_FLUSH_WAIT_FINISH && s_settings_frame == PROMPT_FRAME_SENDING_NEXT) {
+        s_settings_frame = PROMPT_FRAME_ON_PANEL;
+    } else if (code == LV_EVENT_REFR_READY && s_settings_frame == PROMPT_FRAME_ON_PANEL) {
+        if (muse_display_faults() != s_settings_faults) {
+            muse_ui_settings_prompt_ask(s_settings_shown);   /* a transfer was given up: maybe not on the panel */
+            return;
+        }
+        uint32_t scans;
+        if (muse_display_scans(&scans) && scans - s_settings_scans < 2) {
+            lv_obj_invalidate(lv_screen_active());   /* a scanned frame buffer: not yet a whole scan since */
+            return;
+        }
+        void (*shown)(uint32_t) = s_settings_shown;
+        s_settings_frame = PROMPT_FRAME_NONE;
+        s_settings_shown = NULL;
+        if (shown && !muse_ui_settings_prompt_covered()) {
+            /* On the panel: a showing counted with the setup prompt's, the keys and the touch read under it (that
+             * prompt, if one waits under a card, keeps its own arming). */
+            shown(muse_link_showing_add());
+        }
+    }
+}
+#endif
 
 #if LV_USE_SNAPSHOT
 static volatile int s_bench_page = -1;

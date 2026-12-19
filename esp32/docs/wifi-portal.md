@@ -16,7 +16,10 @@ screen and a browser with JavaScript. You can still use the gadget keyboard.
    and enter the name exactly. Enter the network password on your phone.
 4. Tap **Send to gadget**. The hotspot closes. Check the network name and
    password status on the gadget. Tap **Join network** within one minute to
-   approve it, or use **Back** to discard the request.
+   approve it, or use **Back** to discard the request. Only a finger on the
+   gadget's screen approves it, with a tap that starts after **Join network**
+   appears. A touch already on the screen, a scripted or Bluetooth press, or
+   a tap while another prompt covers the screen approves nothing.
 5. Allow up to 20 seconds for the connection. **Connected and saved** means
    the gadget joined and obtained an IP address. Check **Online** separately
    for the Muse connection.
@@ -56,8 +59,9 @@ python3 tests/test_wifi_portal.py
 ```
 
 The host tests use a C compiler and Node.js. They cover the embedded page,
-DNS and fragmented HTTP on loopback, confirmation and expiry, and a
-12-second join with display sleep set to 10 seconds. For a device check,
+DNS and fragmented HTTP on loopback, confirmation and expiry, which taps
+approve a network, a 12-second join with display sleep set to 10 seconds,
+and keeping the joined network after an earlier failed join. For a device check,
 leave the QR code untouched for over 30 seconds, send a network and check
 that the gadget waits for approval. Confirm it and check the result.
 Repeat with Back and with a wrong password to check recovery.

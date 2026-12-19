@@ -237,6 +237,11 @@ static muse_portal_state_t s_phone_state;
 static unsigned s_phone_left;
 static bool s_phone_started;
 static lv_obj_t *s_phone_timer;
+/* The proposal the page asks about (muse_portal_view_t.proposal), whether its Join is on show for it (a showing
+ * reported, muse_portal_shown) or asked to be (muse_ui_settings_prompt_ask), and Join's touch under way: down as one
+ * that may approve, where it was last seen up, on which proposal (on_phone_confirm). */
+static uint32_t s_phone_proposal, s_join_seq, s_join_proposal;
+static bool s_phone_on_show, s_phone_asked, s_join_down;
 #endif
 static char s_proxy_ssid[MUSE_SSID_MAX + 1];
 static network_proxy_config_t s_proxy_edit;
@@ -1395,10 +1400,70 @@ static const char *phone_message(muse_portal_state_t state)
     }
 }
 
+/* Join takes a tap, as a setup prompt's Confirm does (muse_ui.c on_pair_ok): a finger on the panel that went down
+ * on it and lifts on it, never a bench press, a Nordic UART line's or the cable mirror's (on a release build), and only
+ * if it went down after this proposal's Join was on show (muse_portal_confirm). */
 static void on_phone_confirm(lv_event_t *e)
 {
-    (void)e;
-    muse_portal_confirm();
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_join_down = muse_ui_touch_confirms(&s_join_seq);
+        s_join_proposal = s_phone_proposal;
+        if (!s_join_down) {
+            ESP_LOGW("muse_settings_ui", "phone setup: a real press is needed");
+        }
+        return;
+    }
+    bool down = s_join_down;
+    s_join_down = false;
+    uint32_t seq;
+    if (code != LV_EVENT_CLICKED || !down || !muse_ui_touch_confirms(&seq)) {
+        return;   /* PRESS_LOST, or not a real touch's tap */
+    }
+    lv_point_t pt;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) {
+        return;
+    }
+    lv_indev_get_point(indev, &pt);
+    if (!lv_obj_hit_test(lv_event_get_current_target(e), &pt)) {
+        return;   /* let go off the control: no tap */
+    }
+    if (muse_ui_settings_prompt_covered() || !muse_portal_confirm(s_join_proposal, s_join_seq)) {
+        ESP_LOGI("muse_settings_ui", "phone setup: a press that began before Join was on show approves nothing");
+    }
+}
+
+/* Join is on the panel for the proposal the page shows, as of showing seq (muse_ui_settings_prompt_ask). */
+static void on_phone_join_shown(uint32_t seq)
+{
+    s_phone_asked = false;
+    if (s_current != s_portal || s_phone_state != PORTAL_CONFIRM) {
+        return;
+    }
+    s_phone_on_show = true;
+    muse_portal_shown(s_phone_proposal, seq);
+}
+
+/* While the page asks: Join arms once it's on the panel, and disarms while anything covers it (a press then, or one
+ * that went down before it showed again, approves nothing). */
+static void sync_phone_join(void)
+{
+    if (s_phone_state != PORTAL_CONFIRM) {
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);
+        }
+        s_phone_on_show = s_phone_asked = false;
+    } else if (muse_ui_settings_prompt_covered()) {
+        if (s_phone_on_show || s_phone_asked) {
+            muse_portal_shown(s_phone_proposal, 0);
+            muse_ui_settings_prompt_ask(NULL);
+            s_phone_on_show = s_phone_asked = false;
+        }
+    } else if (!s_phone_on_show && !s_phone_asked) {
+        s_phone_asked = true;
+        muse_ui_settings_prompt_ask(on_phone_join_shown);
+    }
 }
 
 static void tick_phone(void)
@@ -1409,11 +1474,18 @@ static void tick_phone(void)
     // Input is on the phone. Reset the independent 30-second LVGL menu
     // timer while setting up, and once on completion to show the result.
     // The hotspot has its own fixed deadline and Back still cancels it.
-    if (v.state != s_phone_state || muse_portal_active()) lv_display_trigger_activity(lv_display_get_default());
-    if (v.state != s_phone_state) {
+    // Another proposal asking is a new page too: Join is for the one it shows.
+    bool changed = v.state != s_phone_state || (v.state == PORTAL_CONFIRM && v.proposal != s_phone_proposal);
+    if (changed || muse_portal_active()) lv_display_trigger_activity(lv_display_get_default());
+    if (changed) {
         s_phone_state = v.state;
         lv_obj_clean(s_phone_list);
         s_phone_timer = NULL;
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);   /* the last proposal's Join, if still waiting for its frame */
+        }
+        s_phone_on_show = s_phone_asked = s_join_down = false;
+        s_phone_proposal = v.state == PORTAL_CONFIRM ? v.proposal : 0;
         if (v.state == PORTAL_READY && v.key[0]) {
             s_phone_timer = note(s_phone_list, "");
             s_phone_left = UINT32_MAX;
@@ -1435,7 +1507,9 @@ static void tick_phone(void)
             note(s_phone_list, "Join this Wi-Fi network?");
             note(s_phone_list, v.ssid);
             note(s_phone_list, v.has_password ? "Password supplied" : "No password");
-            button(s_phone_list, "Join network", COLOR_ACCENT, on_phone_confirm, NULL);
+            lv_obj_t *join = button(s_phone_list, "Join network", COLOR_ACCENT, on_phone_confirm, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESSED, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESS_LOST, NULL);
             note(s_phone_list, "Back to cancel");
             s_phone_timer = note(s_phone_list, "");
             s_phone_left = UINT32_MAX;
@@ -1443,6 +1517,7 @@ static void tick_phone(void)
             note(s_phone_list, phone_message(v.state));
         }
     }
+    sync_phone_join();
     // From the tap to the result the display stays awake, whatever its sleep
     // setting: a setup queued behind the keeper's join, its scan, the QR,
     // the confirmation and the join (asleep, the keeper takes it as cancelled).
@@ -1472,6 +1547,8 @@ static void on_phone_portal(lv_event_t *e)
     lv_obj_set_style_pad_row(s_phone_list, 6, 0);
     s_phone_state = PORTAL_IDLE;
     s_phone_timer = NULL;
+    muse_ui_settings_prompt_ask(NULL);
+    s_phone_on_show = s_phone_asked = s_join_down = false;
     show(s_portal);
     s_phone_started = muse_settings_wifi_on() && muse_portal_start();
     if (!s_phone_started) {

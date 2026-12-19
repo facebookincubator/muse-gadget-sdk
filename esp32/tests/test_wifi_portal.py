@@ -127,6 +127,26 @@ class PortalTest(unittest.TestCase):
                 run = subprocess.run([folder / "keeper", str(case)], capture_output=True, text=True, timeout=5)
                 self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_join_arms_once_on_the_panel_for_a_finger_only(self):
+        folder = self.exe.parent
+        muse = SRC.parent / "components/muse"
+        ui = (muse / "muse_ui.c").read_text()
+        frame_type = ui[ui.index("typedef enum {\n    PROMPT_FRAME_NONE"):ui.index("} prompt_frame_t;") + 17]
+        (folder / "settings_prompt_under_test.c").write_text("\n".join([
+            frame_type,
+            function_source(ui, "static bool touch_real("),
+            function_source(ui, "static bool touch_confirms("),
+            function_source(ui, "bool muse_ui_touch_confirms("),
+            function_source(ui, "bool muse_ui_settings_prompt_covered("),
+            ui[ui.index("static prompt_frame_t s_settings_frame;"):ui.index("void muse_ui_settings_prompt_ask(")],
+            function_source(ui, "void muse_ui_settings_prompt_ask("),
+            function_source(ui, "static void on_settings_prompt_frame(lv_event_t *e)\n{"),
+        ]))
+        subprocess.run([*CC, "-std=gnu11", "-Wall", "-Werror",
+                        *sanitizer_flags("-fno-sanitize-recover=all"),
+                        "-I", folder, HERE / "portal_frame_fixture.c", "-o", folder / "frame"], check=True)
+        subprocess.run([folder / "frame"], check=True, timeout=5)
+
     def test_phone_timer_outlives_idle_menu(self):
         folder = self.exe.parent
         muse = SRC.parent / "components/muse"
@@ -141,9 +161,12 @@ class PortalTest(unittest.TestCase):
             function_source(radio, "bool muse_portal_active("),
             function_source(radio, "void muse_portal_view("),
             function_source(radio, "static void request_confirmation("),
-            function_source(radio, "void muse_portal_confirm("),
+            function_source(radio, "void muse_portal_shown("),
+            function_source(radio, "bool muse_portal_confirm("),
             function_source(radio, "static muse_portal_state_t await_confirmation("),
             function_source(settings, "static void on_phone_confirm("),
+            function_source(settings, "static void on_phone_join_shown("),
+            function_source(settings, "static void sync_phone_join("),
             function_source(settings, "static const char *phone_message("),
             function_source(settings, "static void tick_phone("),
             function_source(radio, "static muse_portal_state_t serve("),

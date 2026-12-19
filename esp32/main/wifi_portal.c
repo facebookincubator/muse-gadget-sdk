@@ -25,6 +25,8 @@ static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static muse_portal_view_t view;
 static int64_t expires;
 static bool cancelled;
+static uint32_t proposals;   // the phone's proposals, counted: view.proposal is the one asking
+static uint32_t shown_seq;   // the showing view.proposal came on show as of (muse_portal_shown); 0: not on show
 
 typedef struct {
     portal_server_t server;
@@ -95,6 +97,7 @@ static void publish(muse_portal_state_t state) {
     portENTER_CRITICAL(&lock);
     memset(&view, 0, sizeof(view));
     view.state = state;
+    shown_seq = 0;
     portEXIT_CRITICAL(&lock);
 }
 
@@ -158,22 +161,35 @@ static bool ready(esp_netif_t *ap, session_t *s) {
     return ok && portal_listen(&s->server, PORTAL_IP, 80, 53);
 }
 
-// The phone may propose a network. Only a tap on the gadget can approve it.
+// The phone may propose a network. Only a tap on the gadget can approve it: a finger on the panel that went down
+// after this proposal's Join was on show (muse_portal_confirm).
 static void request_confirmation(const portal_join_t *join) {
     portENTER_CRITICAL(&lock);
     memset(&view, 0, sizeof(view));
     memcpy(view.ssid, join->ssid, sizeof(view.ssid));
     view.has_password = join->password[0] != 0;
     expires = esp_timer_get_time() + 60 * 1000000LL;
+    view.proposal = ++proposals ? proposals : ++proposals;
+    shown_seq = 0;
     view.state = PORTAL_CONFIRM;
     portEXIT_CRITICAL(&lock);
 }
 
-void muse_portal_confirm(void) {
+void muse_portal_shown(uint32_t proposal, uint32_t seq) {
     portENTER_CRITICAL(&lock);
-    if (!cancelled && view.state == PORTAL_CONFIRM && esp_timer_get_time() < expires)
-        view.state = PORTAL_JOIN;
+    if (view.state == PORTAL_CONFIRM && proposal == view.proposal) shown_seq = seq;
     portEXIT_CRITICAL(&lock);
+}
+
+bool muse_portal_confirm(uint32_t proposal, uint32_t up_seq) {
+    portENTER_CRITICAL(&lock);
+    // Showings count up (muse_link_prompt_seq): a touch last seen up at an earlier one went down before this was on
+    // show, or while it was covered.
+    bool approved = !cancelled && view.state == PORTAL_CONFIRM && esp_timer_get_time() < expires &&
+                    proposal == view.proposal && shown_seq && (int32_t)(up_seq - shown_seq) >= 0;
+    if (approved) view.state = PORTAL_JOIN;
+    portEXIT_CRITICAL(&lock);
+    return approved;
 }
 
 static muse_portal_state_t await_confirmation(void) {
