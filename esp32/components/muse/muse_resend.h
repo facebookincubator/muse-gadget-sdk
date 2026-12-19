@@ -23,7 +23,8 @@
  * notes in PSRAM and sends them, and muse_chat_session.cpp says how each
  * try failed.
  *
- * POST /chat/stream has no idempotency key, so a note is sent again only
+ * A chat turn (POST /api/gadget/chat/messages, or POST /chat/stream on the
+ * device session over BLE) has no idempotency key, so a note is sent again only
  * when Muse can't have it: its body never ended, or Muse answered with an
  * error that isn't a refusal. A note that went up whole and was never
  * acknowledged may be in the chat already, and isn't sent twice.

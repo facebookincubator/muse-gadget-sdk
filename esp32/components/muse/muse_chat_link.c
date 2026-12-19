@@ -18,8 +18,12 @@
  * Muse chat turns on boards without PSRAM (CONFIG_MUSE_VOICE_SESSION=n). There's no room
  * for a second TLS and Noise connection or for MP3 decoding, so turns ride
  * Home Link's own session (muse_link_req_*) and replies are text only:
- * A live POST /chat/subscribe receives NDJSON replies while POST /chat/stream
- * uploads the note. Both use the existing device token and Link connection.
+ * a live GET /api/gadget/chat/events receives NDJSON replies while
+ * POST /api/gadget/chat/messages uploads the note, on the VM's Gadget API.
+ * On the device session over BLE (MUSE_LINK_GADGET_API false) they're the
+ * daemon's POST /chat/subscribe and POST /chat/stream, as the phone's relay
+ * passes on requests to the daemon only. Both use the existing device token
+ * and Link connection.
  * Lines are parsed without cJSON; bounded buffers keep internal RAM use small.
  */
 #include "muse_chat.h"
@@ -47,6 +51,17 @@
 #endif
 
 static const char *TAG = "muse_chat_link";
+
+/* The turn's two requests on Link's session (above). */
+#if MUSE_LINK_GADGET_API
+#define CHAT_SEND_PATH MUSE_GADGET_CHAT_PATH
+#define CHAT_EVENTS_VERB "GET"
+#define CHAT_EVENTS_PATH "/api/gadget/chat/events"
+#else
+#define CHAT_SEND_PATH "/chat/stream"
+#define CHAT_EVENTS_VERB "POST"
+#define CHAT_EVENTS_PATH "/chat/subscribe"
+#endif
 
 #define MIC_RATE 16000
 #define STAGE_BYTES 1536                /* PCM per body chunk: 2 KB of base64, 48 ms */
@@ -591,6 +606,9 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
     return true;
 }
 
+/* A line of the subscription: the daemon's {"type":"event","event":...,"payload":{...}}, or the Gadget API's flat
+ * record ({"event":...,"seq":...,"message_id":...,"text":...}), whose first, {"event":"subscribed"}, says only that
+ * it's live. */
 static bool parse_event(const char *data, size_t len)
 {
     scan_t scan = { data, data + len }, payload = {0};
@@ -598,7 +616,9 @@ static bool parse_event(const char *data, size_t len)
     s_row.ready = true;
     if (!parse_row(&scan, &s_row, &payload)) return false;
     skip_ws(&scan);
-    if (scan.p != scan.end || strcmp(s_row.type, "event")) return false;
+    if (scan.p != scan.end) return false;
+    if (!s_row.type[0] && !payload.p) return s_row.event[0] && strcmp(s_row.event, "subscribed");
+    if (strcmp(s_row.type, "event")) return false;
     return !payload.p || parse_row(&payload, &s_row, NULL);
 }
 
@@ -909,7 +929,9 @@ static bool request(int slot, const char *verb, const char *path, bool json, boo
     }
     uintptr_t token = (uintptr_t)rx->gen << 1 | slot;
     xSemaphoreGive(s_rx_lock);
-    s_stream[slot] = muse_link_req_open(verb, path, headers, end_body, on_frame, (void *)token);
+    s_stream[slot] = MUSE_LINK_GADGET_API ? muse_link_req_open_gadget_api(verb, path, headers, end_body, on_frame,
+                                                                          (void *)token)
+                                          : muse_link_req_open(verb, path, headers, end_body, on_frame, (void *)token);
     return s_stream[slot] != 0;
 }
 
@@ -984,7 +1006,7 @@ static void on_ack(void)
 {
     rx_t *rx = &s_rx[RX_NOTE];
     if (rx->status != 200 || rx->overflow) {
-        ESP_LOGW(TAG, "chat/stream: %d", rx->status);
+        ESP_LOGW(TAG, "chat send: %d", rx->status);
         fail(rx->status == MUSE_LINK_REQ_TOO_LARGE ? TOO_LONG
              : rx->status < 0 ? "LOST CONNECTION TO MUSE" : "MUSE DIDN'T TAKE IT");
         return;
@@ -997,7 +1019,7 @@ static void on_ack(void)
     strlcpy(s_turn.parent_id, parent ? parent : "", sizeof(s_turn.parent_id));
     cJSON_Delete(root);
     if (!s_turn.note_id[0]) {
-        ESP_LOGW(TAG, "chat/stream ack without a message id");
+        ESP_LOGW(TAG, "chat ack without a message id");
         fail("MUSE DIDN'T TAKE IT");
         return;
     }
@@ -1377,9 +1399,15 @@ void muse_chat_turn_begin(void)
         fail("OUT OF MEMORY");
         return;
     }
-    char head[MUSE_NOTE_HEAD_MAX];   /* names the node (muse_chat_priv.h) */
+    char head[MUSE_NOTE_HEAD_MAX];   /* the daemon's names the node (muse_chat_priv.h) */
     size_t head_len = muse_note_head(head, sizeof(head), muse_chat_node_id());
-    if (!head_len || !request(RX_NOTE, "POST", "/chat/stream", true, false)
+#if MUSE_LINK_GADGET_API
+    if (head_len) {   /* a gadget set up for a node only; the connection names it */
+        head_len = sizeof(MUSE_GADGET_NOTE_HEAD) - 1;
+        memcpy(head, MUSE_GADGET_NOTE_HEAD, head_len);
+    }
+#endif
+    if (!head_len || !request(RX_NOTE, "POST", CHAT_SEND_PATH, true, false)
         || !muse_link_req_send(s_stream[RX_NOTE], head, head_len, false, SEND_WAIT_MS)) {
         fail("CAN'T REACH MUSE");
         return;
@@ -1417,8 +1445,10 @@ void muse_chat_turn_end(void)
     }
     /* Subscribe only after recording: keep inbound reply traffic out of the
      * real-time audio upload. Queue it before the note's final body chunk. */
-    if (!request(RX_SUB, "POST", "/chat/subscribe", true, false)
-        || !muse_link_req_send(s_stream[RX_SUB], "{}", 2, true, SEND_WAIT_MS)) {
+    bool events = MUSE_LINK_GADGET_API ? request(RX_SUB, CHAT_EVENTS_VERB, CHAT_EVENTS_PATH, false, true)
+                                       : request(RX_SUB, CHAT_EVENTS_VERB, CHAT_EVENTS_PATH, true, false) &&
+                                             muse_link_req_send(s_stream[RX_SUB], "{}", 2, true, SEND_WAIT_MS);
+    if (!events) {
         fail("CAN'T SUBSCRIBE TO MUSE");
         return;
     }

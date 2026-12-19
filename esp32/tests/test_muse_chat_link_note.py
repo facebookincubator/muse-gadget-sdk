@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_muse_voice_note import (  # noqa: E402
-    ENV, MUSE, ROOT, SANITIZE, NoteRequestAssertions, parse_run, pcm_bytes)
+    DAEMON_HEAD, ENV, MUSE, ROOT, SANITIZE, NoteRequestAssertions, parse_run, pcm_bytes)
 from host_cjson import cjson_dir, cjson_source  # noqa: E402
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
@@ -88,20 +88,35 @@ static bool muse_link_req_ready(void) { return true; }
 #define MUSE_LINK_REQ_TOO_LARGE (-2)   /* muse_link.h */
 void muse_state_page(const char *text, int *cols, int *lines) { (void)text; *cols = 16; *lines = 2; }
 
-/* The note's request: everything sent on /chat/stream, chunk by chunk. */
+/* The note's request: everything sent on POST /api/gadget/chat/messages (/chat/stream on the device session
+ * over BLE: MUSE_LINK_GADGET_API 0), chunk by chunk. */
 typedef void (*frame_fn)(void *, int, const uint8_t *, size_t, bool);
 static int64_t note_id, next_id = 100;
 static char sent[1 << 20];
 static size_t sent_len, part_len[1024], nparts;
 static bool part_end[1024];
+static int64_t open_request(bool gadget, const char *verb, const char *path, const char *const *headers,
+                            bool end, frame_fn cb, void *ctx)
+{
+    (void)headers; (void)cb; (void)ctx;
+    CHECK(gadget == MUSE_LINK_GADGET_API);
+    if (!strcmp(path, gadget ? "/api/gadget/chat/messages" : "/chat/stream")) {
+        CHECK(!strcmp(verb, "POST") && !end);
+        return note_id = ++next_id;
+    }
+    CHECK(gadget ? !strcmp(verb, "GET") && end && !strcmp(path, "/api/gadget/chat/events")
+                 : !strcmp(verb, "POST") && !end && !strcmp(path, "/chat/subscribe"));
+    return ++next_id;
+}
 static int64_t muse_link_req_open(const char *verb, const char *path, const char *const *headers,
                                   bool end, frame_fn cb, void *ctx)
 {
-    (void)headers; (void)cb; (void)ctx;
-    CHECK(!strcmp(verb, "POST") && !end);
-    if (!strcmp(path, "/chat/stream")) return note_id = ++next_id;
-    CHECK(!strcmp(path, "/chat/subscribe"));
-    return ++next_id;
+    return open_request(false, verb, path, headers, end, cb, ctx);
+}
+static int64_t muse_link_req_open_gadget_api(const char *verb, const char *path, const char *const *headers,
+                                             bool end, frame_fn cb, void *ctx)
+{
+    return open_request(true, verb, path, headers, end, cb, ctx);
 }
 static bool muse_link_req_send(int64_t id, const void *data, size_t len, bool end, int wait)
 {
@@ -148,7 +163,9 @@ int main(int argc, char **argv)
 
 
 class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
+    """A voice note over Link's session on the Gadget API (the gadget's own network)."""
     PART_PCM, PART_CHARS = 1536, 2048   # STAGE_BYTES and CHUNK_BYTES
+    GADGET_API = 1
 
     @classmethod
     def setUpClass(cls):
@@ -158,7 +175,8 @@ class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
         source = (MUSE / 'muse_chat_link.c').read_text()
         # Platform includes only; the helpers it calls are the real ones.
         source = re.sub(r'^#include .*$', '', source, flags=re.MULTILINE)
-        (out / 'link.c').write_text(CODE.replace('{source}', source))
+        (out / 'link.c').write_text('#define MUSE_LINK_GADGET_API %d\n' % cls.GADGET_API +
+                                    CODE.replace('{source}', source))
         cjson = cjson_dir()
         cc = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror']
         helpers = ['-include', str(ROOT / 'tests/host_compat.h'), '-I', str(MUSE)]
@@ -201,6 +219,12 @@ class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
             pcm = pcm_bytes(n, n)
             with self.subTest(pcm=n):
                 self.assert_request(self.talk(pcm, (160,)), pcm, self.PART_PCM, self.PART_CHARS)
+
+
+class LinkVoiceNoteOverBle(LinkVoiceNote):
+    """The device session over BLE keeps the daemon's routes and its note, which names the node."""
+    GADGET_API = 0
+    NOTE_HEAD = DAEMON_HEAD
 
 
 if __name__ == '__main__':

@@ -16,10 +16,13 @@
 
 /*
  * The API's chat_* group: following Muse's chat and sending to it over Link's
- * session. chat_open subscribes (POST /chat/subscribe, NDJSON) and fetches the
- * latest message (GET /chat/history?limit=1, one message so the reply fits a
- * frame); the gadget parses the VM's formats, keeps the last 8 messages and
- * tells the app with EV_CHAT. It reconnects by itself, with backoff.
+ * session, on the VM's Gadget API. chat_open subscribes (GET
+ * /api/gadget/chat/events, NDJSON) and fetches the latest message (GET
+ * /api/gadget/chat/history?limit=1, one message so the reply fits a frame);
+ * the gadget parses the VM's formats, keeps the last 8 messages and tells the
+ * app with EV_CHAT. It reconnects by itself, with backoff. On the device
+ * session over BLE (MUSE_LINK_GADGET_API false) the routes are the daemon's:
+ * POST /chat/subscribe, GET /chat/history?limit=1 and POST /chat/stream.
  */
 
 #include <stdbool.h>
@@ -42,9 +45,14 @@
  * tests/test_apps_vm.py compiles this part on the host. The VM, not the
  * gadget, defines the formats: parse defensively, skip what isn't known.
  *
- * A subscription line: {"event": NAME, "payload": {...}, "seq": N, "type": "event"}.
+ * A subscription line: {"event": NAME, "payload": {...}, "seq": N, "type": "event"}
+ * (the daemon's), or {"event": NAME, "seq": N, "message_id", "text", ...}
+ * with its fields beside the event's name (the Gadget API's; its first,
+ * {"event": "subscribed"}, says only that it's live).
  * History: {"ok": true, "result": {"chat_events": [{"role", "display_text",
- * "event_name", "message_id"}, ...]}}. The parser streams: it keeps only the
+ * "event_name", "message_id"}, ...]}} (the daemon's) or {"ok": true, "result":
+ * {"messages": [{"role", "text", "message_id"}, ...]}} (the Gadget API's).
+ * The parser streams: it keeps only the
  * fields the app needs, so a line longer than a frame (the subscription's
  * opening approvals.snapshot, 17 KB or more) passes through unbuffered.
  *
@@ -173,7 +181,7 @@ static int key_id(const chat_parser_t *p)
     };
     const char *k = p->keybuf;
     if (!p->record) {
-        return !p->lines && !strcmp(k, "chat_events") ? K_CHAT_EVENTS : K_NONE;
+        return !p->lines && (!strcmp(k, "chat_events") || !strcmp(k, "messages")) ? K_CHAT_EVENTS : K_NONE;
     }
     if (p->tr) {   /* in a transcript: its rows and their content blocks */
         if (p->depth == p->tr) {
@@ -804,7 +812,7 @@ typedef struct {
     bool withdrawn;             /* emptied on purpose: only its row gives it text again */
     bool told_text;             /* a CHAT_TEXT is out that the app hasn't read the text since */
     bool dirty;                 /* clean is out of date */
-    bool history;               /* from GET /chat/history */
+    bool history;               /* from the chat history (its latest message) */
     uint32_t conn;              /* the subscription it came with */
     size_t raw_len, clean_len;
     char raw[CHAT_TEXT_BYTES + 1];
@@ -1030,8 +1038,8 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
     static const char *const idle[] = {"online", "idle", NULL};
     static const char *const ended[] = {"completed", "failed", "cancelled", "canceled", "idle", "done", "error", NULL};
     if (!history) {
-        if (strcmp(r->type, "event")) {
-            return;
+        if (r->type[0] ? strcmp(r->type, "event") != 0 : !r->event[0] || !strcmp(r->event, "subscribed")) {
+            return;   /* not an event: a subscription's acknowledgement */
         }
         uint64_t *last = !strcmp(r->event, "message.user") ? &s->last_user_seq
                          : !strcmp(r->event, "message.assistant") ? &s->last_reply_seq : &s->last_seq;
@@ -1146,6 +1154,21 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
 /* ---- The chat for apps ---- */
 
 static const char *TAG = "muse_apps_chat";
+
+/* The chat's routes on Link's session (above). */
+#if MUSE_LINK_GADGET_API
+#define CHAT_EVENTS_VERB "GET"
+#define CHAT_EVENTS_PATH "/api/gadget/chat/events"
+#define CHAT_EVENTS_BODY NULL
+#define CHAT_HISTORY_PATH "/api/gadget/chat/history?limit=1"
+#define CHAT_SEND_PATH MUSE_GADGET_CHAT_PATH
+#else
+#define CHAT_EVENTS_VERB "POST"
+#define CHAT_EVENTS_PATH "/chat/subscribe"
+#define CHAT_EVENTS_BODY "{}"
+#define CHAT_HISTORY_PATH "/chat/history?limit=1"
+#define CHAT_SEND_PATH "/chat/stream"
+#endif
 
 #define BACKOFF_FIRST_MS 1000
 #define BACKOFF_MAX_MS 30000
@@ -1265,7 +1288,7 @@ static void chat_frame(void *ctx, int status, const uint8_t *data, size_t len, b
         if (s_chat.status == 200) {
             ESP_LOGI(TAG, "the chat's subscription ended (%d); again in %d ms", status, steady ? BACKOFF_FIRST_MS : s_chat.backoff_ms);
         } else {
-            ESP_LOGW(TAG, "POST /chat/subscribe: %s%d%s%s", s_chat.status > 0 ? "HTTP " : "status ",
+            ESP_LOGW(TAG, CHAT_EVENTS_VERB " " CHAT_EVENTS_PATH ": %s%d%s%s", s_chat.status > 0 ? "HTTP " : "status ",
                      s_chat.status > 0 ? s_chat.status : status, s_chat.err_len ? ": " : "", s_chat.err);
         }
         s_chat.live = false;
@@ -1283,7 +1306,7 @@ static void chat_history(void)
     uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     chat_row_t *row = heap_caps_malloc(sizeof(*row), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buf && row) {
-        muse_apps_fetch_t f = {.verb = "GET", .path = "/chat/history?limit=1", .json = true,
+        muse_apps_fetch_t f = {.verb = "GET", .path = CHAT_HISTORY_PATH, .json = true,
                                .reply = buf, .reply_cap = cap, .timeout_ms = HISTORY_TIMEOUT_MS};
         int status = muse_apps_vm_fetch(&f);
         if (status == 200 && !f.reply_cut) {
@@ -1325,8 +1348,8 @@ static void chat_connect(void *arg)
     chat_parser_init(&s_chat.parser, true, &s_chat.mem->row, apply_line, &s_chat.mem->store);
     chat_store_connected(&s_chat.mem->store);
     unlock();
-    int64_t id = muse_apps_vm_open("POST", "/chat/subscribe", "application/x-ndjson", "{}", chat_frame,
-                                   (void *)(uintptr_t)token);
+    int64_t id = muse_apps_vm_open(CHAT_EVENTS_VERB, CHAT_EVENTS_PATH, "application/x-ndjson", CHAT_EVENTS_BODY,
+                                   chat_frame, (void *)(uintptr_t)token);
     lock();
     bool mine = s_chat.open && s_chat.gen == token;
     if (mine && id) {
@@ -1536,7 +1559,7 @@ int32_t gadget_chat_text(wasm_exec_env_t env, int32_t id, int32_t offset, void *
     return r;
 }
 
-/* ---- chat_send: POST /chat/stream, as the Muse app sends a typed message ---- */
+/* ---- chat_send: POST /api/gadget/chat/messages (POST /chat/stream over BLE), a typed message ---- */
 
 typedef struct {
     int32_t op;
@@ -1547,7 +1570,7 @@ typedef struct {
 static void send_run(void *arg)
 {
     send_job_t *j = arg;
-    muse_apps_fetch_t f = {.verb = "POST", .path = "/chat/stream", .json = true, .body = j->body,
+    muse_apps_fetch_t f = {.verb = "POST", .path = CHAT_SEND_PATH, .json = true, .body = j->body,
                            .body_len = j->len, .timeout_ms = SEND_TIMEOUT_MS};
     int status = muse_apps_vm_fetch(&f);
     bool ok = status >= 200 && status < 300;
@@ -1592,17 +1615,23 @@ int32_t gadget_chat_send(wasm_exec_env_t env, const char *text)
     int len = snprintf(message, msg_cap, "[%s on the gadget] %s", name, text);
     char *o = j->body;
     *o++ = '{';
-    /* The gadget's node first, at the top level: a gadget's chat turn names
-     * its node, never chat_context, which the VM refuses (muse_chat_priv.h).
-     * None (no id the credentials are for): no turn goes. */
+    /* On the daemon (BLE), the gadget's node first, at the top level: a
+     * gadget's chat turn names its node, never chat_context, which the VM
+     * refuses (muse_chat_priv.h). The Gadget API's turn names none: the
+     * connection does. Either way, none (no id the credentials are for): no
+     * turn goes. */
     size_t node = muse_chat_node_field(o, MUSE_CHAT_NODE_MAX + 16, muse_chat_node_id());
     if (!node) {
         heap_caps_free(message);
         heap_caps_free(j);
         return GADGET_ERR_OFFLINE;
     }
+#if MUSE_LINK_GADGET_API
+    o += sprintf(o, "\"text\":\"");
+#else
     o += node;
     o += sprintf(o, "\"message\":\"");
+#endif
     o += muse_apps_vm_json_escape(o, message, (size_t)len);
     o += sprintf(o, "\",\"output_modality\":\"text\"}");
     j->len = (size_t)(o - j->body);

@@ -114,18 +114,31 @@ static void *test_realloc(void *p,size_t n) {
     if(fail_allocation) { fail_allocation--; return NULL; }
     return realloc(p,n);
 }
-static int64_t muse_link_req_open(const char *verb,const char *path,const char *const *headers,
-                                 bool end,frame_fn cb,void *ctx) {
-    assert(!strcmp(verb,"POST") && !end);
-    int slot=!strcmp(path,"/chat/subscribe");
-    assert(slot || !strcmp(path,"/chat/stream"));
-    if(slot) {
+/* The Gadget API's chat on the gadget's own network; the daemon's on the device session over BLE
+ * (MUSE_LINK_GADGET_API 0). The Gadget API's events are a GET: its request ends as it opens (operation 4). */
+static int64_t open_request(bool gadget,const char *verb,const char *path,const char *const *headers,
+                            bool end,frame_fn cb,void *ctx) {
+    assert(gadget==MUSE_LINK_GADGET_API);
+    int slot=!strcmp(path,gadget ? "/api/gadget/chat/events" : "/chat/subscribe");
+    assert(slot || !strcmp(path,gadget ? "/api/gadget/chat/messages" : "/chat/stream"));
+    assert(!strcmp(verb,slot && gadget ? "GET" : "POST") && end==(slot && gadget));
+    if(slot && !gadget) {
         bool ndjson=false;
         for(int i=0;headers[i];i+=2) if(!strcmp(headers[i],"Accept")) ndjson=!strcmp(headers[i+1],"application/x-ndjson");
         assert(ndjson);
     }
     requests[slot].cb=cb; requests[slot].ctx=ctx; requests[slot].id=++next_id;
-    operation(slot ? 3 : 1); return next_id;
+    operation(slot ? 3 : 1);
+    if(slot && gadget) operation(4);
+    return next_id;
+}
+static int64_t muse_link_req_open(const char *verb,const char *path,const char *const *headers,
+                                 bool end,frame_fn cb,void *ctx) {
+    return open_request(false,verb,path,headers,end,cb,ctx);
+}
+static int64_t muse_link_req_open_gadget_api(const char *verb,const char *path,const char *const *headers,
+                                            bool end,frame_fn cb,void *ctx) {
+    return open_request(true,verb,path,headers,end,cb,ctx);
 }
 static bool muse_link_req_send(int64_t id,const void *data,size_t len,bool end,int wait) {
     (void)wait;
@@ -197,6 +210,27 @@ static void streaming(void) {
     char text[72]; assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
     assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_REPLY);
     now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
+}
+/* GET /api/gadget/chat/events' flat records: the stream's first says only that it's live, and a reply streams,
+ * finishes and shows as the daemon's lines do; the ack is the Gadget API's, naming only our message. */
+static void gadget_records(void) {
+    begin(); release();
+    const char *events=
+        "{\"event\":\"subscribed\"}\n"
+        "{\"event\":\"agent.status\",\"activity_code\":\"working\"}\n"
+        "{\"event\":\"delta.message_start\",\"seq\":101,\"message_id\":\"reply\",\"reply_to_message_id\":\"note\"}\n"
+        "{\"event\":\"delta.text_append\",\"seq\":102,\"message_id\":\"reply\",\"text\":\"Hello \"}\n"
+        "{\"event\":\"delta.text_append\",\"seq\":103,\"message_id\":\"reply\",\"text\":\"world\"}\n"
+        "{\"event\":\"delta.message_done\",\"seq\":104,\"message_id\":\"reply\",\"status\":\"completed\"}\n";
+    bytewise(events); assert(s_pending_count==1 && !s_turn.replied);
+    assert(!strcmp(s_pending[0].text,"Hello world"));
+    sub("{\"event\":\"message.assistant\",\"seq\":105,\"message_id\":\"reply\",\"reply_to_message_id\":\"note\","
+        "\"text\":\"Hello world\"}\n");
+    assert(s_pending_count==1);
+    ack("{\"ok\":true,\"result\":{\"message_id\":\"note\"}}"); assert_replied("Hello world");
+    sub("{\"event\":\"message.assistant\",\"seq\":106,\"message_id\":\"other\",\"reply_to_message_id\":\"elsewhere\","
+        "\"text\":\"Not ours\"}\n");
+    assert_replied("Hello world");
 }
 static void correlation(void) {
     begin(); release();
@@ -957,6 +991,7 @@ int main(int argc,char **argv) {
     assert(argc==2); muse_chat_start();
     switch(atoi(argv[1])) {
     case 0: streaming(); break;
+    case 64: gadget_records(); break;
     case 1: correlation(); break;
     case 2: oversized(); break;
     case 3: unicode_and_fields(); break;
@@ -1030,8 +1065,11 @@ int main(int argc,char **argv) {
         c.write_text(code)
         cls.binary = c.with_suffix('')
         cls.watcher = Path(cls.tmp.name) / 'chat-watcher'   # with the Watcher's review copy
+        cls.ble = Path(cls.tmp.name) / 'chat-ble'   # the device session over BLE: the daemon's routes
         cjson = cjson_dir()
-        for binary, defines in ((cls.binary, []), (cls.watcher, ['-DCONFIG_MUSE_BOARD_SENSECAP_WATCHER=1'])):
+        for binary, defines in ((cls.binary, ['-DMUSE_LINK_GADGET_API=1']),
+                                (cls.watcher, ['-DMUSE_LINK_GADGET_API=1', '-DCONFIG_MUSE_BOARD_SENSECAP_WATCHER=1']),
+                                (cls.ble, ['-DMUSE_LINK_GADGET_API=0'])):
             compiled = subprocess.run([
                 os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', *defines,
                 '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
@@ -1046,9 +1084,14 @@ int main(int argc,char **argv) {
 
     def run_case(self, number, watcher=False):
         subprocess.run([str(self.watcher if watcher else self.binary), str(number)], check=True)
+        if not watcher:
+            subprocess.run([str(self.ble), str(number)], check=True)
 
     def test_fragmented_early_reply_ack_order_and_deduplication(self):
         self.run_case(0)
+
+    def test_the_gadget_apis_event_records_and_ack(self):
+        self.run_case(64)
 
     def test_unrelated_events_do_not_fill_reply_queue(self):
         self.run_case(1)

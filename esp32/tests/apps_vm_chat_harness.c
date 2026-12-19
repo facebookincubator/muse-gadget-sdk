@@ -445,6 +445,38 @@ static void test_history(void)
     free(row);
 }
 
+/* The Gadget API's records (GET /api/gadget/chat/events: the event's fields beside its name) and history
+ * (GET /api/gadget/chat/history: result.messages of role and text): the stream's acknowledgement says nothing, a
+ * reply streams and finishes, agent.status says busy and idle, and the history's latest message comes first. */
+static void test_gadget_api(void)
+{
+    chat_row_t *row = malloc(sizeof(*row));
+    chat_store_t *s = new_store();
+    chat_store_connected(s);
+    told_reset();
+    feed_lines(s, row, "{\"event\":\"subscribed\"}\n", 1);
+    CHECK(s->count == 0 && s_ntold == 0, "the acknowledgement says nothing");
+    feed_lines(s, row,
+               "{\"event\":\"agent.status\",\"activity_code\":\"working\"}\n"
+               "{\"event\":\"delta.message_start\",\"seq\":1,\"message_id\":\"g1\",\"reply_to_message_id\":\"u1\"}\n"
+               "{\"event\":\"delta.text_append\",\"seq\":2,\"message_id\":\"g1\",\"text\":\"Hi \\\"you\\\"\"}\n"
+               "{\"event\":\"delta.message_done\",\"seq\":3,\"message_id\":\"g1\",\"status\":\"completed\"}\n"
+               "{\"event\":\"message.assistant\",\"seq\":4,\"message_id\":\"g1\",\"reply_to_message_id\":\"u1\","
+               "\"text\":\"Hi \\\"you\\\"\"}\n"
+               "{\"event\":\"agent.status\",\"activity_code\":\"online\"}\n", 3);
+    chat_msg_t *m = chat_by_id(s, 1);
+    CHECK(s->count == 1 && m && m->role == GADGET_ROLE_MUSE && m->done && !strcmp(text_of(s, 1), "Hi \"you\""),
+          "gadget reply: %s", text_of(s, 1));
+    CHECK(s->busy == 0, "idle again");
+    feed_history(s, row, "{\"ok\":true,\"result\":{\"messages\":[{\"seq\":9,\"message_id\":\"h1\",\"role\":\"assistant\","
+                 "\"text\":\"Earlier\",\"occurred_at_ms\":1}],\"has_more\":true,\"next_seq\":9}}");
+    chat_msg_t *h = chat_by_id(s, 2);
+    CHECK(s->count == 2 && h && h->done && chat_latest_id(s, 1) == 2 && !strcmp(text_of(s, 2), "Earlier"),
+          "gadget history: %s", text_of(s, 2));
+    free(s);
+    free(row);
+}
+
 static void test_status_and_ready(void)
 {
     chat_row_t *row = malloc(sizeof(*row));
@@ -509,6 +541,7 @@ int main(void)
     test_long_text();
     test_eviction();
     test_history();
+    test_gadget_api();
     test_status_and_ready();
     test_clean_and_prefix();
     if (failures) {

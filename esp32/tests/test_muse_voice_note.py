@@ -51,11 +51,17 @@ def riff_header(rate):
                        16, 1, 1, rate, rate * 2, 2, 16, b'data', 0xFFFFFFFF)
 
 
-# The POST /chat/stream envelope around the base64 WAV, written out rather than
-# read from muse_chat_priv.h: changing what the device sends must change this.
-HEAD = (b'{"node_id":"gadget-0a1b2c","message":"","output_modality":"text","device":"mcu-wearable",'
-        b'"items":[{"type":"file",'
+# The envelope around the base64 WAV, written out rather than read from
+# muse_chat_priv.h: changing what the device sends must change this. On the
+# Gadget API (POST /api/gadget/chat/messages) the connection names the device,
+# and a turn has no device class.
+HEAD = (b'{"output_modality":"text","items":[{"type":"file",'
         b'"mime_type":"audio/wav","filename":"voice_note.wav","data_base64":"')
+# On the daemon's POST /chat/stream (the device session over BLE): the node
+# and the spoken device class too.
+DAEMON_HEAD = (b'{"node_id":"gadget-0a1b2c","message":"","output_modality":"text","device":"mcu-wearable",'
+               b'"items":[{"type":"file",'
+               b'"mime_type":"audio/wav","filename":"voice_note.wav","data_base64":"')
 TAIL = b'"}]}'
 
 
@@ -63,11 +69,11 @@ def pcm_bytes(n, seed):
     return random.Random(seed).randbytes(n)
 
 
-def expected_parts(wav_len, part_pcm, part_chars):
+def expected_parts(wav_len, part_pcm, part_chars, head=HEAD):
     """Chunk lengths of a note request: the head, a full chunk per whole part,
     then the remainder's base64 and the tail."""
     full, rest = divmod(wav_len, part_pcm)
-    return [len(HEAD)] + [part_chars] * full + [(rest + 2) // 3 * 4 + len(TAIL)]
+    return [len(head)] + [part_chars] * full + [(rest + 2) // 3 * 4 + len(TAIL)]
 
 
 def compile_c(out, sources):
@@ -82,16 +88,19 @@ def compile_c(out, sources):
 
 
 class NoteRequestAssertions:
-    """Checks a captured request against a body built from CPython's base64."""
+    """Checks a captured request against a body built from CPython's base64
+    (NOTE_HEAD: the Gadget API's, unless a test names the daemon's)."""
+
+    NOTE_HEAD = HEAD
 
     def assert_request(self, run, pcm, part_pcm, part_chars):
         wav = riff_header(16000) + pcm
-        self.assertEqual(run['body'], HEAD + base64.b64encode(wav) + TAIL)
-        self.assertEqual(run['parts'], expected_parts(len(wav), part_pcm, part_chars))
+        self.assertEqual(run['body'], self.NOTE_HEAD + base64.b64encode(wav) + TAIL)
+        self.assertEqual(run['parts'], expected_parts(len(wav), part_pcm, part_chars, self.NOTE_HEAD))
         self.assertEqual(run['ends'], [False] * (len(run['parts']) - 1) + [True])
         if run['body_sent'] is not None:
             self.assertEqual(run['body_sent'], len(run['body']))
-        at = len(HEAD)
+        at = len(self.NOTE_HEAD)
         for size in run['parts'][1:-1]:
             chunk = run['body'][at:at + size]
             self.assertEqual(len(chunk), part_chars)
@@ -200,17 +209,21 @@ class VoiceNoteHelpers(unittest.TestCase):
 
     def test_request_body_round_trips(self):
         pcm = pcm_bytes(2 * 4001, 3)
-        body = self.run_harness('body', data=pcm)
-        self.assertEqual(body, HEAD + base64.b64encode(riff_header(16000) + pcm) + TAIL)
-        request = json.loads(body)
-        wav = base64.b64decode(request['items'][0].pop('data_base64'), validate=True)
-        self.assertEqual(request, {'node_id': 'gadget-0a1b2c', 'message': '', 'output_modality': 'text',
-                                   'device': 'mcu-wearable', 'items': [
-            {'type': 'file', 'mime_type': 'audio/wav', 'filename': 'voice_note.wav'}]})
-        self.assertEqual(wav, riff_header(16000) + pcm)
-        with wave.open(io.BytesIO(wav)) as w:
-            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 16000))
-            self.assertEqual(w.readframes(10 ** 6), pcm)
+        item = {'type': 'file', 'mime_type': 'audio/wav', 'filename': 'voice_note.wav'}
+        for mode, head, fields in (
+                ('gadget_body', HEAD, {'output_modality': 'text'}),
+                ('body', DAEMON_HEAD, {'node_id': 'gadget-0a1b2c', 'message': '', 'output_modality': 'text',
+                                       'device': 'mcu-wearable'})):
+            with self.subTest(mode=mode):
+                body = self.run_harness(mode, data=pcm)
+                self.assertEqual(body, head + base64.b64encode(riff_header(16000) + pcm) + TAIL)
+                request = json.loads(body)
+                wav = base64.b64decode(request['items'][0].pop('data_base64'), validate=True)
+                self.assertEqual(request, {**fields, 'items': [item]})
+                self.assertEqual(wav, riff_header(16000) + pcm)
+                with wave.open(io.BytesIO(wav)) as w:
+                    self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 16000))
+                    self.assertEqual(w.readframes(10 ** 6), pcm)
 
 
 CHAT_DRIVER = r'''
@@ -258,10 +271,10 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
     if ((long)nparts == cancel_after) s_gen++;
     return true;
 }
-static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
-                           const char *accept, const char *body, bool end_body)
+static int64_t open_stream_on(bool gadget, kind_t kind, const char *verb, const char *path, const char *content_type,
+                              const char *accept, const char *body, bool end_body)
 {
-    CHECK(kind == K_CHAT && !strcmp(verb, "POST") && !strcmp(path, "/chat/stream"));
+    CHECK(gadget && kind == K_CHAT && !strcmp(verb, "POST") && !strcmp(path, "/api/gadget/chat/messages"));
     CHECK(!strcmp(content_type, "application/json") && !accept && !body && !end_body);
     return 7;
 }
@@ -585,7 +598,7 @@ class ChatPhotoNote(unittest.TestCase):
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
         driver = CHAT_DRIVER[:CHAT_DRIVER.index('static char sent[')] + CHAT_DRIVER[
-            CHAT_DRIVER.index('static int64_t open_stream('):]
+            CHAT_DRIVER.index('static int64_t open_stream_on('):]
         sent = 'static char sent[1 << 20];\nstatic size_t sent_len, part_len[256], nparts;\nstatic bool part_end[256];\n'
         code = r"""
 #include <atomic>

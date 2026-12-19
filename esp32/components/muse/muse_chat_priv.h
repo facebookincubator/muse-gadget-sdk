@@ -85,10 +85,13 @@ static inline void muse_chat_reject(muse_chat_rejected_t *rejected, const char *
 }
 
 /*
- * Every POST /chat/stream body names this gadget's node at its top level
+ * A turn on the Gadget API (MUSE_GADGET_CHAT_PATH) names no node: the VM takes
+ * the device from the connection's device key. Every daemon POST /chat/stream
+ * body (the device session over BLE) names this gadget's node at its top level
  * (the VM's chat API: a gadget's
  * chat turn carries device_id or node_id, and never chat_context, which the
- * VM refuses with 400). Provided by the app: Link's node id
+ * VM refuses with 400). A turn goes only from a gadget set up for a node,
+ * either way. Provided by the app: Link's node id
  * ("gadget-xxxxxx", or the id stored at an earlier setup, such as
  * "homelink-xxxxxx"; the one link.register sends), a RAM string, "" if
  * unknown. Called on the session task, whose stack may be in PSRAM: it must
@@ -125,11 +128,22 @@ static inline size_t muse_chat_node_field(char *out, size_t cap, const char *nod
 }
 
 /* Identifies spoken turns (voice notes and dictation) as coming from a small
- * microcontroller voice device, so Muse answers in short plain sentences.
- * Typed turns leave it out. */
+ * microcontroller voice device, so Muse answers in short plain sentences, on
+ * the daemon's POST /chat/stream. Typed turns leave it out. The Gadget API's
+ * turn has no such field. */
 #define MUSE_CHAT_SPOKEN_DEVICE "mcu-wearable"
 
-/* A voice note is a POST /chat/stream body: the head (muse_note_head:
+/* The Gadget API's chat turn (SERVICE_GADGET): a JSON body of text and/or
+ * items, answered {"ok":true,"result":{"message_id":...}} once Muse took it.
+ * The reply comes on GET /api/gadget/chat/events. */
+#define MUSE_GADGET_CHAT_PATH "/api/gadget/chat/messages"
+/* A voice note on the Gadget API is MUSE_GADGET_NOTE_HEAD, a base64 WAV,
+ * MUSE_CHAT_NOTE_TAIL (a photo: as below). */
+#define MUSE_GADGET_NOTE_HEAD \
+    "{\"output_modality\":\"text\",\"items\":[{\"type\":\"file\"," \
+    "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
+
+/* A voice note on the daemon (the device session over BLE) is a POST /chat/stream body: the head (muse_note_head:
  * {"node_id":..., then NOTE_FIELDS), a base64 WAV, NOTE_TAIL. */
 #define MUSE_NOTE_FIELDS \
     "\"message\":\"\",\"output_modality\":\"text\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\"," \

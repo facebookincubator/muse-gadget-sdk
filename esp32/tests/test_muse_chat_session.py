@@ -161,14 +161,20 @@ void muse_text_to_ascii(char *, size_t) {}
 void muse_text_to_caption(char *, size_t) {}
 #endif
 ''' + kinds + r'''static char chat_body[256];
-static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *, const char *,
-                           const char *body, bool end_body) {
-    assert(kind == K_CHAT && !strcmp(verb, "POST") && !strcmp(path, "/chat/stream") && body && end_body);
+static int64_t open_stream_on(bool gadget, kind_t kind, const char *verb, const char *path, const char *,
+                              const char *, const char *body, bool end_body) {
+    assert(gadget && kind == K_CHAT && !strcmp(verb, "POST") && !strcmp(path, "/api/gadget/chat/messages") && body &&
+           end_body);
     strlcpy(chat_body, body, sizeof(chat_body));
     return 7;
 }
+/* The daemon's streams (dictation): none of these cases opens one. */
+static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
+                           const char *accept, const char *body, bool end_body) {
+    return open_stream_on(false, kind, verb, path, content_type, accept, body, end_body);
+}
 static bool send_body(int64_t, const uint8_t *, size_t, bool) { return true; }
-/* The app's: Link's node id, which every chat body names (muse_chat_priv.h); "" when there's none to use. */
+/* The app's: Link's node id, without which no turn goes (muse_chat_priv.h); "" when there's none to use. */
 static const char *chat_node = "gadget-0a1b2c";
 const char *muse_chat_node_id(void) { return chat_node; }
 static int disconnects, note_opens;
@@ -502,8 +508,8 @@ static void typed_reply_at_cap(bool finished, bool busy) {
     assert(!strcmp(console_fields, finished && !busy ? "\"messages\":1,\"complete\":true"
                                                      : "\"messages\":1,\"complete\":false"));
 }
-/* A dictated turn names the device, so Muse keeps its reply short and plain;
- * a typed one doesn't. Both still ask for text. */
+/* A dictated turn and a typed one are the same Gadget API turn: its text, asking for text. The connection names the
+ * device (no node in the body) and a turn there has no device class. */
 static void chat_request(bool spoken) {
     chat_body[0] = '\0';
     if (spoken) {
@@ -513,10 +519,7 @@ static void chat_request(bool spoken) {
         text_begin("Hi");
     }
     assert(s_turn.phase == P_WAIT_REPLY && s_turn.text == !spoken);
-    /* The gadget's node first, at the top level (never chat_context). */
-    assert(!strcmp(chat_body, spoken ? "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\","
-                                       "\"device\":\"mcu-wearable\"}"
-                                     : "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\"}"));
+    assert(!strcmp(chat_body, "{\"text\":\"Hi\",\"output_modality\":\"text\"}"));
 }
 /* No node id the device's credentials are for (identity.h): no turn goes, dictated or typed, and none is left
  * waiting. */
@@ -662,6 +665,33 @@ static void presence_follows_the_main_chat() {
     begin();   /* the board's own turn: the face shows the turn, the status still follows */
     status("responding");
     assert(presence == MUSE_PRESENCE_BUSY && presence_sets == 8);
+}
+/* GET /api/gadget/chat/events' flat records: the acknowledgement says nothing, another request's reply is rejected
+ * by the message it names, ours is shown, a replayed piece adds nothing, and agent.status sets the face's status
+ * from its activity_code alone. */
+static void gadget_records() {
+    for (bool typed : {false, true}) {
+        begin(typed);
+        s_last_seq = s_last_row_seq = s_last_user_seq = 0;   /* a new subscription's */
+        status_line(R"({"event":"subscribed"})");
+        status_line(R"({"event":"delta.message_start","seq":1,"message_id":"other","reply_to_message_id":"elsewhere"})");
+        status_line(R"({"event":"delta.text_append","seq":2,"message_id":"other","text":"Wrong reply"})");
+        status_line(R"({"event":"delta.message_done","seq":3,"message_id":"other","status":"completed"})");
+        status_line(R"({"event":"message.assistant","seq":4,"message_id":"other","reply_to_message_id":"elsewhere","text":"Wrong final"})");
+        assert(!s_turn.nmsgs && !captions && !console_events);
+        status_line(R"({"event":"delta.message_start","seq":5,"message_id":"reply","reply_to_message_id":"note"})");
+        status_line(R"({"event":"delta.text_append","seq":6,"message_id":"reply","text":"Our reply"})");
+        status_line(R"({"event":"delta.text_append","seq":6,"message_id":"reply","text":"Our reply"})");   /* replayed */
+        status_line(R"({"event":"delta.message_done","seq":7,"message_id":"reply","status":"completed"})");
+        assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 9);
+        assert(typed ? console_events == 2 : captions == 1);
+        status_line(R"({"event":"message.assistant","seq":8,"message_id":"second","reply_to_message_id":"note","text":"Second"})");
+        assert(s_turn.nmsgs == 2 && s_turn.msgs[1].done);
+    }
+    status_line(R"({"event":"agent.status","activity_code":"working"})");
+    assert(presence == MUSE_PRESENCE_BUSY && !presence_text[0]);
+    status_line(R"({"event":"agent.status","activity_code":"online"})");
+    assert(presence == MUSE_PRESENCE_IDLE);
 }
 /* Plays out the turn's messages and lets it settle, as check_turn sees it. */
 static void settle() {
@@ -2318,6 +2348,7 @@ int main(int argc, char **argv) {
     case 39: canonical_reply_reads_one_message_without_commentary(); break;
     case 40: canonical_reply_never_reads_another_message(); break;
     case 0: rejected_deltas(); break;
+    case 300: gadget_records(); break;
     case 1: valid_parents(); break;
     case 2: bounded_rejections(); break;
     case 3: cut_inside_a_character(); break;
@@ -2345,8 +2376,7 @@ int main(int argc, char **argv) {
     case 44: no_turn_without_a_node(true); break;
     case 45: no_turn_without_a_node(false); break;
     case 48: {
-        /* A picker answer whose node can't be added to its body (out of memory): never posted without it, and
-         * ready to give again. */
+        /* A picker answer whose body can't be made (out of memory): never posted, and ready to give again. */
         muse_options_clear();
         s_turn.phase = P_IDLE;
         cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"question","widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}]}})");
@@ -2361,7 +2391,7 @@ int main(int argc, char **argv) {
         s_option_send = &sending;
         s_option_sending = true;
         static cJSON_Hooks failing = { fail_one_malloc, free };
-        cJSON_InitHooks(&failing);   /* the node's insertion is the next allocation */
+        cJSON_InitHooks(&failing);   /* the body's is the next allocation */
         send_chat(sending.labels[sending.selected], "text", false, body);
         cJSON_InitHooks(nullptr);
         assert(!chat_body[0] && !s_option_sending && fail_events > 0);
@@ -2605,6 +2635,9 @@ int main(int argc, char **argv) {
 
     def test_rejected_deltas_do_not_emit_or_complete_voice_or_typed_replies(self):
         self.run_case(0)
+
+    def test_the_gadget_apis_event_records_are_read_as_the_chats_lines(self):
+        self.run_case(300)
 
     def test_ack_parent_reply_chain_and_parentless_messages_still_work(self):
         self.run_case(1)
@@ -3297,7 +3330,7 @@ class ChatSessionLineBuffers(unittest.TestCase):
         feed = source.index('static void feed_lines(')
         feed = source[feed:source.index('\n}\n', feed) + 3]
         # open_stream()'s reuse of a slot and disconnect()'s release of every slot, as written there
-        opened = source.index('static int64_t open_stream(')
+        opened = source.index('static int64_t open_stream_on(')
         reuse = source.index('    slot->id = id;', opened)
         reuse = source[reuse:source.index('\n', source.index('shrink_line(slot);', reuse)) + 1]
         gone = source.index('static void disconnect(')
@@ -3333,7 +3366,7 @@ static void *heap_caps_realloc(void *p, size_t n, int caps) {
     return realloc(p, n);
 }
 ''' + helpers + feed + r'''
-static void reopen(stream_t *slot, int64_t id, kind_t kind) {
+static void reopen(stream_t *slot, int64_t id, kind_t kind, bool gadget = false) {
 ''' + reuse + r'''}
 static void release_all() {
 ''' + gone + r'''}
