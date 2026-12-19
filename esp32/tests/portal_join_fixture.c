@@ -14,9 +14,10 @@ static bool muse_state_asleep(void) { return elapsed_ms >= 10000; }
 static bool muse_voice_wifi_busy(void) { return false; }
 static bool s_muse_napping = true;
 static wifi_known_auth_t previous, heard, attempted;
+static bool saved_unnamed;   // saved with a kind this build can't name (never joined): known, kind UNKNOWN
 
 static bool wifi_known_lookup(const char *ssid, bool *known, wifi_known_auth_t *auth) {
-    *known = previous != WIFI_KNOWN_AUTH_UNKNOWN;
+    *known = saved_unnamed || previous != WIFI_KNOWN_AUTH_UNKNOWN;
     *auth = previous;
     return available;
 }
@@ -71,4 +72,18 @@ int main(void) {
     view.state = PORTAL_CONFIRM;
     assert(muse_portal_cancelled());
     assert(attempted == WIFI_KNOWN_AUTH_OWE && writes == 2 && !s_muse_napping && trial_ended);
+
+    // As the keyboard's entry (app_wifi_set_credentials, #809): a network saved with a kind this build can't name is
+    // left as it is when no password comes, never joined or saved as open; a password given saves it anew.
+    view.state = PORTAL_JOIN;
+    elapsed_ms = attempts = writes = disconnects = 0;
+    attempted = WIFI_KNOWN_AUTH_UNKNOWN;
+    previous = WIFI_KNOWN_AUTH_UNKNOWN;
+    saved_unnamed = true;
+    heard = WIFI_KNOWN_AUTH_OPEN;
+    assert(app_portal_try_wifi("Test", "", 20000) == PORTAL_FAILED);
+    assert(!attempts && !writes);
+    heard = WIFI_KNOWN_AUTH_PSK;
+    assert(app_portal_try_wifi("Test", "fixture!", 20000) == PORTAL_SAVED);
+    assert(attempted == WIFI_KNOWN_AUTH_PSK && writes == 1);
 }
