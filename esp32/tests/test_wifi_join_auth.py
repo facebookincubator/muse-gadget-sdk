@@ -191,6 +191,18 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_reconnect_waits_for_a_scan(self) -> None:
         self.run_case("reconnect_waits_for_scan")
 
+    def test_wifi_turned_off_during_a_scan_stays_off(self) -> None:
+        self.run_case("reconnect_cancelled_during_scan")
+
+    def test_wifi_turned_off_as_a_reconnect_comes_due_stays_off(self) -> None:
+        self.run_case("reconnect_cancelled_as_due")
+
+    def test_wifi_turned_off_during_a_reconnect_ends_it(self) -> None:
+        self.run_case("reconnect_mid_connect")
+
+    def test_a_stale_reconnect_leaves_a_join_alone(self) -> None:
+        self.run_case("reconnect_during_join")
+
     def test_the_ble_controller_stays_awake_while_wifi_scans_or_joins(self) -> None:
         self.run_case("ble_awake")
 

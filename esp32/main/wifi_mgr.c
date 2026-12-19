@@ -75,7 +75,20 @@ static bool s_connecting = false;        // true during initial wifi_mgr_connect
 // The network wifi_mgr_connect() is joining, for status screens.
 static portMUX_TYPE s_join_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_join_ssid[33];
-static bool s_keep_connected = false;    // true once we've ever had a successful association
+// Whether a drop is followed by a reconnect, as wifi_mgr_connect() and
+// wifi_mgr_disconnect() last said: each starts a new generation
+// (new_link_gen()). A join's address keeps the connection only for the
+// generation the join began in, so one a disconnect has since withdrawn keeps
+// nothing (keep_connected()).
+static atomic_uint s_link_gen = ATOMIC_VAR_INIT(1);
+static atomic_uint s_join_gen = ATOMIC_VAR_INIT(0);    // the last wifi_mgr_connect()'s
+static atomic_uint s_kept_gen = ATOMIC_VAR_INIT(0);    // the one whose join got an address
+static atomic_uint s_armed_gen = ATOMIC_VAR_INIT(0);   // the one the reconnect timer was armed in
+// Held by the reconnect timer's callback for its whole decision, its connect
+// included, and while a disconnect or connect starts a new generation: either
+// comes after the reconnect it started (and ends it as any other), or makes it
+// stale before it decides.
+static SemaphoreHandle_t s_reconnect_mutex;
 static atomic_bool s_connect_pending = ATOMIC_VAR_INIT(false);
 // wifi_mgr_scan() has a scan running in the driver (wifi_mgr_cancel_join(),
 // scan_done_handler(), and nothing of wifi_mgr's own may cut it short).
@@ -336,21 +349,43 @@ static bool channel_hint_valid(uint8_t channel) {
            || (channel >= 149 && channel <= 177 && (channel - 149) % 4 == 0);
 }
 
+static bool keep_connected(void) {
+    return atomic_load(&s_kept_gen) == atomic_load(&s_link_gen);
+}
+
+// No reconnect from before this: a disconnect or connect is starting over.
+static unsigned new_link_gen(void) {
+    xSemaphoreTake(s_reconnect_mutex, portMAX_DELAY);
+    unsigned gen = atomic_fetch_add(&s_link_gen, 1) + 1;
+    xSemaphoreGive(s_reconnect_mutex);
+    return gen;
+}
+
 static void reconnect_timer_cb(TimerHandle_t t) {
-    // A connect ends a scan in progress (the driver cancels it): this one
-    // waits for the scan instead, which takes seconds at most.
-    if (atomic_load(&s_scanning)) {
+    // Held: a disconnect or connect is starting a new generation, which this
+    // reconnect isn't of.
+    if (xSemaphoreTake(s_reconnect_mutex, 0) != pdTRUE) return;
+    if (atomic_load(&s_armed_gen) != atomic_load(&s_link_gen)
+        || atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
+        // Asked for before a disconnect or connect (the timer started again
+        // by a wait below or a drop's schedule from before it), or a connect
+        // has the radio: nothing to do.
+    } else if (atomic_load(&s_scanning)) {
+        // A connect ends a scan in progress (the driver cancels it): this one
+        // waits for the scan instead, which takes seconds at most.
         xTimerChangePeriod(t, pdMS_TO_TICKS(500), 0);
-        return;
+    } else {
+        ESP_LOGI(TAG, "reconnect attempt (post-association)");
+        atomic_store(&s_sta_idle, false);
+        esp_wifi_connect();
     }
-    ESP_LOGI(TAG, "reconnect attempt (post-association)");
-    atomic_store(&s_sta_idle, false);
-    esp_wifi_connect();
+    xSemaphoreGive(s_reconnect_mutex);
 }
 
 static TimerHandle_t s_reconnect_timer = NULL;
 
-static void schedule_reconnect(void) {
+static void schedule_reconnect(unsigned gen) {
+    atomic_store(&s_armed_gen, gen);
     if (!s_reconnect_timer) {
         s_reconnect_timer = xTimerCreate("wifi_rcn",
                                          pdMS_TO_TICKS(s_reconnect_backoff_ms),
@@ -607,11 +642,11 @@ static void event_handler(void *arg, esp_event_base_t base,
             } else {
                 xEventGroupSetBits(s_events, BIT_FAIL);
             }
-        } else if (s_keep_connected) {
+        } else if (keep_connected()) {
             // Post-association drop. Reconnect forever with exponential backoff.
             ESP_LOGW(TAG, "wifi disconnected post-association, scheduling reconnect");
             if (event) unpin_bssid(event->reason);
-            schedule_reconnect();
+            schedule_reconnect(atomic_load(&s_kept_gen));
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
@@ -629,7 +664,7 @@ static void event_handler(void *arg, esp_event_base_t base,
             }
         }
         s_retry = 0;
-        s_keep_connected = true;
+        atomic_store(&s_kept_gen, atomic_load(&s_join_gen));
         s_reconnect_backoff_ms = RECONNECT_BACKOFF_MIN_MS;  // reset on success
         xEventGroupSetBits(s_events, BIT_CONNECTED | BIT_GOT_IP);
     }
@@ -652,6 +687,7 @@ void wifi_mgr_init(void) {
     s_events = xEventGroupCreate();
     s_scan_mutex = xSemaphoreCreateMutex();
     s_cache_mutex = xSemaphoreCreateMutex();
+    s_reconnect_mutex = xSemaphoreCreateMutex();
     s_sta_cfg_mutex = xSemaphoreCreateMutex();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -728,7 +764,7 @@ bool wifi_mgr_connect(const char *ssid, const char *password, wifi_known_auth_t 
     // Connect owns the radio. If an optional refresh scan is active, abort it
     // and wait for the scan task to release the shared operation mutex.
     s_connecting = false;
-    s_keep_connected = false;
+    atomic_store(&s_join_gen, new_link_gen());
     if (s_reconnect_timer) xTimerStop(s_reconnect_timer, 0);
     atomic_store_explicit(&s_connect_pending, true, memory_order_release);
     bool scan_cancelled = false;
@@ -944,7 +980,7 @@ void wifi_mgr_cancel_join(void) {
 
 void wifi_mgr_disconnect(void) {
     if (!s_inited) return;
-    s_keep_connected = false;      // suppress auto-reconnect
+    new_link_gen();      // no reconnect: one the timer has yet to decide is stale, one it made ends below
     if (s_reconnect_timer) xTimerStop(s_reconnect_timer, 0);
     // The driver's disconnect also cancels a scan in progress: only when
     // there's an association or an attempt to end. With neither (a retry

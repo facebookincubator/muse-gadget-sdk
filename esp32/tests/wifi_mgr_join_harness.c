@@ -120,10 +120,19 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t m) {
     return pdTRUE;
 }
 
-// A timer fires only when a case calls its callback (fire_timer()), as the
-// timer task would.
-struct fake_timer { TimerCallbackFunction_t cb; int changes; };
+// A timer fires only when a case says it came due (fire_timer()), as the
+// timer task would, and only while it's running, as FreeRTOS's one-shot
+// timers do: started (a change of period starts a stopped one too), stopped,
+// and stopped as it fires. Commands sent while the timer task runs a callback,
+// from the callback or from another task, wait in its queue and take effect
+// after the callback, in the order sent; and the timer task runs the callback
+// of a timer that came due before it reads a stop sent since
+// (prvProcessTimerOrBlockTask() before prvProcessReceivedCommands()).
+struct fake_timer { TimerCallbackFunction_t cb; int changes; bool running; };
 static TimerHandle_t s_timer;   // the last one made (wifi_mgr's reconnect timer)
+static _Atomic bool s_timer_task_busy;
+static bool s_timer_queue[8];
+static int s_timer_queued;
 TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t reload, void *id,
                            TimerCallbackFunction_t cb) {
     (void)name; (void)period; (void)reload; (void)id;
@@ -131,9 +140,37 @@ TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t reloa
     t->cb = cb;
     return s_timer = t;
 }
-BaseType_t xTimerChangePeriod(TimerHandle_t t, TickType_t p, TickType_t w) { (void)p; (void)w; t->changes++; return pdTRUE; }
-BaseType_t xTimerStart(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
-BaseType_t xTimerStop(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
+static BaseType_t timer_command(TimerHandle_t t, bool run) {
+    if (!s_timer_task_busy) {
+        t->running = run;
+    } else if (s_timer_queued < (int)(sizeof(s_timer_queue) / sizeof(s_timer_queue[0]))) {
+        s_timer_queue[s_timer_queued++] = run;
+    } else {
+        return pdFALSE;
+    }
+    return pdTRUE;
+}
+BaseType_t xTimerChangePeriod(TimerHandle_t t, TickType_t p, TickType_t w) { (void)p; (void)w; t->changes++; return timer_command(t, true); }
+BaseType_t xTimerStart(TimerHandle_t t, TickType_t w) { (void)w; return timer_command(t, true); }
+BaseType_t xTimerStop(TimerHandle_t t, TickType_t w) { (void)w; return timer_command(t, false); }
+// Another task, between the timer coming due and its callback (its commands
+// queued behind the callback's run): once, at the next firing.
+static void (*s_as_timer_fires)(void);
+// The timer task: the reconnect timer came due (before whatever
+// s_as_timer_fires does). False if it wasn't running.
+static bool timer_due(void) {
+    if (!s_timer || !s_timer->running) return false;
+    s_timer->running = false;   // a one-shot: stopped as it fires
+    s_timer_task_busy = true;
+    void (*other)(void) = s_as_timer_fires;
+    s_as_timer_fires = NULL;
+    if (other) other();
+    s_timer->cb(s_timer);
+    s_timer_task_busy = false;
+    for (int i = 0; i < s_timer_queued; i++) s_timer->running = s_timer_queue[i];
+    s_timer_queued = 0;
+    return true;
+}
 
 // ---- esp_event / esp_netif -------------------------------------------------
 // The event loop: an event goes to each handler registered for its base and
@@ -258,7 +295,23 @@ static bool s_scan_running, s_scan_cut;
 // Another task, while the radio listens: run once, inside the next scan.
 static void (*s_during_scan)(void);
 
+// reconnect_mid_connect: the first connect by the timer task (the main
+// thread) stops at its start until the other task's disconnect has returned,
+// or for 200 ms if it doesn't (it waits for this connect).
+static _Atomic int s_connect_stall;   // 1: armed, 2: stalled
+static _Atomic bool s_disconnect_returned;
+static void stall_connect(void) {
+    if (s_connect_stall != 1) return;
+    s_connect_stall = 2;
+    for (int i = 0; i < 200 && !s_disconnect_returned; i++) {
+        struct timespec t = { 0, 1000000 };
+        nanosleep(&t, NULL);
+    }
+    s_connect_stall = 0;
+}
+
 esp_err_t esp_wifi_connect(void) {
+    stall_connect();
     s_connect_calls++;
     s_awake_at_connect = s_awake_depth;
     if (s_scan_running) s_scan_cut = true;
@@ -467,7 +520,32 @@ static void *race_hold(void *arg) {
 static void stop_retries(void) { wifi_mgr_disconnect(); }   // join_saved_networks(), before its own scans
 static void stop_scan(void) { esp_wifi_scan_stop(); }        // something else ends it
 static void cancel_join(void) { wifi_mgr_cancel_join(); }    // setup taking over
-static void fire_timer(void) { s_timer->cb(s_timer); }      // the timer task
+static void fire_timer(void) { CHECK(timer_due()); }       // the timer task
+static void wifi_off(void) { wifi_mgr_disconnect(); }         // Wi-Fi turned off, a nap, a forget, an unpair
+// A connect's join under way, as the timer task's own callback runs (s_on_critical).
+static void late_reconnect(void) { s_timer->cb(s_timer); }
+static void *disconnect_mid_connect(void *arg) {
+    (void)arg;
+    while (s_connect_stall != 2) {
+        struct timespec t = { 0, 1000000 };
+        nanosleep(&t, NULL);
+    }
+    wifi_mgr_disconnect();
+    s_disconnect_returned = true;
+    return NULL;
+}
+// Joined home, then dropped: a reconnect scheduled.
+static int joined_then_dropped(void) {
+    s_nap = 0;
+    int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+    add_ap("cafe", 2, -60, WIFI_AUTH_OPEN, NULL);
+    CHECK(join("home", "longpassword") && on(home));
+    int was = s_joined;
+    s_joined = -1;
+    deliver_disconnect(WIFI_REASON_BEACON_TIMEOUT, s_aps[was].bssid);
+    CHECK(s_timer && s_timer->running && !wifi_mgr_is_connected());
+    return home;
+}
 
 int main(int argc, char **argv) {
     wifi_mgr_init();
@@ -1415,6 +1493,71 @@ int main(int argc, char **argv) {
         fire_timer();   // no scan now: it reconnects
         CHECK(s_connect_calls == connects + 1);
         printf("PASS reconnect_waits_for_scan\n");
+    } else if (!strcmp(which, "reconnect_cancelled_during_scan")) {
+        // The reconnect comes due while a scan runs, and Wi-Fi is turned off
+        // (a nap, a forget) before its callback puts it off: it stays off,
+        // the scan ends and nothing reconnects, ever.
+        joined_then_dropped();
+        int connects = s_connect_calls;
+        wifi_scan_entry_t seen[8];
+        s_as_timer_fires = wifi_off;
+        s_during_scan = fire_timer;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2);
+        CHECK(!timer_due());   // nothing waits on the scan any more
+        CHECK(s_connect_calls == connects && s_joined < 0 && !wifi_mgr_is_connected());
+        // Nor does a drop of anything joined before bring it back.
+        deliver_disconnect(WIFI_REASON_BEACON_TIMEOUT, NULL);
+        CHECK(!timer_due() && s_connect_calls == connects);
+        // And a put-off one, turned off between its waits, the same.
+        joined_then_dropped();
+        connects = s_connect_calls;
+        s_during_scan = fire_timer;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2 && s_timer->running);   // put off
+        s_as_timer_fires = wifi_off;
+        CHECK(timer_due() && !timer_due());
+        CHECK(s_connect_calls == connects && !wifi_mgr_is_connected());
+        printf("PASS reconnect_cancelled_during_scan\n");
+    } else if (!strcmp(which, "reconnect_cancelled_as_due")) {
+        // No scan: Wi-Fi turned off after the reconnect came due, before the
+        // timer task ran it. Nothing reconnects.
+        joined_then_dropped();
+        int connects = s_connect_calls;
+        s_as_timer_fires = wifi_off;
+        CHECK(timer_due() && !timer_due());
+        CHECK(s_connect_calls == connects && s_joined < 0 && !wifi_mgr_is_connected());
+        printf("PASS reconnect_cancelled_as_due\n");
+    } else if (!strcmp(which, "reconnect_mid_connect")) {
+        // Wi-Fi turned off while the timer task's reconnect is under way
+        // (another task): it ends that reconnect, and nothing comes back.
+        joined_then_dropped();
+        pthread_t other;
+        s_connect_stall = 1;
+        CHECK(pthread_create(&other, NULL, disconnect_mid_connect, NULL) == 0);
+        CHECK(timer_due());
+        CHECK(pthread_join(other, NULL) == 0);
+        CHECK(s_joined < 0 && !wifi_mgr_is_connected());
+        CHECK(!timer_due());
+        printf("PASS reconnect_mid_connect\n");
+    } else if (!strcmp(which, "reconnect_during_join")) {
+        // A reconnect that came due before a join began runs while the join
+        // has the radio (its stop came too late for it, or a scan's wait
+        // started it again): it leaves the join alone.
+        int home = joined_then_dropped();
+        int connects = s_connect_calls;
+        s_on_critical = late_reconnect;   // the join takes its cached AP under a critical section
+        CHECK(join("cafe", "") && s_connect_calls == connects + 1 && s_joined != home);
+        CHECK(!timer_due());
+        // And one that came due during a scan and got put off, its stop
+        // undone, the same, after the join too.
+        joined_then_dropped();
+        wifi_scan_entry_t seen[8];
+        s_during_scan = fire_timer;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2 && s_timer->running);
+        connects = s_connect_calls;
+        CHECK(join("cafe", "") && s_connect_calls == connects + 1);
+        s_timer->running = true;   // the stop lost behind the wait's restart
+        CHECK(timer_due() && s_connect_calls == connects + 1 && wifi_mgr_is_connected());
+        printf("PASS reconnect_during_join\n");
     } else if (!strcmp(which, "ble_awake")) {
         // The BLE controller is held awake while the radio scans or joins,
         // and let go after, whatever the outcome.
