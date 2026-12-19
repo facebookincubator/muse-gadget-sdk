@@ -1249,7 +1249,7 @@ configure_bluez() {
     # so keep the negotiated MTU at 256, as the ESP32 firmware does.
     local result
     result="$(as_root python3 -I - "$BLUEZ_CONF" <<'EOF'
-import re, shutil, sys
+import os, re, shutil, sys, tempfile
 path = sys.argv[1]
 try:
     text = open(path).read()
@@ -1267,11 +1267,15 @@ elif re.search(r"^\[GATT\]\s*$", text, re.M):
     text = re.sub(r"^\[GATT\]\s*$", "[GATT]\n" + line, text, count=1, flags=re.M)
 else:
     text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line + "\n"
-if text != "":
-    try:
-        shutil.copy2(path, path + ".pre-musegadget")
-    except FileNotFoundError:
-        pass
+backup = path + ".pre-musegadget"
+if os.path.isfile(path) and not os.path.lexists(backup):
+    # Publish a complete copy without replacing a backup from another run.
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path)) as tmp:
+        shutil.copy2(path, tmp.name)
+        try:
+            os.link(tmp.name, backup)
+        except FileExistsError:
+            pass
 open(path, "w").write(text)
 print("changed")
 EOF
