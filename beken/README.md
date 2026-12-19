@@ -164,8 +164,8 @@ answers only a phone that passed the token proof, a picture goes only to such
 a phone or to your Muse, a firmware update over Bluetooth needs the proof too,
 and nothing on a console confirms a setup. `tools/build.sh --bench` builds a
 bench image for test rigs: open output, console words that act for a person
-(`pair.confirm`, the talk key, stored clips) and updates by URL over Wi-Fi
-(`ota.url`). Bench images are for bench units only.
+(`pair.confirm`, key presses over the cable, the talk key, stored clips) and
+updates by URL over Wi-Fi (`ota.url`). Bench images are for bench units only.
 
 ## Flash it
 

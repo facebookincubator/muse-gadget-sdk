@@ -22,6 +22,7 @@ set(srcs
 	ait_font.c
 	ait_cam_icon.c
 	ait_keys_core.c
+	ait_keys_word.c
 )
 
 armino_component_register(SRCS "${srcs}" INCLUDE_DIRS "${incs}"

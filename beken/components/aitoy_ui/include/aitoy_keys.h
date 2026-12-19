@@ -26,6 +26,7 @@
 #define AITOY_KEYS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -90,6 +91,19 @@ bool ait_keys_core_idle(void);
 void ait_keys_core_show(uint32_t shown);
 /* Every key down has reported STUCK and nothing is settling: the poller may slow down. */
 bool ait_keys_core_stuck(void);
+
+/* The `key` word on the wired consoles (ait_keys_word.c, docs/ui.md): on a bench build (CONFIG_MG_AUTOMATION) the
+ * poller reads a key down as if its contact were closed, through the same sampling and debouncer as a finger's press:
+ * `key <s1|s2|s3> [ms]` for ms (AIT_KEYS_PRESS_MS by default), `key <k> down` until `key <k> up`. ait_keys_word()
+ * takes the line's words (argv[0] "key") at now, the poller's clock, and writes its answer into reply (no "@"): 1 with
+ * *key and *until for the caller to apply (the key reads down while now < until: now + ms, AIT_KEYS_HELD, or 0 for
+ * up), 0 for a usage, -1 on a release build, whose word only answers that it is a bench build word. */
+#define AIT_KEYS_PRESS_MS 120
+#define AIT_KEYS_HELD UINT64_MAX
+int ait_keys_word(int argc, char **argv, uint64_t now, int *key, uint64_t *until, char *reply, size_t cap);
+/* The keys the word holds down at now, bit per key (until: each key's, as ait_keys_word gave it); only a bench build's
+ * poller adds them to what it reads. */
+uint8_t ait_keys_held(const uint64_t until[AITOY_KEY_COUNT], uint64_t now);
 
 #ifdef __cplusplus
 }

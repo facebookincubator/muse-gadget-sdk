@@ -151,7 +151,7 @@ What changes:
 | Link setup | only a key press confirms | also `pair.confirm` (`MGLS_ENABLE_SIMULATED_PRESS`) |
 | Firmware update over Bluetooth | a central that passed the token proof | any central |
 | Nordic UART console | a central that hasn't passed this connection's token proof, the gadget set up or not, gets `mg`, `ota?` and `wifi?` (the state only); `sdktoken <token>` only on the wired console; the log mirror waits for the proof on a gadget that is set up or saves a Wi-Fi network | everything but `sdktoken <token>` |
-| Console words that act for a person, and the tuning words | absent or answered "a bench build word" | `aud key`, `aud clip`, `aud selftest`, `aud tone`/`ana`/`dig`/`mode`/`dc`, `ui ...` setters, `led ...`, `power.off <secs>`, `ble pause`, `wifi join`, `vm.req`, `vm.open`, `vm.close`, `vm.ping`, `ota.url` |
+| Console words that act for a person, and the tuning words | absent or answered "a bench build word" | `aud key`, `aud clip`, `aud selftest`, `aud tone`/`ana`/`dig`/`mode`/`dc`, `ui ...` setters (`ui warn` included), `key ...` (a key press over the cable), `led ...`, `power.off <secs>`, `ble pause`, `wifi join`, `vm.req`, `vm.open`, `vm.close`, `vm.ping`, `ota.url` |
 
 A unit someone uses runs a release build; bench builds go on bench units
 only. Every image's build id (`mg_bk_build_id.h`, generated) hashes the
@@ -210,7 +210,8 @@ of up to 159 characters (a longer one is refused, never shortened).
 | `ota?` | the running image and any update |
 | `wifi?`, `wifi known`, `wifi forget [ssid]`, `wifi scan` | Wi-Fi (`docs/wifi.md`) |
 | `mg.reboot` | restart |
-| `pair.confirm` | bench builds: confirm a waiting pairing prompt |
+| `pair.confirm` | bench builds: confirm a waiting pairing prompt (no key press) |
+| `key <s1\|s2\|s3> [ms\|down\|up]` | bench builds, wired consoles: press a key, through the keys' own debouncer ([`docs/ui.md`](docs/ui.md), Keys) |
 | `ble pause [secs\|0]` | bench builds: drop the phone for a while so a bench tool can connect |
 
 Each component adds its own (`aud`, `cam`, `ui`, `led`, `motion?`, `vib`,

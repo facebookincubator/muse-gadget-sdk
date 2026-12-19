@@ -16,7 +16,8 @@
 # Host renderer: builds the eyes UI's own code for Linux with gcc (and the
 # system zlib for the PNGs), renders the docs' state and animation sheets and
 # runs the checks (the privacy indicators, the prompt and ring gate, the
-# keys). Exits 0 when every check passes.
+# keys), then the `key` word with the debouncer as a bench build and as a
+# release build (test_keys_word.c). Exits 0 when every check passes.
 #   components/aitoy_ui/host/run.sh [OUTDIR]     (default host/out)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,3 +31,10 @@ srcs="$src/ait_gfx.c $src/ait_font.c $src/ait_cam_icon.c $src/ait_scene.c $src/a
 gcc $cflags -o "$build/aitoy_ui_host" $srcs -lz -lm
 
 "$build/aitoy_ui_host" "$out"
+for variant in bench release; do
+	def=
+	[ "$variant" = bench ] && def=-DCONFIG_MG_AUTOMATION=1
+	# shellcheck disable=SC2086
+	gcc $cflags $def -o "$build/keys_word_$variant" "$here/test_keys_word.c" "$src/ait_keys_word.c" "$src/ait_keys_core.c"
+	"$build/keys_word_$variant"
+done
