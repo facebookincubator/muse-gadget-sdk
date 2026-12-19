@@ -1247,7 +1247,7 @@ warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
 configure_bluez() {
     # The Muse Android app writes (MTU - 3)-byte packets and fails above 512,
     # so keep the negotiated MTU at 256, as the ESP32 firmware does.
-    local result
+    local result battery_changed=0
     result="$(as_root python3 -I - "$BLUEZ_CONF" <<'EOF'
 import re, shutil, sys
 path = sys.argv[1]
@@ -1278,6 +1278,9 @@ EOF
 )"
     if [ "$result" = changed ]; then
         say "Set BlueZ ExchangeMTU = 256 (backup: $BLUEZ_CONF.pre-musegadget)"
+    fi
+    disable_bluez_battery
+    if [ "$result" = changed ] || [ "$battery_changed" = 1 ]; then
         if systemd_running; then
             as_root systemctl restart bluetooth
         elif openrc_running; then
@@ -1286,7 +1289,6 @@ EOF
             as_root dinitctl restart bluetoothd
         fi
     fi
-    disable_bluez_battery
 }
 
 # BlueZ's battery plugin reads a connecting phone's battery level. iPhones
@@ -1339,7 +1341,7 @@ EOF
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DROPIN)"
             as_root systemctl daemon-reload
-            as_root systemctl restart bluetooth
+            battery_changed=1
             ;;
         skipped) say "Left BlueZ plugins as they are: could not read bluetooth.service's command line." ;;
     esac
@@ -1400,7 +1402,7 @@ EOF
     case "$result" in
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_CONFD)"
-            as_root rc-service bluetooth restart
+            battery_changed=1
             ;;
         skipped) say "Left BlueZ plugins as they are: could not rewrite BLUETOOTH_OPTS in $BLUEZ_CONFD safely." ;;
     esac
@@ -1472,7 +1474,7 @@ EOF
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DINIT)"
             dinit_reload bluetoothd || die "couldn't reload the bluetoothd service in dinit."
-            as_root dinitctl restart bluetoothd
+            battery_changed=1
             ;;
         skipped) say "Left BlueZ plugins as they are: could not rewrite bluetoothd's command line safely." ;;
     esac

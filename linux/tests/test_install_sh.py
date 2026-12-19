@@ -2052,10 +2052,44 @@ def test_a_proxy_is_never_handed_to_doas(tmp_path):
     assert "proxy=" not in result.stdout and "doas" in result.stderr
 
 
+@pytest.mark.parametrize("init", ["systemd", "openrc", "dinit"])
+@pytest.mark.parametrize("mtu,battery", [(True, True), (True, False), (False, True), (False, False)])
+def test_bluez_restarts_once_after_both_settings(tmp_path, init, mtu, battery):
+    (tmp_path / "main.conf").write_text("[GATT]\nExchangeMTU = %d\n" % (517 if mtu else 256))
+    opts = "" if battery else " --noplugin=battery"
+    (tmp_path / "bluetooth").write_text(f'BLUETOOTH_OPTS="{opts.strip()}"\n')
+    (tmp_path / "bluetoothd.system").write_text(f"command = /usr/bin/bluetoothd{opts}\n")
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{tmp_path}/main.conf"
+BLUEZ_CONFD="{tmp_path}/bluetooth"
+BLUEZ_DROPIN="{tmp_path}/drop-in.conf"
+BLUEZ_DINIT="{tmp_path}/bluetoothd"
+BLUEZ_DINIT_SYSTEM="{tmp_path}/bluetoothd.system"
+as_root() {{ "$@"; }}
+systemd_running() {{ [ "{init}" = systemd ]; }}
+openrc_running() {{ [ "{init}" = openrc ]; }}
+dinit_running() {{ [ "{init}" = dinit ]; }}
+systemctl() {{
+    if [ "$1" = cat ]; then echo "ExecStart=/usr/bin/bluetoothd{opts}"; else echo "call $*"; fi
+}}
+rc-service() {{ echo "call $*"; }}
+dinitctl() {{ echo "call $*"; }}
+configure_bluez
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    calls = [line for line in result.stdout.splitlines() if line.startswith("call ")]
+    reloads = {"systemd": ["call daemon-reload"], "openrc": [], "dinit": ["call reload bluetoothd"]}
+    restart = {"systemd": "call restart bluetooth", "openrc": "call bluetooth restart",
+               "dinit": "call restart bluetoothd"}
+    assert calls == (reloads[init] if battery else []) + ([restart[init]] if mtu or battery else [])
+
+
 # --- BlueZ on OpenRC ---------------------------------------------------------
 
 def turn_off_bluez_battery_openrc(tmp_path, text=None):
-    """Run disable_bluez_battery_openrc on tmp_path/bluetooth, first holding ``text`` if given."""
+    """Run configure_bluez on tmp_path/bluetooth, first holding ``text`` if given."""
     confd = tmp_path / "bluetooth"
     if text is not None:
         confd.write_text(text)
@@ -2064,7 +2098,12 @@ source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
 rc-service() {{ echo "rc-service $*"; }}
 BLUEZ_CONFD="{confd}"
-disable_bluez_battery_openrc
+BLUEZ_CONF="{tmp_path / 'main.conf'}"
+printf '[GATT]\\nExchangeMTU = 256\\n' > "$BLUEZ_CONF"
+systemd_running() {{ false; }}
+openrc_running() {{ true; }}
+dinit_running() {{ false; }}
+configure_bluez
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -2121,7 +2160,12 @@ as_root() {{ "$@"; }}
 dinitctl() {{ echo "dinitctl $*"; }}
 BLUEZ_DINIT="{unit}"
 BLUEZ_DINIT_SYSTEM="{system}"
-disable_bluez_battery_dinit
+BLUEZ_CONF="{tmp_path / 'main.conf'}"
+printf '[GATT]\\nExchangeMTU = 256\\n' > "$BLUEZ_CONF"
+systemd_running() {{ false; }}
+openrc_running() {{ false; }}
+dinit_running() {{ true; }}
+configure_bluez
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
