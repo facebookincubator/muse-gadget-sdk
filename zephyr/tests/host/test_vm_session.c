@@ -279,7 +279,16 @@ static size_t next_device_msg(int *seen, uint8_t *out, size_t cap)
 	return 0;
 }
 
-/* The control JSON in a device message (a body chunk on stream 1), or NULL. */
+/* The control stream each route uses (mgcommands.h, Control stream): the
+ * Gadget API's, and the daemon's /link-control after a refusal. */
+#define GADGET_STREAM 1
+#define DAEMON_STREAM 5
+/* The stream of the last control JSON control_json() read. */
+static int64_t control_stream;
+
+/* The control JSON in a device message (a body chunk on the control stream:
+ * stream 1 on the Gadget API's service, or stream 5 on the daemon's), or
+ * NULL. */
 static const char *control_json(const uint8_t *msg, size_t len)
 {
 	static char json[4200];
@@ -287,12 +296,14 @@ static const char *control_json(const uint8_t *msg, size_t len)
 	struct mg_env_frame f;
 	uint8_t service = 9;
 
-	if (mg_env_decode_request_envelope(msg, len, &service, &payload) || service != 0 ||
+	if (mg_env_decode_request_envelope(msg, len, &service, &payload) ||
 	    mg_env_decode_frame(payload.p, payload.n, NULL, 0, &f) || f.kind != MG_ENV_BODY_CHUNK ||
-	    f.stream_id != 1 || f.body.n < 4 || get32(f.body.p) != f.body.n - 4 ||
-	    f.body.n - 4 >= sizeof(json)) {
+	    !((service == MG_ENV_GADGET && f.stream_id == GADGET_STREAM) ||
+	      (service == MG_ENV_DAEMON && f.stream_id == DAEMON_STREAM)) ||
+	    f.body.n < 4 || get32(f.body.p) != f.body.n - 4 || f.body.n - 4 >= sizeof(json)) {
 		return NULL;
 	}
+	control_stream = f.stream_id;
 	memcpy(json, &f.body.p[4], f.body.n - 4);
 	json[f.body.n - 4] = '\0';
 	return json;
@@ -1451,7 +1462,7 @@ static void test_control_framing(void)
 	size_t n;
 	int seen;
 
-	printf("  /link-control framing: split, joined, oversized, other streams\n");
+	printf("  control stream framing: split, joined, oversized, other streams\n");
 	use_vector_commands();
 	open_session(247, 65536);
 
@@ -1568,7 +1579,7 @@ static void test_control_response_body(void)
 	size_t cn;
 	int n;
 
-	printf("  /link-control: messages in the 200 response's own body are read\n");
+	printf("  control stream: messages in the 200 response's own body are read\n");
 	use_vector_commands();
 	connect_fresh(247, true, true, true);
 	hello(65536, 65536);
@@ -1589,11 +1600,14 @@ static void test_control_response_body(void)
 static void test_control_failure(void)
 {
 	const struct mg_env_frame reset = {.stream_id = 1, .kind = MG_ENV_RESET, .reset_code = 2};
-	const struct mg_env_frame refused = {.stream_id = 1, .kind = MG_ENV_RESPONSE, .status = 403};
+	/* Not 403 or 404: those, first on the stream, fall back to /link-control
+	 * (test_control_fallback). */
+	const struct mg_env_frame refused = {.stream_id = 1, .kind = MG_ENV_RESPONSE,
+					     .status = 500};
 	const struct mg_env_frame other = {.stream_id = 3, .kind = MG_ENV_RESET, .reset_code = 2};
 	int seen = 0;
 
-	printf("  /link-control reset or refused: a new session, with backoff\n");
+	printf("  control stream reset or refused: a new session, with backoff\n");
 	use_vector_commands();
 	open_session(247, 65536);
 	/* Another stream's reset: nothing. */
@@ -1612,7 +1626,7 @@ static void test_control_failure(void)
 	host_notes_clear();
 	host_advance((int64_t)CONFIG_MG_VM_LINK_HEARTBEAT_S * 2000);
 	CHECK(host_nnotes == 0);
-	/* The client reopens: /link-control and link.register again. */
+	/* The client reopens: the control stream and link.register again. */
 	state(mg_session_state_closed, 1);
 	state(mg_session_state_open, 2);
 	CHECK(next_control(&seen) == NULL); /* the POST */
@@ -1659,14 +1673,179 @@ static void test_control_failure(void)
 	host_notify_skip = host_notify_fail = 0;
 }
 
-/* A clean end of /link-control alone asks nothing (the
+/* The next request the device sent (its control stream's POST), or false:
+ * its service, stream and path. */
+static bool next_post(int *seen, uint8_t *service, int64_t *stream, char *path, size_t cap)
+{
+	static uint8_t msg[512];
+	struct mg_env_bytes payload;
+	struct mg_env_frame f;
+	size_t n = next_device_msg(seen, msg, sizeof(msg));
+
+	if (n == 0 || mg_env_decode_request_envelope(msg, n, service, &payload) ||
+	    mg_env_decode_frame(payload.p, payload.n, NULL, 0, &f) || f.kind != MG_ENV_REQUEST ||
+	    f.verb.n != 4 || memcmp(f.verb.p, "POST", 4) != 0 || f.path.n >= cap) {
+		return false;
+	}
+	*stream = f.stream_id;
+	memcpy(path, f.path.p, f.path.n);
+	path[f.path.n] = '\0';
+	return true;
+}
+
+/* The device opened its control stream on this route and registered there:
+ * the POST, then link.register, nothing else. */
+static bool opened_on(int *seen, uint8_t want_service, int64_t want_stream, const char *want_path)
+{
+	uint8_t service = 9;
+	int64_t stream = 0;
+	char path[64];
+	const char *j;
+
+	if (!next_post(seen, &service, &stream, path, sizeof(path)) || service != want_service ||
+	    stream != want_stream || strcmp(path, want_path) != 0) {
+		return false;
+	}
+	j = next_control(seen);
+	return j && strstr(j, "\"method\":\"link.register\"") != NULL &&
+	       control_stream == want_stream && next_device_msg(seen, (uint8_t[512]){0}, 512) == 0;
+}
+
+/* A control message from the VM on this stream. */
+static void vm_send_json_on(int64_t stream, const char *json)
+{
+	static uint8_t c[4200], m[4300];
+	size_t n = control(json, c);
+
+	send_frag(mg_session_data, m, vm_chunk(stream, c, n, m, sizeof(m)));
+}
+
+/* hello and open, the device's POST and link.register not yet answered. */
+static void open_unanswered(int *seen)
+{
+	connect_fresh(247, true, true, true);
+	hello(65536, 65536);
+	host_notes_clear();
+	*seen = 0;
+	state(mg_session_state_open, 1);
+}
+
+/* mgcommands.h, Control stream: the Gadget API's control stream first; the
+ * phone's relay that carries only the daemon's service resets it
+ * (refused_stream), a VM that doesn't serve it answers 403 or 404, and the
+ * device falls back to the daemon's /link-control on stream 5 at once and
+ * for the rest of the connection. Nothing else falls back. */
+static void test_control_fallback(void)
+{
+	const struct mg_env_frame relay_refused = {.stream_id = GADGET_STREAM, .kind = MG_ENV_RESET,
+						   .reset_code = MG_ENV_RESET_REFUSED_STREAM};
+	const struct mg_env_frame ok1 = {.stream_id = GADGET_STREAM, .kind = MG_ENV_RESPONSE,
+					 .status = 200};
+	const struct mg_env_frame ok5 = {.stream_id = DAEMON_STREAM, .kind = MG_ENV_RESPONSE,
+					 .status = 200};
+	static const int statuses[] = {403, 404};
+	const char *j;
+	int seen = 0;
+
+	printf("  control stream: the Gadget API, /link-control on stream 5 after a refusal, "
+	       "for the connection\n");
+	use_vector_commands();
+
+	/* The relay's refusal. */
+	open_unanswered(&seen);
+	CHECK(opened_on(&seen, MG_ENV_GADGET, GADGET_STREAM, "/api/gadget/control"));
+	CHECK(!mg_vm_link_daemon_route());
+	host_notes_clear();
+	seen = 0;
+	vm_frame(&relay_refused);
+	CHECK(mg_vm_link_daemon_route());
+	CHECK(opened_on(&seen, MG_ENV_DAEMON, DAEMON_STREAM, "/link-control"));
+	vm_frame(&ok5);
+	vm_send_json_on(DAEMON_STREAM, "{\"type\":\"res\",\"id\":\"reg-1\",\"result\":"
+					"{\"status\":\"registered\"}}");
+	CHECK(mg_vm_link_registered());
+	/* Commands, their results and the device's own messages on stream 5. */
+	host_notes_clear();
+	seen = 0;
+	vm_send_json_on(DAEMON_STREAM, "{\"method\":\"link.invoke\",\"id\":\"h\",\"command\":"
+					"\"device.health\",\"params\":{}}");
+	j = next_control(&seen);
+	CHECK(j && strstr(j, "\"id\":\"h\",\"ok\":true") != NULL &&
+	      control_stream == DAEMON_STREAM);
+	CHECK(mg_vm_link_send_test() == 0);
+	j = next_control(&seen);
+	CHECK(j && strcmp(j, "{\"method\":\"link.heartbeat\"}") == 0 &&
+	      control_stream == DAEMON_STREAM);
+	/* What still comes on stream 1 is nobody's: no result, no reopen. */
+	host_notes_clear();
+	seen = 0;
+	vm_send_json_on(GADGET_STREAM, "{\"method\":\"link.invoke\",\"id\":\"x\",\"command\":"
+					"\"device.health\",\"params\":{}}");
+	vm_frame(&relay_refused);
+	host_advance(20000);
+	CHECK(next_device_msg(&seen, (uint8_t[512]){0}, 512) == 0 && mg_vm_link_registered());
+	/* The next session of the connection opens /link-control at once. */
+	state(mg_session_state_closed, 1);
+	host_notes_clear();
+	seen = 0;
+	state(mg_session_state_open, 2);
+	CHECK(opened_on(&seen, MG_ENV_DAEMON, DAEMON_STREAM, "/link-control"));
+	/* A new connection tries the Gadget API again. */
+	open_unanswered(&seen);
+	CHECK(!mg_vm_link_daemon_route());
+	CHECK(opened_on(&seen, MG_ENV_GADGET, GADGET_STREAM, "/api/gadget/control"));
+
+	/* The VM's 403 or 404, first on the stream: the same fallback. */
+	for (size_t i = 0; i < ARRAY_SIZE(statuses); i++) {
+		const struct mg_env_frame no = {.stream_id = GADGET_STREAM, .kind = MG_ENV_RESPONSE,
+						.status = statuses[i], .end_body = true};
+
+		open_unanswered(&seen);
+		host_notes_clear();
+		seen = 0;
+		vm_frame(&no);
+		CHECK(mg_vm_link_daemon_route());
+		CHECK(opened_on(&seen, MG_ENV_DAEMON, DAEMON_STREAM, "/link-control"));
+	}
+
+	/* Anything else is the control stream's own: a reset with another code
+	 * before any answer ends it (a new session after the backoff, still on
+	 * the Gadget API)... */
+	open_unanswered(&seen);
+	host_notes_clear();
+	vm_frame(&(const struct mg_env_frame){.stream_id = GADGET_STREAM, .kind = MG_ENV_RESET,
+					     .reset_code = MG_ENV_RESET_SERVICE_UNAVAILABLE});
+	CHECK(!mg_vm_link_daemon_route());
+	host_notes_clear();
+	host_advance(1000);
+	CHECK(open_requests((const uint8_t[]){0, 1}, 2));
+	state(mg_session_state_closed, 1);
+	host_notes_clear();
+	seen = 0;
+	state(mg_session_state_open, 2);
+	CHECK(opened_on(&seen, MG_ENV_GADGET, GADGET_STREAM, "/api/gadget/control"));
+	/* ...and once the stream has answered, neither a refused_stream reset
+	 * nor a 403 falls back. */
+	vm_frame(&ok1);
+	vm_frame(&relay_refused);
+	CHECK(!mg_vm_link_daemon_route() && !mg_vm_link_registered());
+	state(mg_session_state_closed, 2);
+	state(mg_session_state_open, 3);
+	vm_frame(&ok1);
+	vm_frame(&(const struct mg_env_frame){.stream_id = GADGET_STREAM, .kind = MG_ENV_RESPONSE,
+					     .status = 403});
+	CHECK(!mg_vm_link_daemon_route());
+	state(mg_session_state_closed, 3);
+}
+
+/* A clean end of the control stream alone asks nothing (the
  * client reports closed, and the session's re-ask reopens: one path). */
 static void test_control_clean_end(void)
 {
 	const struct mg_env_frame end = {.stream_id = 1, .kind = MG_ENV_BODY_CHUNK,
 					 .end_body = true};
 
-	printf("  /link-control ended cleanly: no open_request of its own\n");
+	printf("  control stream ended cleanly: no open_request of its own\n");
 	use_vector_commands();
 	open_session(247, 65536);
 	CHECK(mg_vm_link_registered());
@@ -3145,6 +3324,7 @@ HOST_MAIN(setup_all, test_sealed_clear)
 HOST_MAIN(setup_all, test_sealed_first_fragment, test_vectors, test_token_update, test_token_update_bound, test_credentials,
 	  test_sealed, test_memory, test_relay_placeholders, test_sealed_data, test_sealed_interleaved, test_sealed_saved, test_sealed_saved_opt_in, test_sealed_data_large, test_sealed_counters_unique, test_sealed_saved_backpressure, test_sealed_reopen_no_gap, test_hole_limit, test_ctr_end,
 	  test_send_queue, test_window, test_retry, test_proof_ends_session, test_write_lost,
-	  test_invoke, test_invoke_busy, test_control_framing, test_vm_unpaired, test_control_response_body, test_control_failure, test_control_clean_end,
+	  test_invoke, test_invoke_busy, test_control_framing, test_vm_unpaired, test_control_response_body, test_control_failure,
+	  test_control_fallback, test_control_clean_end,
 	  test_board_commands, test_handover_node_id)
 #endif

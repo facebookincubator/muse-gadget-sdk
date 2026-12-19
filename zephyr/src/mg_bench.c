@@ -149,7 +149,7 @@ static void status(void)
 		    ">keyauth=0|1\n"
 #if defined(CONFIG_MG_VM_SESSION)
 #define BENCH_HELP "bench: keys d (talk down), u (talk up), s (status), l (send a test " \
-		   "link-control message)" BENCH_LINES
+		   "control-stream message)" BENCH_LINES
 #else
 #define BENCH_HELP "bench: keys d (talk down), u (talk up), s (status)" BENCH_LINES
 #endif

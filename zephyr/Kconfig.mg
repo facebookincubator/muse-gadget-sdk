@@ -945,7 +945,9 @@ config MG_VM_SESSION
 	  token proof and a sealed hello the gadget hands the app its
 	  credentials, sealed under keys from the proof (the link itself isn't
 	  encrypted: BT_SMP=n), and the app carries the gadget's own Noise session to
-	  its owner's VM. On it the gadget opens /link-control, registers its
+	  its owner's VM. On it the gadget opens its control stream (the Gadget
+	  API's /api/gadget/control, or /link-control on a phone that relays
+	  only the daemon), registers its
 	  device commands (mg_vm_commands.c) and answers link.invoke.
 	  supported_features lists mg_command_session.
 
@@ -979,7 +981,7 @@ config MG_VM_SESSION_TX_QUEUE
 	  Device -> client messages waiting for the client's credit.
 
 config MG_VM_LINK_CONTROL_MAX
-	int "Largest /link-control message, either way (bytes)"
+	int "Largest control stream message, either way (bytes)"
 	default 2048
 	help
 	  link.register (with every device command's description) and
@@ -1004,7 +1006,7 @@ config MG_VM_KEEPALIVE_MS
 	help
 	  While the gadget has an active task (a user action in the
 	  last 2 min, traffic owed, a board's wait, its own open request) and
-	  its session is open, an empty frame on the open /link-control stream
+	  its session is open, an empty frame on the open control stream
 	  goes this often (at most 20 s, under iOS's
 	  ~30 s suspension of an idle backgrounded app). None with no task:
 	  the session closes, and that's normal. 0: none.

@@ -33,7 +33,7 @@ struct mg_vm_link_mem;
  *              connection (else not_found / proof_required / insecure, on
  *              any link): the device's hello, then its credentials (node
  *              id, token pair, device key) sealed, as fragments
- *   state      open starts a session: mg_vm_link opens /link-control and
+ *   state      open starts a session: mg_vm_link opens its control stream and
  *              registers; anything else ends it
  *   data       one message at a time each way, fragmented to ATT_MTU - 3,
  *              within the receiver's window; credit gives bytes back

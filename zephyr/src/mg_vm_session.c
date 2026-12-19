@@ -86,7 +86,7 @@ struct session_mem {
 	uint8_t creds_buf[MGSEAL_OVERHEAD + CREDS_MAX + 1];
 	/* Device -> client messages waiting for credit: [u32 length][bytes]... */
 	uint8_t txq[CONFIG_MG_VM_SESSION_TX_QUEUE];
-	/* /link-control's (mg_vm_link.c). */
+	/* The control stream's (mg_vm_link.c). */
 	struct mg_vm_link_mem link;
 };
 static struct session_mem *sm;
@@ -256,11 +256,11 @@ static bool reask_tentative;
  * action, for TASK_USER_MS after it (mg_vm_session_user_action()); (2) VM
  * traffic owed (mg_vm_link_owes()); (3) a board's wait
  * (mg_vm_wait_active()); (4) an open request of the gadget's own (the
- * close-then-open after a /link-control reset). The re-ask after closed or
+ * close-then-open after a control stream reset). The re-ask after closed or
  * no_network runs only while a task is active; with none the session is
  * left closed and nothing is asked; a task starting asks at once. While a
  * task is active and the session is open, mg_vm_link keeps it awake with an
- * empty /link-control frame every CONFIG_MG_VM_KEEPALIVE_MS. Registered
+ * empty control stream frame every CONFIG_MG_VM_KEEPALIVE_MS. Registered
  * commands alone don't keep a gadget reachable: an agent's invoke while
  * the session is closed gets node_offline. */
 #define TASK_USER_MS (2 * 60 * 1000)
