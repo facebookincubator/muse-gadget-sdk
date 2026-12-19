@@ -705,6 +705,30 @@ cat /mnt/main.conf
     assert ran(result, "cwd-import") == []
 
 
+@pytest.mark.parametrize("args,expected", [
+    ("--purge", None),
+    ("--uninstall", "uninstall 0"),
+    ("--uninstall --purge", "uninstall 1"),
+    ("--purge --uninstall", "uninstall 1"),
+])
+def test_purge_requires_uninstall(args, expected):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+resolve_source() {{ echo install; exit 0; }}
+uninstall() {{ echo "uninstall $PURGE"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    if expected is None:
+        assert result.returncode != 0
+        assert "--purge requires --uninstall" in result.stderr
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
+
+
 def test_main_never_runs_uv_first():
     """main sets up the prefix and uv before running uv."""
     text = INSTALL_SH.read_text()
