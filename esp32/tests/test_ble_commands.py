@@ -47,10 +47,9 @@ class BleCommandsTest(unittest.TestCase):
                 [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                  *sanitizer_flags(),
                  "-D_DEFAULT_SOURCE", "-DCJSON_NESTING_LIMIT=16",
-                 "-I", str(ROOT / "tests" / "ble_commands_fakes"),
-                 "-I", str(ROOT / "main"), "-I", str(JSON),
+                 "-I", str(ROOT.parent / "xplat" / "ble_commands" / "include"), "-I", str(JSON),
                  str(ROOT / "tests" / "ble_commands_harness.c"),
-                 str(ROOT / "main" / "ble_commands.c"),
+                 str(ROOT.parent / "xplat" / "ble_commands" / "src" / "ble_commands.c"),
                  str(cjson), "-lm", "-o", str(binary)],
                 capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

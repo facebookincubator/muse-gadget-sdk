@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 
 bool token_fp_parts(const char *secret, unsigned *len, char hex[TOKEN_FP_HEX_LEN]) {
     *len = 0;
@@ -32,7 +33,7 @@ bool token_fp_parts(const char *secret, unsigned *len, char hex[TOKEN_FP_HEX_LEN
     if (md && mbedtls_md(md, (const unsigned char *)secret, *len, hash) == 0) {
         snprintf(hex, TOKEN_FP_HEX_LEN, "%02x%02x%02x%02x", hash[0], hash[1], hash[2], hash[3]);
     }
-    memset(hash, 0, sizeof(hash));
+    mbedtls_platform_zeroize(hash, sizeof(hash));
     return true;
 }
 

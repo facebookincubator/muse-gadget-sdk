@@ -52,6 +52,14 @@
 #else
 #define MOTION_SRAM_MIN (48*1024)
 #endif
+#ifndef CONFIG_MUSE_AVATAR_CALL_PLAYBACK
+#define CONFIG_MUSE_AVATAR_CALL_PLAYBACK 0
+#endif
+/* Opt-in call playback pacing: decode starts at the lower of 8 fps and the
+ * clip rate, and a slow decode is followed by at least 20 ms of rest, so
+ * call audio keeps its CPU. A 16 fps clip plays at half speed. */
+#define CALL_PACE_US 125000
+#define CALL_REST_US 20000
 typedef struct { muse_avatar_image_t view; unsigned refs; int clip; unsigned epoch; } frame_t;
 static portMUX_TYPE s_guard=portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_source[32],s_binding[32];
@@ -90,6 +98,12 @@ static bool video_open(void) {
 #else
     return false;
 #endif
+}
+/* Opt-in only, and only in a voice call: a voice note's listening/speaking
+ * still pauses, since muse_voice_in_call() is false there. */
+static bool call_playback(muse_mode_t mode) {
+    return CONFIG_MUSE_AVATAR_CALL_PLAYBACK && muse_voice_in_call() &&
+           (mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING);
 }
 static bool voice_busy(void) {
     muse_mode_t mode=muse_state_mode(NULL);
@@ -256,7 +270,7 @@ static void run(void *arg) {
     uint8_t source[32],binding[32];unsigned epoch=0;
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
-    int64_t due=0,paused_since=0,last_pub=0,admission_since=0;
+    int64_t due=0,paused_since=0,last_pub=0,admission_since=0,next_decode=0;
     bool idle_stop=false,yielded=false,admission_failed=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
@@ -277,8 +291,10 @@ static void run(void *arg) {
         int want=atomic_load(&s_want);
         int64_t now=esp_timer_get_time();
         muse_mode_t mode=muse_state_mode(NULL);
+        bool in_call_playback=call_playback(mode);
         bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
-                    mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
+                    ((mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING) && !in_call_playback) ||
+                    mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
             admission_since=0;
             if(!paused_since)paused_since=now;
@@ -287,7 +303,7 @@ static void run(void *arg) {
             if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep() || video_open()) {idle_stop=true;break;}
             vTaskDelay(pdMS_TO_TICKS(40));continue;
         }
-        if(paused_since)due=now;
+        if(paused_since) {due=now;next_decode=0;}
         paused_since=0;
         if(want>=MUSE_AVATAR_CLIPS || !(pack.coverage&(1u<<want))) {vTaskDelay(pdMS_TO_TICKS(40));continue;}
         if(want!=clip || !dec) {
@@ -323,6 +339,23 @@ static void run(void *arg) {
             if(!pack.clip[clip].loop) {atomic_store(&s_want,MUSE_CLIP_IDLE);continue;}
             muse_vdec_close(dec);dec=NULL;continue;
         }
+        /* Call playback stretches the timeline to the paced rate instead of
+         * skipping pictures to catch up: every reference is still decoded,
+         * a 16 fps clip just plays at half speed. */
+        int64_t interval=1000000/pack.fps;
+        if(in_call_playback && interval<CALL_PACE_US)interval=CALL_PACE_US;
+        if(in_call_playback && esp_timer_get_time()<next_decode) {
+            /* Pace decode starts, not just publication: rest before taking the next picture. Anything the top of
+             * the loop decides ends the rest at once, with no picture taken: a sync yield, the call ending, a
+             * clip change, a view hiding the avatar (its ticks stop). A video view opening stops the worker
+             * here, as the pause path does, so its pack and decoder are free before the video needs the room. */
+            while(esp_timer_get_time()<next_decode && current(epoch) && atomic_load(&s_want)==clip &&
+                  !atomic_load(&s_yields) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
+                  call_playback(muse_state_mode(NULL)))
+                vTaskDelay(pdMS_TO_TICKS(2));
+            if(video_open()) {idle_stop=true;break;}
+            if(esp_timer_get_time()<next_decode) {vTaskDelay(pdMS_TO_TICKS(2));continue;}   /* the top decides */
+        }
         if(!muse_avatar_pack_frame(&pack,(unsigned)clip,&cursor,&data,&size)) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
         int64_t started=esp_timer_get_time();muse_pic_t pic;
         /* tinyh264 unescapes NAL bytes in place. The pack stays immutable,
@@ -335,18 +368,28 @@ static void run(void *arg) {
         }
         atomic_fetch_add(&s_decoded,1);
         int64_t decoded_at=esp_timer_get_time();
+        if(in_call_playback) {
+            next_decode=started+interval;
+            /* A slow decode still gets its rest before the next start. */
+            if(decoded_at-started>=CALL_REST_US && decoded_at+CALL_REST_US>next_decode) {
+                next_decode=decoded_at+CALL_REST_US;
+            }
+            /* The pace is the timeline: each picture is shown as it's decoded, so a wake-up that comes a little
+             * late (or a rest a slow decode takes) never piles up into skipped pictures and a frozen avatar. */
+            due=decoded_at;
+        }
         if(!due)due=decoded_at;
-        if(decoded_at>due+1000000/pack.fps && decoded_at-last_pub<3*(1000000/pack.fps)) {
+        if(decoded_at>due+interval && decoded_at-last_pub<3*(interval)) {
             /* Preserve every H.264 prediction reference, but omit RGB output
              * for an overdue picture so the clip does not become slow motion. */
-            atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
+            atomic_fetch_add(&s_skipped,1);due+=interval;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
         /* Decoding can't keep up at all (an S3 in a voice call decodes ~11
          * pictures a second): skipping every overdue picture would show none,
          * so show this one, at least every third interval, and restart the
          * timeline here. */
-        if(decoded_at>due+1000000/pack.fps) due=decoded_at;
+        if(decoded_at>due+interval) due=decoded_at;
         if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+(size_t)pack.width*pack.height*2+sizeof(frame_t)) {
             /* A reader still holds an older frame (a console export pins one
              * for its whole run), so a new one would cross the floor: keep
@@ -355,7 +398,7 @@ static void run(void *arg) {
             atomic_fetch_add(&s_skipped,1);
             while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip && !atomic_load(&s_yields))
                 vTaskDelay(pdMS_TO_TICKS(2));
-            due+=1000000/pack.fps;
+            due+=interval;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
         bool frame_no_room;
@@ -372,7 +415,7 @@ static void run(void *arg) {
         if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
         else release_frame(&f->view);
         atomic_store(&s_pending,0);
-        due+=1000000/pack.fps;
+        due+=interval;
         atomic_store(&s_allocated,(unsigned)pack.size+(unsigned)pack.width*pack.height*2);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
@@ -398,7 +441,8 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
-    if(pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING || pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
+    if(((pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING) && !call_playback(pose->mode)) ||
+       pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_18

@@ -35,6 +35,7 @@
 #include "muse_icons.h"
 #include "muse_input.h"
 #include "muse_link.h"
+#include "muse_pixel.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_status_conn.h"
@@ -170,6 +171,7 @@ void muse_home_geom(int w, int h, bool round, int corner_px, muse_home_geom_t *g
         if (0.45 * s <= 64 * c && 64 * c <= 0.55 * s) cell = c;
     }
     if (!cell) cell = clampi((int)(0.55 * s / 64), 1, 11);
+    if (64 * cell > MUSE_PIXEL_MAX_PX) cell = MUSE_PIXEL_MAX_PX / 64;   /* the largest the renderer draws */
     g->muse_px = 64 * cell;
     g->hold_d = pr(216.0 / 466.0 * s);
     g->button_d = clampi((int)ceil(92 * k), 44, 1000);
@@ -215,15 +217,22 @@ static bool s_muted;
 static lv_timer_t *s_flash_timer;
 static bool s_flash_on = true;
 
-/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it).
- * Weak: the simulator says per board. */
-__attribute__((weak)) bool muse_home_wifi_build(void)
-{
+/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it). A
+ * program with more than one board in it (the simulator) sets it per board. */
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
-    return false;
+static bool s_wifi_build;
 #else
-    return true;
+static bool s_wifi_build = true;
 #endif
+
+void muse_home_set_wifi_build(bool wifi)
+{
+    s_wifi_build = wifi;
+}
+
+bool muse_home_wifi_build(void)
+{
+    return s_wifi_build;
 }
 
 static void build_battery(lv_obj_t *p, int x, int y)
@@ -452,9 +461,11 @@ void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
 {
     (void)pct;
     if (level == MUSE_BATTERY_LEVEL_WARN10) {
-        muse_state_set_caption("Low battery");
+        /* Once per discharge: an owner's caption, which research activity and
+         * a pending hint never cost the user (muse_state.h). */
+        (void)muse_state_set_caption_owned("Low battery");
     } else if (level == MUSE_BATTERY_LEVEL_CRITICAL) {
-        muse_state_set_caption("Battery empty, turning off");
+        (void)muse_state_set_caption_owned("Battery empty, turning off");
     }
 }
 
@@ -1221,13 +1232,29 @@ void muse_home_tick(const muse_home_state_t *st)
     }
     set_label(s_time, buf);
 
-    /* The state line: a fresh caption, else the link's state, else the date. */
+    /* The state line: a fresh caption, else the link's state, else the date.
+     * The read stays unconditional, so a reply caption's turn flag is taken
+     * when it is written (the locked home hides a turn's reply whenever it
+     * shows); covered (Settings, the keypad, an app, an image over the face),
+     * the display window and a pending hint's stay start at the first show,
+     * and a repeated write of the same text re-arms the window. */
     uint32_t now = lv_tick_get();
+    static bool s_caption_waiting;
+    static uint32_t s_caption_writes_seen;
+    uint32_t writes = muse_state_caption_writes();
+    bool rewritten = writes != s_caption_writes_seen;
+    s_caption_writes_seen = writes;
     if (muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
-        s_caption_at = now;
         muse_mode_t m = muse_state_mode(NULL);
         s_caption_turn = m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING;
         muse_text_sentence_case(s_caption);   /* captions in sentence case */
+        s_caption_waiting = true;
+    } else if (rewritten && s_caption[0]) {
+        s_caption_waiting = true;   /* written again, the same text: asked again */
+    }
+    if (st->on_show && s_caption_waiting) {
+        s_caption_at = now;
+        s_caption_waiting = false;
     }
     const char *line;
     uint32_t color = COLOR_DIM;
@@ -1240,6 +1267,9 @@ void muse_home_tick(const muse_home_state_t *st)
     if (s_caption[0] && lv_tick_diff(now, s_caption_at) < CAPTION_SHOW_MS && !(s_locked && s_caption_turn)) {
         line = s_caption;
         color = COLOR_TEXT;
+        if (st->on_show) {
+            muse_state_caption_shown();   /* the state line has it on show: a pending hint's stay runs */
+        }
     } else if (!st->token) {
         line = "";   /* not set up: the name has the date line */
     } else if (st->link) {

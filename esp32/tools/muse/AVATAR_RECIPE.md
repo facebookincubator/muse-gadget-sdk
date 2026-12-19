@@ -190,7 +190,7 @@ prints the board's state. `chat+=TEXT` adds a line of a message, and
 `chat=TEXT` adds the last line and sends it (with `\n`, `\t` and `\\`
 escapes). `chat.cancel` drops the message or the turn in progress. The board
 acknowledges each line and streams the reply back as `@chat {...}` JSON
-lines, which `muse_hatch_text_turn` in `components/muse/muse_chat.h`
+lines, which `muse_chat_text_turn` in `components/muse/muse_chat.h`
 describes. A typed turn isn't spoken aloud, and pressing the talk button
 cancels it. `power` prints the battery meter as `@power {...}` and
 `power.reset` starts it over; `tools/muse/power.py` turns it into a report.

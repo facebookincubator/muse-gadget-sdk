@@ -43,10 +43,24 @@ def _between(source: str, start: str, end: str) -> str:
 # The session's own state and its start, stop and resume (noise_control.cpp),
 # with the task replaced: it "runs" on the VM and token it started with.
 NOISE = r"""
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#define ESP_LOGW(...) ((void)0)
+/* A setup's start hold (noise_ctrl_hold_start()) needs its deadline timer: none here, so no hold is ever on. */
+#define ESP_OK 0
+typedef int esp_err_t;
+typedef struct fake_esp_timer *esp_timer_handle_t;
+typedef enum { ESP_TIMER_TASK } esp_timer_dispatch_t;
+typedef struct {
+    void (*callback)(void *); void *arg; esp_timer_dispatch_t dispatch_method; const char *name; bool skip_unhandled_events;
+} esp_timer_create_args_t;
+static int64_t esp_timer_get_time(void) { return 0; }
+static esp_err_t esp_timer_create(const esp_timer_create_args_t *, esp_timer_handle_t *out) { *out = nullptr; return -1; }
+static esp_err_t esp_timer_start_once(esp_timer_handle_t, uint64_t) { return ESP_OK; }
+static esp_err_t esp_timer_stop(esp_timer_handle_t) { return ESP_OK; }
 typedef void *SemaphoreHandle_t;
 typedef void *QueueHandle_t;
 typedef void *TaskHandle_t;
@@ -56,6 +70,7 @@ typedef void *TaskHandle_t;
 #define pdMS_TO_TICKS(ms) (ms)
 #define tskNO_AFFINITY 0
 #define NOISE_CTRL_STACK 1
+#define NOISE_CTRL_START_HOLD_MAX_MS 3000
 #define TAG "noise"
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -83,6 +98,8 @@ static __attribute__((unused)) void device_key_wipe(void *p, size_t n) { memset(
 struct muse_task_slot_t { int unused; };
 static muse_task_slot_t s_task_slot;
 static void noise_ctrl_task(void *) {}
+static int xTaskCreate(void (*)(void *), const char *, int, void *, int, void *) { return pdPASS; }
+static void vTaskDelete(void *) {}
 static char running[256];
 extern "C" void session_started(const char *vm, const char *token);
 static int muse_task_slot_run(muse_task_slot_t *, void (*)(void *), const char *, int, void *, int,

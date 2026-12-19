@@ -46,7 +46,7 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 # The voice session's full buffers would leave 2 MB of PSRAM nearly empty once
 # connected, and chat turns run out of memory.
-CONFIG_MUSE_HATCH_COMPACT_BUFFERS=y
+CONFIG_MUSE_VOICE_SESSION_COMPACT_BUFFERS=y
 
 # Set your SDK token in build-muse-waveshare-s3-lcd128/sdkconfig (ignored by
 # Git), not here.

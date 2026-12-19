@@ -491,6 +491,9 @@ jobs:
           - board: muse-lilygo-t-embed-cc1101
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lilygo-t-embed-cc1101"
+          - board: muse-m5stack-cardputer-v11
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11"
           # The opt-in CJK caption font (sdkconfig.muse-cjk and -cjk-noto): Unifont
           # on an LVGL board, Noto on an LVGL board, and the e-paper UI, which
           # keeps Unifont under the Noto overlay.
@@ -506,6 +509,12 @@ jobs:
           - board: reterminal-e1002-daily
             target: esp32s3
             overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
+          - board: satellite1
+            target: esp32s3
+            overlays: ";devices/sdkconfig.satellite1"
+          - board: muse-waveshare-p4-lcd43
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd43"
           - board: muse-waveshare-s3-18-wifi-portal
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-18;devices/sdkconfig.muse-waveshare-s3-18-wifi-portal"
@@ -674,7 +683,7 @@ jobs:
     # Only the public repository publishes the flasher: a fork or a private copy of it never deploys its firmware
     # to Pages (a private repository's site can still be public).
     if: >-
-      github.repository == 'facebookincubator/muse-gadget-sdk' && !github.event.repository.private &&
+      github.repository == 'meta/muse-gadget-sdk' && !github.event.repository.private &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -67,11 +67,11 @@ if((NOT CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 16384 OR
           CONFIG_LWIP_TCP_RECVMBOX_SIZE GREATER_EQUAL 96 AND
           CONFIG_LWIP_TCP_SND_BUF_DEFAULT LESS_EQUAL 98304 AND
           CONFIG_LWIP_TCP_WND_DEFAULT LESS_EQUAL 98304))) AND
-   NOT ((CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV OR CONFIG_MUSE_BOARD_AI_PASSPORT) AND NOT CONFIG_SPIRAM AND
+   NOT ((CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV OR CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 OR CONFIG_MUSE_BOARD_AI_PASSPORT) AND NOT CONFIG_SPIRAM AND
         NOT CONFIG_HOMEHUB_TUNNEL AND CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 5760 AND
         CONFIG_LWIP_TCP_WND_DEFAULT EQUAL 5760))
     message(FATAL_ERROR
-        "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; 5760 on the no-tunnel Cardputer ADV and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
+        "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; 5760 on the no-tunnel Cardputer ADV, Cardputer v1.1 and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
 # A generated sdkconfig from before keeps lwIP's 1440-byte MSS, whose uploads
@@ -121,8 +121,8 @@ endif()
 if("${CONFIG_GADGET_SDK_TOKEN}" STREQUAL "")
     if(CONFIG_GADGET_SDK_TOKEN_WARN AND NOT CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH)
         set(GADGET_SDK_TOKEN_WARNING
-            "No SDK token: set CONFIG_GADGET_SDK_TOKEN (idf.py menuconfig > ESP32 Device SDK)"
-            "to the token from gadgets.muse.ai. Gadgets without one will stop pairing.")
+            "No SDK token: put yours from gadgets.muse.ai in ~/.config/muse-gadgets/sdkconfig.sdk_token"
+            "(README.md, Build), not in sdkconfig or menuconfig. Gadgets without one will stop pairing.")
         list(GET GADGET_SDK_TOKEN_WARNING 0 GADGET_SDK_TOKEN_LINE1)
         list(GET GADGET_SDK_TOKEN_WARNING 1 GADGET_SDK_TOKEN_LINE2)
         string(JOIN " " GADGET_SDK_TOKEN_WARNING_TEXT ${GADGET_SDK_TOKEN_WARNING})
@@ -158,6 +158,17 @@ endif()
 if(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION AND NOT CONFIG_HOMEHUB_DEV_BUILD)
     message(FATAL_ERROR
         "HOMEHUB_DEV_SKIP_ATTESTATION is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# The test-rig console confirms a setup with no button (Kconfig makes it depend on the dev build; this also catches a
+# -D or stale-config override), and says so at every build that has it.
+if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
+    if(NOT CONFIG_HOMEHUB_DEV_BUILD)
+        message(FATAL_ERROR
+            "HOMEHUB_PAIR_CONFIRM_CONSOLE is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+    endif()
+    message(WARNING "HOMEHUB_PAIR_CONFIRM_CONSOLE is on: the console confirms setups with no button press. "
+                    "Test rigs only; never flash this image to a person's device.")
 endif()
 
 # A VM attestation verifier only means something with device-key auth.

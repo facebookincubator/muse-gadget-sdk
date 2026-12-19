@@ -18,6 +18,9 @@
 #include "muse_local_press.h"
 #include "muse_restart.h"
 #include "sdk_token_console.h"
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+#include "pair_confirm_console.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -123,6 +126,9 @@ done:
 }
 
 bool sdk_token_console_command(const char *line) {
+#if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
+    if (pair_confirm_console_command(line)) return true;   // test rigs (dev builds only)
+#endif
     if (proxy_command(line)) return true;
     if (!strcmp(line, "version")) {
         // The web flasher reads the version back before it says Done.

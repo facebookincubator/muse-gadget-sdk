@@ -19,9 +19,11 @@
     python3 build.py app.c [more.c ...] [-o app.wasm]
 
 Uses wasi-sdk if it finds one ($WASI_SDK, ~/wasi-sdk, /opt/wasi-sdk), else Zig's
-clang from the ziglang package of the Python that runs this script:
+clang from the ziglang package of the Python that runs this script, ziglang 0.17.1
+exactly: the same source then makes the same app byte for byte (the SDK's zig.txt
+pins it with its wheels' hashes):
 
-    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang
+    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang==0.17.1
     ~/gadget-sdk/venv/bin/python build.py ~/workspace/gadgets/apps/hello
 
 gadget.h is next to this script. The app can use libc's pure functions (memcpy,
@@ -377,7 +379,8 @@ def compiler():
                     "--sysroot=" + os.path.join(d, "share", "wasi-sysroot")], "wasi-sdk"
     if importlib.util.find_spec("ziglang"):
         return [sys.executable, "-m", "ziglang", "cc", "-target", "wasm32-wasi"], "zig"
-    sys.exit("No compiler: pip install ziglang (into the Python that runs this script), or unpack wasi-sdk\n"
+    sys.exit("No compiler: pip install ziglang==0.17.1 (into the Python that runs this script; with the SDK's\n"
+             "zig.txt: pip install --require-hashes -r zig.txt), or unpack wasi-sdk\n"
              "(https://github.com/WebAssembly/wasi-sdk/releases) and set WASI_SDK to it.")
 
 

@@ -391,6 +391,17 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_avatar_ui COMMAND muse_avatar_ui_test)
     set_tests_properties(muse_avatar_ui PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    add_executable(muse_avatar_canvas_test tests/avatar_canvas_harness.c ${caption_sources})
+    target_include_directories(muse_avatar_canvas_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_avatar_canvas_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_avatar_canvas_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_avatar_canvas_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_avatar_canvas COMMAND muse_avatar_canvas_test)
+    add_test(NAME muse_avatar_canvas_face COMMAND muse_avatar_canvas_test face)
+    set_tests_properties(muse_avatar_canvas muse_avatar_canvas_face PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_motion_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
     target_include_directories(muse_avatar_motion_ui_test PRIVATE ${caption_includes})
@@ -402,6 +413,20 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     endif()
     add_test(NAME muse_avatar_motion_ui COMMAND muse_avatar_motion_ui_test)
     set_tests_properties(muse_avatar_motion_ui PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+
+    add_executable(muse_avatar_ring_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
+        "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
+    target_include_directories(muse_avatar_ring_ui_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_avatar_ring_ui_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_avatar_ring_ui_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_avatar_ring_ui_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
+        TEST_S3_18_RING=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_18=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_avatar_ring_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_avatar_ring_ui COMMAND muse_avatar_ring_ui_test)
+    set_tests_properties(muse_avatar_ring_ui PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
 
     add_executable(muse_volume_swipe_test tests/volume_swipe_harness.c ${caption_sources})
@@ -610,6 +635,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SETTINGS_TEXT_HARNESS)
     set(muse_settings_includes
         "${MUSE_COMPONENT_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"   # mbedtls/platform_util.h: the simulator's stand-in
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/include"
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/haptics"
         "${MUSE_COMPONENT_DIR}/../../../protocols"

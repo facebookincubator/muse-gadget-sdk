@@ -182,6 +182,32 @@ Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
 until the service has read it.
 
+The device token rotates every 3 hours (`service.rotate_tokens()`, on a
+thread of its own). The server takes each refresh token once, plus the one
+just before it, so a rotation whose answer is lost costs that one slack, and
+two in a row end the pairing. So:
+- Before the request goes, `.rotation.json` journals which refresh token it
+  presents (a hash), saved and synced; a rotation that can't save it doesn't
+  start. The rotated pair is saved the moment it arrives, from that thread,
+  so a stopping or cancelled service can't drop it, and the journal goes.
+- `save_json` syncs the file and then the directory, so a power cut after
+  a save never brings back the replaced pairing.
+- A stop (SIGTERM) or a cancelled `Service.run()` waits up to
+  `ROTATION_STOP_WAIT_S` (8 s, under dinit's and Docker's 10 s stop timeout)
+  for a rotation under way; past it the service stops anyway, with the saved
+  pairing whole.
+- A refresh is sent once per attempt. One that may have reached the API
+  without an answer kept (`muse_api.may_have_rotated()`: no answer, a cut
+  answer, any 5xx but a 503) keeps the pairing and its journal, and its token
+  goes again only `TOKEN_RETRY_S` later or at the next start, even after
+  the old access token is refused.
+- A 401 for a refresh token the journal names (a rotation of it was cut
+  short) unpairs as any refusal does, but leaves a note of it, the device's
+  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  written doesn't stop the unpair), and `musegadget info` says to set up
+  again. Any other 401 is a revocation, as
+  before. A new pairing or an unpair removes the record.
+
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
 Each command the Muse runs logs `invoke <command>`, then how it ended, such as
@@ -487,6 +513,11 @@ listed here. Everything else is internal and can change.
 - `await Service.run()` runs until `Service.stop()` is called or `serve()`
   returns `Outcome.STOPPED`. It first raises `tls.TrustStoreError` if the
   system trust store can't be read or still has a compromised root CA.
+- A stop, or a cancelled `run()`, gives a device token rotation under way up
+  to `service.ROTATION_STOP_WAIT_S` to save its pair. A program of your own
+  must turn SIGTERM into `Service.stop()`, as `run_service` does: killed by
+  the signal's default action, a rotation in flight loses the pair it was
+  getting.
 - To describe your own device, or to run your own work while it is connected,
   subclass `Service` and override any of these three methods.
 - `describe()` returns the `DeviceDescription` to register with Muse.

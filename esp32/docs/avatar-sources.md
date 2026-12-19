@@ -287,7 +287,7 @@ clip's `light` and `dark` URLs.
 | Idle | Play the phone's idle clip; use the synced still if no valid decoded frame is available. |
 | Boot | Use a waking clip when supplied; otherwise use personal idle/still. |
 | Working during a voice call | Play a matching working clip when supplied. |
-| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. During a voice call the decoder and pack stay loaded for up to 60 seconds, so a working clip starts at once. |
+| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. During a voice call the decoder and pack stay loaded for up to 60 seconds, so a working clip starts at once. With `CONFIG_MUSE_AVATAR_CALL_PLAYBACK=y` (off by default), the idle clip instead keeps playing through a voice call's listening and speaking phases, paced as below; voice notes still pause. |
 | Tap/petting | Apply a short bounce to the same personal image/video; repeated taps restart it. Keep video playback in its current role. |
 | Error/shutdown | Keep the personal image and existing state indicators. No unrelated character is substituted. |
 | Hidden home/sleep | Freeze the last personal frame. Brief Settings visits retain the decoder cursor; longer pauses release the decoder/pack while keeping one RGB frame. |
@@ -428,6 +428,15 @@ only when that release makes their room. A pack upload stops a playing clip
 before it stages. A pack that finds too little memory free to load (a voice
 note's recording holds it) is tried again later, as a decoder that can't
 start is; a missing or damaged pack stays off.
+Opt-in call playback (`CONFIG_MUSE_AVATAR_CALL_PLAYBACK`, off by default)
+keeps the idle clip moving through a voice call's listening and speaking
+phases. Decode starts are paced at the lower of 8 fps and the clip rate,
+every reference picture is still decoded, and a slow decode is followed by
+at least 20 ms of rest before the next start, so a 16 fps clip plays at
+half speed and call audio keeps its CPU. Voice notes still pause playback.
+Avatar sync, pixel pack, upload and video yields stop the clip worker
+first, exactly as outside a call, and playback resumes after; a video view
+opening during a paced rest stops it before another picture is decoded.
 Hidden views freeze playback. Pauses over five seconds (60 seconds during a
 voice call; at once when a video view opens), sleep, and sustained voice
 activity release the decoder,

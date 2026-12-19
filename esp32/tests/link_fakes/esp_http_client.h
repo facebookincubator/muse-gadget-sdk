@@ -24,7 +24,14 @@ typedef int esp_err_t;
 
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_HTTP_CONNECT 0x7002              /* connecting failed (the TLS handshake and a proxy's tunnel too) */
+#define ESP_ERR_HTTP_WRITE_DATA 0x7003           /* writing the request failed */
+#define ESP_ERR_HTTP_FETCH_HEADER 0x7004         /* reading the answer's headers failed */
+#define ESP_ERR_HTTP_INVALID_TRANSPORT 0x7005    /* no transport for the URL's scheme */
+#define ESP_ERR_HTTP_CONNECTING 0x7006           /* not connected yet */
 #define ESP_ERR_HTTP_EAGAIN 0x7007               /* a read timed out before any data */
+#define ESP_ERR_HTTP_CONNECTION_CLOSED 0x7008    /* the server closed the connection */
+#define ESP_ERR_HTTP_INCOMPLETE_DATA 0x700c      /* the body ended short of its length */
 #define ESP_ERR_HTTP_REDIRECT_DOWNGRADE 0x700d   /* an HTTPS origin's redirect off https, refused */
 
 typedef enum {

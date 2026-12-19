@@ -47,8 +47,8 @@ static muse_ble_status_t s_ble = {
     .secure = true,
     .name = SIM_DEFAULT_NAME,
 };
-static muse_hatch_status_t s_chat = {
-    .state = MUSE_HATCH_REACHABLE,
+static muse_chat_status_t s_chat = {
+    .state = MUSE_CHAT_REACHABLE,
 };
 static muse_link_state_t s_link = MUSE_LINK_ONLINE;
 static int s_brightness = 75;
@@ -83,8 +83,8 @@ void sim_services_reset(void)
         .secure = true,
         .name = SIM_DEFAULT_NAME,
     };
-    s_chat = (muse_hatch_status_t){
-        .state = MUSE_HATCH_REACHABLE,
+    s_chat = (muse_chat_status_t){
+        .state = MUSE_CHAT_REACHABLE,
     };
     s_link = MUSE_LINK_ONLINE;
     s_brightness = 75;
@@ -111,20 +111,20 @@ void sim_services_set_ble(muse_ble_state_t state, const char *name, uint32_t pas
 
 bool sim_services_paired(void)
 {
-    return s_chat.state != MUSE_HATCH_NOT_SET;
+    return s_chat.state != MUSE_CHAT_NOT_SET;
 }
 
 void sim_services_set_paired(bool paired)
 {
     if (!paired) {
-        s_chat.state = MUSE_HATCH_NOT_SET;
+        s_chat.state = MUSE_CHAT_NOT_SET;
         s_chat.detail[0] = '\0';
-    } else if (s_chat.state == MUSE_HATCH_NOT_SET) {
-        s_chat.state = MUSE_HATCH_REACHABLE;
+    } else if (s_chat.state == MUSE_CHAT_NOT_SET) {
+        s_chat.state = MUSE_CHAT_REACHABLE;
     }
 }
 
-void sim_services_set_chat_status(muse_hatch_state_t state, const char *detail)
+void sim_services_set_chat_status(muse_chat_state_t state, const char *detail)
 {
     s_chat.state = state;
     copy_text(s_chat.detail, sizeof(s_chat.detail), detail);
@@ -144,10 +144,26 @@ void sim_services_set_link_state(muse_link_state_t state)
 
 void muse_link_set_prompt_ui(void) {}
 
+/* muse_input.c's read as a showing arms: no keys here, only the UI's touch read (muse_input_set_arm_touch_read). */
+static bool (*s_arm_touch_read)(void);
+
+void muse_input_set_arm_touch_read(bool (*read)(void))
+{
+    s_arm_touch_read = read;
+}
+
+void muse_input_prompt_armed(void)
+{
+    if (s_arm_touch_read) {
+        (void)s_arm_touch_read();
+    }
+}
+
 void muse_link_prompt_shown(void)
 {
     if (s_link == MUSE_LINK_CONFIRM && !s_prompt_armed) {
         s_prompt_seq++;
+        muse_input_prompt_armed();   /* read under the new showing before it takes a press */
         s_prompt_armed = true;
     }
 }
@@ -155,6 +171,19 @@ void muse_link_prompt_shown(void)
 void muse_link_prompt_hidden(void)
 {
     s_prompt_armed = false;
+}
+
+uint32_t muse_link_showing_new(void)
+{
+    s_prompt_armed = false;   /* another prompt has the screen */
+    ++s_prompt_seq;
+    muse_input_prompt_armed();
+    return s_prompt_seq;
+}
+
+bool muse_link_prompt_current(void)
+{
+    return s_prompt_armed;
 }
 
 uint32_t muse_link_prompt_seq(void)
@@ -233,7 +262,7 @@ void muse_ble_status(muse_ble_status_t *out)
     }
 }
 
-void muse_hatch_status(muse_hatch_status_t *out)
+void muse_chat_status(muse_chat_status_t *out)
 {
     if (out) {
         *out = s_chat;
@@ -301,6 +330,17 @@ void muse_input_touch_talk(bool pressed)
 bool sim_services_touch_talk(void)
 {
     return s_touch_talk;
+}
+
+/* The simulator has no touch reads of its own: a scripted tap was seen up as it went down. */
+uint32_t muse_input_touch_press_seq(void)
+{
+    return muse_link_prompt_seq();
+}
+
+uint32_t muse_input_touch_now(void)
+{
+    return muse_link_prompt_seq();
 }
 
 /* No voice task here: its answer to a tap on the hold region. */

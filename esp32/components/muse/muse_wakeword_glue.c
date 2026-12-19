@@ -261,7 +261,7 @@ static void tick(const muse_wakeword_input_t *in)
         s_armed_us = esp_timer_get_time();
         s_arm_gen = atomic_load(&s_disables);
         muse_state_set_asleep(false);   /* like a talk press: the prompt must be seen */
-        muse_state_set_caption("HEY MUSE HEARD - SPEAK NOW");
+        (void)muse_state_set_caption_owned("HEY MUSE HEARD - SPEAK NOW");   /* research never covers it */
     }
     if (act & MUSE_WW_ACTION_POST_PTT_DOWN) {
         /* The seed is the pre-roll through this chunk (at most 1 s). The
@@ -279,7 +279,7 @@ static void tick(const muse_wakeword_input_t *in)
          * same state when it accepts the turn, and replaces it with the
          * reason when it cannot (for example, Muse is not set up yet). */
         muse_state_set_mode(MUSE_MODE_LISTENING);
-        muse_state_set_caption("LISTENING...");
+        (void)muse_state_set_caption_owned("LISTENING...");   /* the speech cue stays too */
         /* Never a press ahead of an owed release. A press the queue
          * refused opens no turn: drop the session and its seed, so no
          * stray release or stale pre-roll follows it. */

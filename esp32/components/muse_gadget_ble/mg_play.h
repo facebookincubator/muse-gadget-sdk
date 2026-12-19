@@ -621,6 +621,28 @@ size_t mg_dec_run(mg_dec_t *d, const uint8_t *data, size_t len, int16_t *out, si
 size_t mg_dec_conceal(mg_dec_t *d, int16_t *out, size_t cap, uint32_t us);
 
 /*
+ * The playback task's pace, every firmware's (mg_ble.c's player): it writes
+ * MG_PLAY_CHUNK samples at a time, MG_PLAY_TAIL_CHUNKS of silence after a
+ * stream (the output path holds nothing stale), and fades the FIFO's first
+ * MG_PLAY_FLUSH_FADE samples out at a flush.
+ */
+#define MG_PLAY_CHUNK (MG_PLAY_OUT_RATE * (MG_PLAY_CHUNK_US / 1000) / 1000)   /* 10 ms at 16 kHz */
+#define MG_PLAY_TAIL_CHUNKS 5
+#define MG_PLAY_FLUSH_FADE (MG_PLAY_OUT_RATE / 200)   /* 5 ms */
+/* A flush (barge-in): what the FIFO holds is the flushed reply's. Its first
+ * MG_PLAY_FLUSH_FADE samples fade out (no click) and the rest goes: returns
+ * how many are left. */
+size_t mg_play_flush_fade(int16_t *fifo, size_t n);
+/* The stream's last samples, padded with silence to a whole MG_PLAY_CHUNK
+ * (fifo has the room): returns the padded count. */
+size_t mg_play_pad_chunk(int16_t *fifo, size_t n);
+/* Before each mg_trim_update: a live depth (live_us, 0: none) caps the target
+ * at the depth plus its allowance, less the output path's out_us
+ * (MG_PLAY_DEPTH_UNKNOWN: none), and the stream repays a gap only while it
+ * holds MG_PLAY_REPAY_ROOM_US (held_us). */
+void mg_trim_follow(mg_trim_t *t, uint32_t live_us, uint32_t live_allow_us, uint32_t out_us, uint32_t held_us);
+
+/*
  * The speaker's rewind (the barge-in echo rule: a talk press holds no reply echo): at
  * a talk press's touch-down the playback task clears the output path
  * (mg_ble_platform_t.speaker_clear) so the ~30 ms its DMA held doesn't play

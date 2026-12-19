@@ -352,6 +352,9 @@ STORE_FAKES = {
     "psa/crypto.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n#define PSA_SUCCESS 0\n#define PSA_ALG_SHA_256 1\n"
                     "static inline int psa_crypto_init(void) { return PSA_SUCCESS; }\n"
                     "int psa_hash_compute(int alg, const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *got);\n",
+    "mbedtls/platform_util.h": "#pragma once\n#include <stddef.h>\n"
+                               "static inline void mbedtls_platform_zeroize(void *p, size_t n) { volatile unsigned char *q = p; "
+                               "while (n--) *q++ = 0; }\n",
     "secure_random.h": "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
                        "static inline bool secure_random(void *b, size_t n) { unsigned char *p = b; "
                        "for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(0x40 + i); return true; }\n",

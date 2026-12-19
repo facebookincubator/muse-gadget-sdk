@@ -1779,7 +1779,7 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
 
 ## Codecs
 
-| | SBC (default) | LC3 | Opus |
+| Property | SBC (default) | LC3 | Opus |
 |---|---|---|---|
 | Frames | 16 kHz mono, 16 blocks, 8 subbands, loudness, bitpool 26: 60 B per 8 ms | 16 kHz mono, 10 ms, 40 B | CELT-only, 16 kHz mono, 20 ms, 40 B (TOC `0xB8`) |
 | Bit rate | 60 kb/s | 32 kb/s | 16 kb/s CBR, complexity 5 |

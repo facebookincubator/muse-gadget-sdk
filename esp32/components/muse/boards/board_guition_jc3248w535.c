@@ -64,6 +64,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -182,6 +183,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             memcpy(s_chunk[k], s_fb + (size_t)y * LCD_W * 2, CHUNK_BYTES);
             if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_W, y + CHUNK_ROWS, s_chunk[k]) != ESP_OK) {
                 xSemaphoreGive(s_chunk_free);
+                muse_display_fault();   /* that piece isn't on the panel */
             }
             k ^= 1;
         }
@@ -194,23 +196,90 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
-/* The AXS15231B's touch answers this 11-byte read command with 8 bytes:
- * gesture, point count, then X and Y in 12 bits each. */
+#define TOUCH_GAP_US 80000   /* past the reports' gap with nothing new, the finger is up */
+
+/*
+ * The AXS15231B's touch answers this 11-byte read command with 8 bytes, the
+ * record esp_lcd_axs15231b 2.1.1 reads (touch_axs15231b_read_data): the
+ * gesture, the point count, then X and Y in 12 bits each, X's top two bits
+ * the event (1: lifted). As on the S3 LCD-3.49's AXS15231B, the controller
+ * reports while a finger is on the glass and answers 0xD3 in every byte when
+ * it has nothing new, so the last report stands until the reports' gap has
+ * passed with nothing new: then the finger is up. A record with no point, or
+ * a lifted one, is the lift. A gesture frame with a finger has the finger
+ * still on the glass but no point of it: a held press stays at its last
+ * point, and it is no lift, nor is nothing new after it until a record with
+ * a point (or none) comes, after a press that ended as lost too: a held press
+ * ends as lost (no click) once the reports' gap has passed with nothing new. A read that fails, or a frame with an impossible point count (a
+ * corrupt frame), is no lift: a held press stays (no click on what it holds)
+ * until the reports' gap has passed since its last report, then ends as lost,
+ * and nothing new is no lift until it has lasted the gap since the failure.
+ */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static const uint8_t cmd[11] = { 0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00, 0x00, 0x08 };
+    static bool down, gone;   /* gone: a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int64_t last_us;
+    /* A read failed since the last report (it may have missed one), and the first read that worked after it. Before
+     * the first report, as after a failed read: the controller reports a finger only every so often, so nothing new
+     * is no lift until a gap of it. */
+    static bool missed = true;
+    static int64_t ok_since;
+    static bool unsure;   /* a gesture frame since the last record with a point (or none): nothing new is no lift */
     uint8_t buf[8];
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (i2c_master_transmit(s_tp, cmd, sizeof(cmd), 20) != ESP_OK ||
-        i2c_master_receive(s_tp, buf, sizeof(buf), 20) != ESP_OK || buf[0] != 0 || buf[1] == 0) {
-        return;
+    bool ok = i2c_master_transmit(s_tp, cmd, sizeof(cmd), 20) == ESP_OK &&
+              i2c_master_receive(s_tp, buf, sizeof(buf), 20) == ESP_OK;
+    bool fresh = false;
+    for (size_t i = 0; ok && i < sizeof(buf); i++) {
+        fresh = fresh || buf[i] != 0xD3;
     }
-    int x = (buf[2] & 0x0F) << 8 | buf[3];
-    int y = (buf[4] & 0x0F) << 8 | buf[5];
-    data->point.x = x < LCD_W ? x : LCD_W - 1;
-    data->point.y = y < LCD_H ? y : LCD_H - 1;
-    data->state = LV_INDEV_STATE_PRESSED;
+    if (fresh && buf[1] >= 5) {
+        ok = fresh = false;   /* an impossible point count: a corrupt frame, a read that failed */
+    }
+    int64_t now = esp_timer_get_time();
+    if (!ok) {
+        missed = true;
+        ok_since = 0;
+    } else if (missed && !ok_since) {
+        ok_since = now;
+    }
+    if (fresh) {
+        missed = false;
+        bool finger = buf[1] > 0 && (buf[2] >> 6) != 1;
+        /* A gesture frame: a finger, but no point of it to read, the lost press's finger too: nothing new after it
+         * is no lift until a record with its point, or with none. */
+        unsure = finger && buf[0] != 0;
+        if (finger && (gone || unsure)) {
+            muse_input_touch_unread();   /* the lost press's finger, or a gesture frame: neither a lift nor a touch */
+        } else {
+            down = finger;
+            gone = false;
+            if (down) {
+                int x = (buf[2] & 0x0F) << 8 | buf[3];
+                int y = (buf[4] & 0x0F) << 8 | buf[5];
+                point.x = x < LCD_W ? x : LCD_W - 1;
+                point.y = y < LCD_H ? y : LCD_H - 1;
+            }
+        }
+        last_us = now;
+    } else if (unsure || (missed && !(ok && now - ok_since > TOUCH_GAP_US))) {
+        /* Not read, nothing new only since a read that failed, or since a gesture frame: no lift yet. A press it
+         * can't read any more still ends past the reports' gap, as lost (no click). */
+        muse_input_touch_unread();
+        if (down && now - last_us > TOUCH_GAP_US) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (now - last_us > TOUCH_GAP_US) {
+        missed = false;   /* nothing new on reads that worked for the whole gap */
+        down = gone = false;
+    } else if (gone) {
+        muse_input_touch_unread();   /* nothing new since the lost press's finger was read: no lift yet */
+    }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static uint32_t tick_ms(void)

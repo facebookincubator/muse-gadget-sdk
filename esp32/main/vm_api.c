@@ -79,6 +79,7 @@ typedef struct {
     long retry_after_delta;   // a delta-seconds Retry-After, read whole as it came in (-1: none, or a date)
     char retry_after[40];     // an HTTP-date Retry-After as sent ("": none), read once the Date is known too
     int heard_status;         // this request's status as it came in, kept if its body is then cut short (0: none)
+    bool unsent;      // it failed before the server had it whole (request_never_whole()): nothing used it
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
     bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
@@ -296,13 +297,21 @@ static char *str_dup(const cJSON *item) {
     return strdup(item->valuestring);
 }
 
-// keep_method: a redirect is followed only when it keeps the method and body (307, 308), as the Linux client follows
-// a wake's or a token refresh's.
+// esp_http_client_perform()'s failures from before the server had the whole request: connecting (the TLS handshake
+// and a proxy's tunnel included) and writing it. After those it may have been used: a read that timed out, a
+// connection closed, an answer cut short.
+static bool request_never_whole(esp_err_t err) {
+    return err == ESP_ERR_HTTP_CONNECT || err == ESP_ERR_HTTP_WRITE_DATA || err == ESP_ERR_HTTP_INVALID_TRANSPORT
+           || err == ESP_ERR_HTTP_CONNECTING;
+}
+
+// A redirect within the origin is followed only when it keeps the method and body: a GET follows any, every other
+// request (mint, refresh, wake) only a 307 or 308, as the Linux client does. A 301, 302 or 303 there isn't followed.
 static int http_json_redirects(const char *url, esp_http_client_method_t method,
                                const char *auth_header, const char *body,
-                               resp_buf_t *resp, int *status_out, bool keep_method) {
+                               resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
-    *resp = (resp_buf_t){.retry_after_delta = -1};
+    *resp = (resp_buf_t){.retry_after_delta = -1, .unsent = true};   // until a request goes
     *status_out = 0;
     resp->https = strncasecmp(url, "https://", 8) == 0;   // a redirect followed stays within the origin
 
@@ -367,6 +376,7 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
         atomic_store(&s_last_request_us, esp_timer_get_time());
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
+        resp->unsent = err != ESP_OK && !resp->heard_status && request_never_whole(err);
         // Any status over HTTPS came over a connection whose certificate
         // checked out: the network reaches the API (a captive portal's never
         // does), whatever the answer says.
@@ -377,7 +387,8 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
         // A 3xx whose body didn't all arrive is still a redirect: not followed;
         // nor one there's no time left in the budget to follow.
         if (err != ESP_OK || hops == MAX_REDIRECTS || budget_left_ms() < MIN_REQUEST_MS
-            || (keep_method && *status_out != 307 && *status_out != 308) || !redirect_within_origin(client)) {
+            || (method != HTTP_METHOD_GET && *status_out != 307 && *status_out != 308)
+            || !redirect_within_origin(client)) {
             unfollowed = true;
             break;
         }
@@ -417,7 +428,7 @@ static int http_json_redirects(const char *url, esp_http_client_method_t method,
 static int http_json(const char *url, esp_http_client_method_t method,
                      const char *auth_header, const char *body,
                      resp_buf_t *resp, int *status_out) {
-    return http_json_redirects(url, method, auth_header, body, resp, status_out, false);
+    return http_json_redirects(url, method, auth_header, body, resp, status_out);
 }
 
 static bool http_status_retryable(int status) {
@@ -425,9 +436,20 @@ static bool http_status_retryable(int status) {
            (status >= 500 && status < 600);
 }
 
+// A failure of a request that rotates what it presents (a device-token refresh), as answered: whether the server
+// never used it, so the same request can go again. Not sent whole, or a 408, a 429 or a 503 (the token service's
+// "the refresh token was not used; retry with the same token"); a 3xx not followed and any other 4xx are answers
+// that used nothing either, but aren't retried.
+static bool request_unused(int status, const resp_buf_t *resp) {
+    if (status <= 0) return resp->unsent;
+    return status < 500 || status == 503;
+}
+
+// once: the request rotates what it presents (a device-token refresh). It goes again only after a failure that
+// proves the server never used it (request_unused()); any other failure ends the call with VM_API_ERR_UNANSWERED.
 static int http_json_with_retries(const char *url, esp_http_client_method_t method,
                                   const char *auth_header, const char *body,
-                                  resp_buf_t *resp, int *status_out) {
+                                  resp_buf_t *resp, int *status_out, bool once) {
     int backoff_ms = INITIAL_BACKOFF_MS;
     uint32_t waited_ms = 0;
     int status = 0;
@@ -454,6 +476,13 @@ static int http_json_with_retries(const char *url, esp_http_client_method_t meth
             free(resp->buf);
             resp->buf = NULL;
             return VM_API_ERR_AUTH;
+        }
+        if (once && !request_unused(status, resp)) {
+            // The server may have used it: sent again, the token it rotated would be one behind once more.
+            ESP_LOGW(TAG, "no answer to keep (status=%d); not sending it again", status);
+            free(resp->buf);
+            resp->buf = NULL;
+            return VM_API_ERR_UNANSWERED;
         }
         if (!http_status_retryable(status)) {   // http_json logged why
             free(resp->buf);
@@ -570,7 +599,7 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
 
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_GET, auth_header, NULL,
-                                    &resp, NULL);
+                                    &resp, NULL, false);
     free_auth_header(auth_header);
     if (rc != 0) return rc;
 
@@ -673,7 +702,7 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
 
     resp_buf_t resp = {0};
     int status = 0;
-    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status, true);
+    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status);
     free(resp.buf);
     free_auth_header(auth_header);
     cJSON_free(body);
@@ -763,7 +792,7 @@ int vm_api_mint_device_token(const char *access_token, const char *device_id,
     resp_buf_t resp = {0};
     int status = 0;
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
-                                    &resp, &status);
+                                    &resp, &status, false);
     free_auth_header(auth_header);
     cJSON_free(body);
     if (rc != 0) return revoked_if_401(rc, status);
@@ -785,10 +814,11 @@ static int do_refresh(const char *auth_header, const char *device_id,
 
     resp_buf_t resp = {0};
     int rc = http_json_with_retries(url, HTTP_METHOD_POST, auth_header, body,
-                                    &resp, status_out);
+                                    &resp, status_out, true);
     cJSON_free(body);
     if (rc != 0) return rc;
-    return parse_token_pair(&resp, out);
+    // A 2xx is a rotation done: one whose pair can't be read is a pair lost.
+    return parse_token_pair(&resp, out) == 0 ? 0 : VM_API_ERR_UNANSWERED;
 }
 
 int vm_api_refresh_device_token(const char *access_token,

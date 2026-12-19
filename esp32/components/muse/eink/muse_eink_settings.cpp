@@ -30,6 +30,7 @@
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 
 #include "muse_eink_priv.h"
 
@@ -546,7 +547,7 @@ static void text_ready(void)
     close_text();
     if (done && text) done(text);
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }
@@ -659,7 +660,7 @@ static void on_action(const ActionEvent &e, void *)
         open_text("SDK token", "", true, 48 /* mgst_ and 43 more */, "Empty keeps the current one; a new one restarts",
                   on_muse_sdk_token_done, MUSE);
         break;
-    case ACT_MUSE_TEST: muse_hatch_test(); break;
+    case ACT_MUSE_TEST: muse_chat_test(); break;
     case ACT_BLE_SW: muse_ble_phone_setup(!muse_settings_ble_on()); break;   /* on: the setup window too */
     case ACT_BLE_FORGET: muse_ble_forget_all(); break;
     case ACT_SPK_SW: muse_settings_set_speaker_on(!muse_settings_speaker_on()); break;
@@ -726,9 +727,9 @@ static void tick_home(void)
     muse_wifi_status(&w);
     static const char *const WIFI_VALUES[] = {"Off", "Not set", "Joining", "", "Failed", "Not nearby"};
     SET(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    SET(s_home_muse, muse_hatch_state_name(h.state));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    SET(s_home_muse, muse_chat_state_name(h.state));
     muse_ble_status_t b;
     muse_ble_status(&b);
     SET(s_home_ble, b.state == MUSE_BLE_OFF ? "Off" : (b.state == MUSE_BLE_CONNECTED ? "Connected" : "On"));
@@ -836,7 +837,7 @@ static void tick_wifi(void)
 static void tick_muse(void)
 {
     char buf[128];
-    const char *paired = !muse_link_hatch_linked()        ? "not paired"
+    const char *paired = !muse_link_vm_linked()        ? "not paired"
                          : muse_link_sdk_token_changed() ? "paired with another SDK token, pair again to use this one"
                                                          : "paired";
     snprintf(buf, sizeof(buf), "Muse app: %s\n%s", paired, muse_link_state_name(muse_link_state()));
@@ -845,10 +846,10 @@ static void tick_muse(void)
         s_link_reset_armed_us = 0;
         SET(s_link_reset_lbl, "Reset pairing");
     }
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    if (h.detail[0]) snprintf(buf, sizeof(buf), "%s\n%s", muse_hatch_state_name(h.state), h.detail);
-    else strlcpy(buf, muse_hatch_state_name(h.state), sizeof(buf));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    if (h.detail[0]) snprintf(buf, sizeof(buf), "%s\n%s", muse_chat_state_name(h.state), h.detail);
+    else strlcpy(buf, muse_chat_state_name(h.state), sizeof(buf));
     layout_changed |= SET_NOTE(s_muse_status, buf);
     if (layout_changed) {
         navigation_changed();
@@ -870,7 +871,7 @@ static void tick_muse(void)
         SET(s_muse_token, "Not saved");   /* the store refused it */
     } else {
         s_token_bad_us = 0;
-        SET(s_muse_token, muse_settings_device_token_len() ? "Set here" : muse_link_hatch_linked() ? "Set" : "Not set");
+        SET(s_muse_token, muse_settings_device_token_len() ? "Set here" : muse_link_vm_linked() ? "Set" : "Not set");
     }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256, as the

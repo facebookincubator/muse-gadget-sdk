@@ -82,7 +82,7 @@ struct conn_t {
     Session *session;
     uint8_t *rx, *tf, *sr;
 };
-enum { MUSE_HATCH_TESTING, MUSE_HATCH_REACHABLE, MUSE_HATCH_UNREACHABLE };
+enum { MUSE_CHAT_TESTING, MUSE_CHAT_REACHABLE, MUSE_CHAT_UNREACHABLE };
 static constexpr bool kNoNet = false;
 static conn_t s_conn;
 static bool s_connected, s_vm_direct;
@@ -135,10 +135,10 @@ static ssize_t esp_tls_conn_read(esp_tls_t *, void *buf, size_t len)
 static void disconnect(const char *) { s_connected = false; s_conn = conn_t{}; inbound.clear(); in_at = 0; }
 static void drop_connection(const char *why) { drops++; disconnect(why); }
 static void forget_vm() {}
-static bool muse_hatch_configured() { return true; }
+static bool muse_chat_configured() { return true; }
 static bool muse_wifi_connected() { return true; }
-static void muse_hatch_report(int, const char *) {}
-static void muse_hatch_report_vm(const char *) {}
+static void muse_chat_report(int, const char *) {}
+static void muse_chat_report_vm(const char *) {}
 static bool resolve_vm(char *, size_t) { return true; }
 static bool connect_once(char *, size_t, int *status)
 {
