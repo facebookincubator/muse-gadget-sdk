@@ -32,6 +32,12 @@ async function page() {
     return {fields, rows, posts, submit};
 }
 
+test('the heading is the gadget\'s Settings > Wi-Fi title, with no brand or logo', () => {
+    const h1 = html.match(/<h1>([\s\S]*?)<\/h1>/)[1];
+    assert.equal(h1.replace(/<button[\s\S]*?<\/button>/, ''), 'Wi-Fi');
+    assert.doesNotMatch(html.slice(0, html.indexOf('<script>')), /<svg|Muse Gadget/);
+});
+
 test('secured network, masked input, byte lengths and no credential in URL', async () => {
     const {fields, rows, posts, submit} = await page();
     assert.equal(rows[0].querySelector('span').textContent, network);
@@ -49,14 +55,19 @@ test('secured network, masked input, byte lengths and no credential in URL', asy
     assert.equal(posts[0].body.subarray(1).toString(), network + ' #fake&+ pass');
     assert.equal(fields.pw.value, '');
     assert.equal(fields.done.hidden, false);
+    assert.equal(fields.back.hidden, true);
     assert.match(fields.result.textContent, /Confirm on your gadget/);
 });
 
 test('switching to an open network clears the previous password', async () => {
     const {fields, rows, posts, submit} = await page();
+    assert.notEqual(fields.back.hidden, false);
     rows[0].onclick();
+    assert.equal(fields.back.hidden, false);
     fields.pw.value = 'fake test';
     fields.back.onclick();
+    assert.equal(fields.back.hidden, true);
+    assert.equal(fields.pw.value, '');
     rows[1].onclick();
     assert.equal(fields.pwbox.hidden, true);
     await submit();

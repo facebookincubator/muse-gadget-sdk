@@ -2,37 +2,39 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#100e19">
-<title>Muse · Wi-Fi setup</title>
+<meta name="theme-color" content="#000">
+<title>Wi-Fi setup</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#100e19;color:#faf8ff;font:16px/1.45 system-ui,sans-serif}
-main{max-width:460px;margin:auto;padding:28px 20px 42px}header{display:flex;align-items:center;gap:9px;font-weight:650}
-svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round}
-header svg{color:#cdabff;width:34px;height:34px}h1{letter-spacing:-1px;font-size:30px;margin:28px 0 8px;line-height:1.15}
-p,small{color:#c2bbd2;font-size:15px}p{margin:0 0 20px}button,input{font:inherit;color:inherit;border:none;border-radius:14px}
-button{display:flex;align-items:center;text-align:left;gap:12px;background:#221f31;cursor:pointer;min-height:54px;padding:12px 16px;width:100%}
-button:focus-visible,input:focus-visible{outline:3px solid #cfacff;outline-offset:2px}
-#list{display:grid;gap:7px}#list span{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}#list svg{color:#c8adff;flex:none}
-#list small{font-size:12px}#back,#reveal{color:#d5baff;background:none;width:auto;min-height:44px;padding:6px 0}
-label{display:block;margin-top:14px;font-size:14px}input:not([type=checkbox]){width:100%;padding:15px;margin-top:7px;background:#221f31;border:1px solid #49435c}
-input[type=checkbox]{accent-color:#caa7ff;width:19px;height:19px;vertical-align:middle}
-#join{justify-content:center;font-weight:670;color:#231336;background:#cdaaff;margin:16px 0 12px}
-#name{white-space:pre-wrap;overflow-wrap:anywhere;font-size:21px;font-weight:650}
-#err{color:#ffb5bb;margin:10px 0}#done{background:#232035;padding:22px;border-radius:18px}#done p{margin:10px 0 0}
-[hidden]{display:none!important}#foot{padding-top:23px;font-size:13px;text-align:center}button:disabled{opacity:.65}
+*{box-sizing:border-box}body{margin:0;background:#000;color:#f2efff;font:16px/1.35 system-ui,sans-serif;text-align:center}
+main{max-width:400px;margin:auto;padding:12px 16px 40px}h1{display:flex;justify-content:center;align-items:center;gap:6px;min-height:44px;margin:0 0 4px;color:#a77dff;font-size:26px;font-weight:600}
+p,small,label{color:#8b84a8}small{font-size:15px}p{margin:0 0 12px}button,input{font:inherit;color:inherit;border:0;border-radius:14px;background:#1a1530}
+button{display:flex;align-items:center;gap:12px;width:100%;min-height:46px;padding:8px 13px;text-align:left;font-size:20px;cursor:pointer}
+button:active{background:#2e2552}button:focus-visible,input:focus-visible{outline:2px solid #a77dff;outline-offset:2px}
+svg{flex:none;width:20px;height:20px;fill:none;stroke:#a77dff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#list{display:grid;gap:8px}#list span{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}#list small{font-size:16px}
+#back{width:auto;min-height:44px;padding:0 4px;background:none;color:inherit;font-size:inherit}
+#name{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:20px}
+label{display:block;margin-top:12px;text-align:left}input:not([type=checkbox]){width:100%;height:50px;margin-top:6px;padding:0 14px;border:2px solid #a77dff;color:#f2efff;font-size:20px}
+#reveal{width:auto;min-height:40px;margin:10px auto 0;padding:0 18px;font-size:16px}
+#openbox{display:flex;justify-content:space-between;align-items:center;min-height:46px;padding:0 13px;border-radius:14px;background:#1a1530;color:#f2efff;font-size:20px}
+#open{appearance:none;flex:none;position:relative;width:52px;height:30px;margin:0;border-radius:15px;background:#3a3358}
+#open::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#f2efff}
+#open:checked{background:#a77dff}#open:checked::after{left:25px}
+#join{justify-content:center;margin:16px 0 10px;color:#a77dff}#err{color:#ff5c5c;margin:10px 0 0}
+#result{display:block;margin:8px 0;font-size:20px}#foot{padding-top:20px;font-size:14px}
+[hidden]{display:none!important}button:disabled{opacity:.5}
 </style>
 <main>
-<header><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 17q13-24 26 0Q16 41 3 17Z"/><circle cx="16" cy="17" r="5"/><path d="M25 2v6M22 5h6"/></svg>Muse Gadget</header>
-<h1 id="title">Choose a network</h1>
-<p id="intro">Select a 2.4 GHz network for your gadget. Stay connected to the Muse hotspot during setup.</p>
+<h1><button id="back" type="button" aria-label="All networks" hidden>‹</button>Wi-Fi</h1>
+<p id="title">Choose a network</p>
+<p id="intro">2.4 GHz networks only. Stay connected to this hotspot during setup.</p>
 <section id="list" aria-label="Nearby networks">Looking for networks…</section>
 <form id="form" hidden autocomplete="off">
-<button id="back" type="button">‹ &nbsp; All networks</button>
 <div id="name"></div>
 <label id="manual">Network name<input id="ssid" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="32"></label>
 <label id="pwbox">Wi-Fi password<input id="pw" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></label>
 <button id="reveal" type="button">Show password</button>
-<label id="openbox"><input id="open" type="checkbox"> This network has no password</label>
+<label id="openbox">No password<input id="open" type="checkbox"></label>
 <div id="err" role="alert"></div>
 <button id="join" disabled>Send to gadget</button>
 <small>The hotspot will close. Confirm the network on your gadget.</small>
@@ -54,8 +56,8 @@ function update(){
 }
 function edit(ap){
   selected=ap; clearPassword(); $('err').textContent=''; $('ssid').value='';
-  $('list').hidden=$('intro').hidden=true; $('form').hidden=false;
-  $('title').textContent='Connect to Wi-Fi'; $('name').textContent=ap?ap.ssid:'';
+  $('list').hidden=$('intro').hidden=true; $('form').hidden=$('back').hidden=false;
+  $('title').textContent=ap?'Join this Wi-Fi network':'Other network'; $('name').textContent=ap?ap.ssid:'';
   $('manual').hidden=$('openbox').hidden=!!ap;
   $('open').checked=!!ap&&!ap.lock; update(); $('join').disabled=false;
   if(!ap)$('ssid').focus();else if(ap.lock)$('pw').focus();
@@ -63,13 +65,13 @@ function edit(ap){
 function row(ap){
   const b=document.createElement('button');
   b.type='button';
-  b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01"/></svg><span></span><small></small>';
+  b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(ap?'M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01':'M4 20h4L19 9l-4-4L4 16zM13 7l4 4')+'"/></svg><span></span><small></small>';
   b.querySelector('span').textContent=ap?ap.ssid:'Other network…';
-  b.querySelector('small').textContent=ap?(ap.lock?'Secured':'Open'):'Manual';
+  b.querySelector('small').textContent=ap?(ap.lock?'Secured':'Open'):'';
   b.onclick=()=>edit(ap); $('list').appendChild(b);
 }
 $('back').onclick=()=>{
-  clearPassword(); $('form').hidden=true; $('list').hidden=$('intro').hidden=false;
+  clearPassword(); $('form').hidden=$('back').hidden=true; $('list').hidden=$('intro').hidden=false;
   $('title').textContent='Choose a network';
 };
 $('open').onchange=update;
@@ -98,7 +100,7 @@ $('form').onsubmit=async e=>{
     }
     if(r.ok)status='Details received. Confirm on your gadget within one minute.';
   }catch(e){}finally{body.fill(0);}
-  $('title').textContent='Check your gadget'; $('form').hidden=true;
+  $('title').textContent='Check your gadget'; $('form').hidden=$('back').hidden=true;
   $('done').hidden=false; $('result').textContent=status;
 };
 window.addEventListener('pagehide',clearPassword);
