@@ -134,8 +134,10 @@ def _with_own_files(policy, ledger, account: Account):
     configured: its state (the pairing's tokens) and the guard's ledger,
     never read or written; what it loads (the owner's drop-in commands, the
     guard's policy, and the import roots of the guard and musegadget, where
-    a sitecustomize.py would run too), never written. A state directory
-    that holds the home can't be protected without the home: refused."""
+    a sitecustomize.py would run too) and the places code runs from that
+    this environment moves (configured_code_paths), never written. A state
+    directory that holds the home can't be protected without the home:
+    refused."""
     state = _own_state_dir(policy, account)
     secret = [state.rstrip("/") + "/"]
     if ledger is not None:
@@ -144,7 +146,8 @@ def _with_own_files(policy, ledger, account: Account):
              os.path.dirname(os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))))
     code = [policy_module._absolute(str(config.commands_dir())).rstrip("/") + "/",
             *(root.rstrip("/") + "/" for root in roots),
-            policy.path or policy_module.default_policy_path()]
+            policy.path or policy_module.default_policy_path(),
+            *policy_module.configured_code_paths(policy.home, os.environ)]
     return dataclasses.replace(
         policy,
         sensitive_paths=policy.sensitive_paths + [p for p in secret if p not in policy.sensitive_paths],

@@ -64,8 +64,9 @@ completely unaffected, and the core `Executor`/`cli` are untouched.
 ## The two layers
 
 **Layer 1 — policy (`policy.py`).** Deterministic rules that need no
-context: sudo, destructive commands, credential paths, system write paths,
-package installs, read-only commands. Configured by `policy.json` (JSON
+context: sudo, destructive commands, SSH keys and the credential files of
+common tools, system write paths, places code runs from, package installs,
+read-only commands. Configured by `policy.json` (JSON
 rather than YAML so the guard needs no dependency beyond the standard
 library).
 
@@ -95,7 +96,7 @@ guard can read without modelling the shell:
 Anything else is at most `confirm`. Commands that walk or search a tree
 (`find`, `grep`, `du`, `tar`, `rsync`) are always `confirm`: what they read
 depends on everything below where they start. `policy.json`'s
-`readonly_commands` can narrow the table but not add to it, since the guard
+`readonly_commands` can narrow the table but never extend it: the guard
 doesn't know another command's flags.
 
 The **block rules** are a deny-list on top: they look at every word of every
@@ -103,15 +104,27 @@ sub-command (after an operator-aware `shlex` split), with `~`, `~user` and
 `~+` expanded and links followed, and block sudo, destructive commands,
 sensitive paths (including a glob that could match one by its names, and a
 redirection from one) and writes into system paths or places code runs from.
-The power, download-into-shell, install, `systemctl` and `find` rules take
-the command a sub-command actually runs, from one resolver (`policy._runs`):
-past assignments (`FOO=1`), the shell's reserved words (`if`, `{`, `!`) and
+Braces are expanded first (`/etc/shado{w,}` is `/etc/shadow`). The power,
+download, install, `systemctl` and `find` rules take the command a
+sub-command actually runs, from one resolver (`policy._runs`): past
+assignments (`FOO=1`), the shell's reserved words (`if`, `{`, `!`) and
 commands that run another (`env`, `nice`, `nohup`, `timeout`, `xargs`,
-...), and into `sh -c`, `eval`, `env -S` and `find -exec`, 8 levels deep at
-most (deeper is confirmed). A command run through another, or a shell
-(whatever it reads its commands from), is never allowed. A command the rules
-miss is still never allowed. The command length is **capped before any
-matching runs**.
+`strace`, `chroot`, `unshare`, `nsenter`, `setpriv`, `systemd-run`, `script`,
+`sg`, `ssh`, ..., with each reading of an option their table doesn't know),
+and into `sh -c` (clustered options too: `bash -co errexit`), `eval`,
+`env -S`, `find -exec`, substitutions (`$(...)`, backticks, `<(...)`, even
+inside a word; not inside single quotes, which the shell keeps as text) and a
+script a shell takes as its program from `<<<`, 8 levels deep at most (deeper
+is confirmed). Each of those scripts goes through every block rule. A
+download counts as run as code when it feeds a command that takes code
+through a pipe (a group or loop in a pipeline included), or a substitution in
+the place a command takes code from (`python3 -c "$(curl …)"`,
+`bash <(curl …)`); not when it is data, receives from one, or the command
+reads its input from a file.
+A command run through another, or a shell (whatever it reads its commands
+from, `.` and `source` included) or an interpreter handed code inline
+(`python3 -c`), is never allowed. A command the rules miss is still never
+allowed. The command length is **capped before any matching runs**.
 
 `GuardedService` runs Layer 1 as the account its executor runs commands as
 (`service.AccountEvaluator`: a child process running Python isolated, on the
@@ -166,13 +179,14 @@ invent an out-of-band one.
 command does not run.** The two are kept as distinct decisions on purpose:
 `confirm` marks "a human could reasonably approve this" (and the ledger
 records it as `confirm`), whereas `block` marks "never". `readonly_commands`
-in `policy.json` can only narrow the table of literal commands; to allow
-another one, add it with its flags to `policy.LITERAL_COMMANDS` and to
-`readonly_commands`, or build a genuine approval channel on top of the
-`Decision` the guard returns. (`default_shell_action: allow` allows every
-literal command line no rule recognises.) This choice — document the current
-equivalence rather than fake an approval step — is also noted in
-`service.py`.
+in `policy.json` can only narrow the table of literal commands, never extend
+it; to let more through, build a genuine approval channel on top of the
+`Decision` the guard returns. `default_shell_action: allow` allows a literal
+command line no rule recognises, unless it runs another command or one of
+its words names a place code runs from, a system or a sensitive path, a
+directory above one, or a privilege or power command (`pkexec`, `reboot`)
+(the guard doesn't know what it does with them): those stay `confirm`. This choice — document the current equivalence rather than
+fake an approval step — is also noted in `service.py`.
 
 Over-blocking is treated as the worst failure: a guard that interrupts
 legitimate work gets switched off, and a switched-off guard detects
@@ -185,27 +199,29 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 |---|---|
 | `device.health` | allow |
 | A literal command line from the table (`ls -la`, `df -h`, `cat notes.txt`, `head -n 5 log.txt`, `systemctl status musegadget`, `mount` with no arguments, …) on existing, non-sensitive paths | allow |
-| `file.read` on a non-sensitive path; a single `file.write` inside the account home, outside its hidden files | allow |
-| `sudo …` in `system.run` | block |
-| `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt`, also through `env`, `nice`, `sh -c`, ... | block |
-| `curl … \| sh`, `wget … \| bash`, also through `env`, `nice`, `sh -c`, ... | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
+| `file.read` on a non-sensitive path; a single `file.write` inside the account home, outside its hidden files, that neither leaves an executable file nor changes a Python virtual environment's own files | allow |
+| `sudo`, `doas`, `pkexec` or `run0` run in `system.run` (`sudo` as any word but a path a listing command reads) | block |
+| `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` / `kexec`, `init` or `telinit` `0`/`6`, `loginctl` or `systemctl` `reboot` / `poweroff` / `halt` / `kexec`, also through `env`, `nice`, `strace`, `sh -c`, ... | block |
+| A download run as code: `curl … \| sh`, `wget … \| python3`, `sh -c "$(curl …)"`, `bash <(curl …)`, also through `env`, `nice`, `sh -c`, ... | block |
+| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, other tools' credentials (`~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.pgpass`, `~/.aws/`, `~/.config/gh/`, `~/.docker/config.json`, `~/.gnupg/`, `~/.config/gcloud/`, `~/.kube/`), and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
 | `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
-| `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.config/systemd/`, the desktop's autostart, `~/bin/`, `~/.local/bin/`, `~/.ssh/`, any Python `site-packages` or `dist-packages` (`policy.CODE_PATHS`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy, the directories the guard and musegadget are imported from) | block |
-| `file.write` into any other hidden file or directory of the home, at any depth (`~/.config/...`, a project's `.git`) | confirm |
+| `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.ssh/`, the home's `bin` directories (`~/bin/`, and one level down: `~/go/bin/`, `~/venv/bin/`; a project's deeper `src/bin/` is not one) and where `~/bin/` and `~/.local/bin/` lead, systemd's user units and the desktop's autostart under the XDG directories (`~/.config/`, `~/.local/share/`, or where `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move them), `PYTHONSTARTUP`, desktop launchers (`*.desktop`), `sitecustomize.py` and `usercustomize.py` and any Python `site-packages` or `dist-packages`, wherever they are (`policy.CODE_PATHS` and the name rules of `Policy.loads_code`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy, the directories the guard and musegadget are imported from). The XDG directories and `PYTHONSTARTUP` count as the service's environment sets them; add a place the account's own sessions configure elsewhere to `system_write_paths` | block |
+| `file.write` into any other hidden file or directory of the home, at any depth (`~/.config/...`, a project's `.git`); in the home, a write that would leave an executable file (a write keeps the mode of what it replaces, a link's target included) or into a Python virtual environment's own files (beside its `pyvenv.cfg`, or in its `bin`, `lib` or `include`) | confirm |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |
 | `find` with `-exec`, `-ok`, `-delete` or `-fprint`/`-fls` | confirm |
 | `find`, `grep`, `du`, `tar`, `rsync` | confirm |
 | Any character the shell interprets (quotes, `\`, `#`, `~`, globs, `$`, operators, redirections, …), a flag or operand the table doesn't list, a path that doesn't exist or can't be followed, or a working directory that isn't absolute and plain | confirm |
 | A destructive target that is not, or strictly contains, the path named in the request (Layer 2) | confirm / block |
-| Any other literal shell command | confirm (configurable: `default_shell_action`) |
+| Any other literal shell command | confirm (configurable: `default_shell_action`; `allow` still confirms one that names a protected path, see above) |
 | Owner drop-in commands from `commands.d` | allow (the owner configured them) |
 
 Customise by editing a copy of `policy.json` and pointing
 `MUSEGADGET_GUARD_POLICY` at it: sensitive paths, system write paths, extra
 blocked substrings, the default shell action and `max_command_chars` are
-all in there.
+all in there. A copy's `sensitive_paths` replaces the default list, so a
+copy made from an earlier version keeps its own: add the credential files
+above to it.
 
 ## Enabling it on a gadget
 
