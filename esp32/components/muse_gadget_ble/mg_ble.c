@@ -35,6 +35,7 @@
 #include "muse_restart.h"
 #include "muse_stack.h"
 #include "esp_timer.h"
+#include "soc/soc_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -6152,14 +6153,21 @@ void mg_ble_init(const mg_ble_platform_t *platform)
 #if CONFIG_MUSE_GADGET_BLE_SESSION
     if (s_platform.session_credentials && s_platform.session_state && s_platform.session_message
         && s_platform.proof_key && s_platform.proof_clear) {
+#if defined(SOC_ESP_NIMBLE_CONTROLLER) && SOC_ESP_NIMBLE_CONTROLLER
+#define MG_SESSION_RX_FRAMES 0   /* native NimBLE controller (e.g. ESP32-C6, ESP32-S31): no host ACL pool; keep cfg.window */
+#elif defined(CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT) && CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT > 4
+#define MG_SESSION_RX_FRAMES (CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT - 3)
+#else
+#define MG_SESSION_RX_FRAMES 0   /* host ACL pool absent or <= 4 buffers: falls back to unbounded (keep cfg.window) */
+#endif
         size_t max = CONFIG_MUSE_GADGET_BLE_SESSION_MAX_MESSAGE;
-        /* The window is the whole buffer: a message is credited back once
-         * the session code takes it, so one larger than the window could
-         * never finish. The buffer (MG_SESSION_BUF_SIZE(max), 18 KB) is taken
-         * only while a session is open and given back when it ends or the
-         * link goes (no idle memory: on the C6 it's internal RAM).
-         * Outbound: what the session code's largest envelope needs, and as
-         * much again. */
+        /* Host-ACL-pool targets (!SOC_ESP_NIMBLE_CONTROLLER) cap hello's window
+         * via rx_frames (leaving 3 ACL buffers for other channels); larger
+         * messages complete via give_early() (see README.md for limits). The
+         * buffer (MG_SESSION_BUF_SIZE(max), 18 KB) is taken only while a
+         * session is open and given back when it ends or the link goes (no idle
+         * memory: on the C6 it's internal RAM). Outbound: what the session
+         * code's largest envelope needs, and as much again. */
         s_session_cfg = (mg_session_config_t){
             .buf = NULL,
             .alloc = session_ring_alloc,
@@ -6176,6 +6184,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
             .client_refreshes = true,
 #endif
             .sealed_clear = MG_SEALED_CLEAR,
+            .rx_frames = MG_SESSION_RX_FRAMES,
         };
         cfg.session = &s_session_cfg;
     }

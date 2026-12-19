@@ -1573,9 +1573,28 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   `app_gadget_store_session_tokens()` (below).
 - **hello** needs a matching token proof on this connection and a stored
   token (else `proof_required` or `not_found`), and the sealed flag (below):
-  an unsealed hello gets `insecure` on any link, bonded or not (no Security Request). The answer is hello [1, max_message, window], both
-  `CONFIG_MUSE_GADGET_BLE_SESSION_MAX_MESSAGE` (16 KB): a message is credited
-  back when the session code takes it, so the window is the whole buffer.
+  an unsealed hello gets `insecure` on any link, bonded or not (no Security Request).
+  The answer is hello [1, max_message, window]. `max_message` is
+  `CONFIG_MUSE_GADGET_BLE_SESSION_MAX_MESSAGE` (16 KB). On targets with a NimBLE
+  host ACL receive pool (`!SOC_ESP_NIMBLE_CONTROLLER`, e.g. ESP32-S3 builds with
+  `CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT` > 4), `window` is bounded to
+  `(ACL_FROM_LL_COUNT - 4) * (MTU - 6)` at the hello's link MTU (8,676 B at MTU
+  247 with the 40-buffer `sdkconfig.muse-video-ble` overlay; ESP-IDF's default
+  is 24), as a best-effort bound assuming one 251-byte LL ACL packet per
+  full-MTU write (which holds for ATT MTU <= 247, what these builds negotiate;
+  it does not bound short writes, ATT MTU > 247, RX DLE 27 before DLE completes,
+  concurrent media/SMP channels past the 3-buffer margin, a post-hello peer MTU
+  shrink, or host pools with 4 or fewer ACL buffers, which fall back to
+  unbounded). Targets with a native NimBLE controller
+  (`SOC_ESP_NIMBLE_CONTROLLER`, e.g. ESP32-C6 `c6ble` and ESP32-S31
+  `mosaico-video`) keep `window == max_message`. When `window < max_message`,
+  `give_early()` returns credit for an arriving message once its buffered bytes
+  reach `window` (capped at `max_message - window`), so messages up to
+  `max_message` complete across credit rounds when the client cuts each write to
+  its remaining credit (including a short final write for the last 4 B of credit
+  at MTU 247, because the first fragment carries 4 fewer payload bytes than
+  continuation fragments); the remaining bytes are credited back when the
+  session code takes the message.
 - **Sealed credentials** (mgcommands.h, Sealed credentials): a hello with `mg_session_hello_flag_sealed` (its
   optional last byte) needs no bond. The device's hello echoes the flag and
   the credentials go sealed (`mg_session_flag_sealed`, total_len the sealed

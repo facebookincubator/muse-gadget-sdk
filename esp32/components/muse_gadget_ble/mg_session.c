@@ -103,6 +103,27 @@ static void put32(uint8_t *b, uint32_t v)
     }
 }
 
+/* The window this session answered and counts credit by (cfg.window before a hello). */
+static uint32_t win_now(const mg_session_t *s)
+{
+    return s->win ? s->win : s->cfg.window;
+}
+
+/* Best-effort receive window for hello: cfg.window, capped to rx_frames - 1
+ * full data fragments at the link's MTU (see README.md for scope and limits). */
+static uint32_t link_window(const mg_session_t *s)
+{
+    uint32_t w = s->cfg.window;
+    if (s->cfg.rx_frames >= 2 && s->mtu > 3 + MG_SESSION_DATA_HEADER) {
+        uint32_t per = (uint32_t)s->mtu - 3 - MG_SESSION_DATA_HEADER;
+        uint32_t bound = (uint32_t)(s->cfg.rx_frames - 1) * per;
+        if (bound < w) {
+            w = bound;
+        }
+    }
+    return w;
+}
+
 /* A control answer, kept until a notification takes it (mg_session_pump()):
  * a full stack mustn't lose the hello answer ahead of the credentials, a
  * credentials_saved or an error. Every answer fits a slot (asserted at each
@@ -272,7 +293,7 @@ static void end_session(mg_session_t *s, bool tell)
     s->open = false;
     s->send_credit = s->client_window;
     s->owed_credit = 0;
-    s->rx_credit = s->cfg.window;   /* the client's whole window again */
+    s->rx_credit = win_now(s);   /* the client's whole window again */
     s->nudge = false;
     s->in_head = s->in_used = s->in_part = s->in_total = s->in_count = 0;
     s->in_early = s->head_early = 0;
@@ -330,6 +351,7 @@ void mg_session_reset(mg_session_t *s)
     drop_clear(s);
     s->upd_taken = false;
     s->hello_gen++;   /* a pair being stored outside the lock gets no answer here */
+    s->win = 0;
     end_session(s, true);
     drop_cred_in(s);
     drop_update(s);   /* not stored: the client sends it again on the next connection */
@@ -794,7 +816,8 @@ bool mg_session_pump(mg_session_t *s)
             return true;
         }
         uint64_t c = (uint64_t)s->rx_credit + s->owed_credit;   /* given back: the client may send it again */
-        s->rx_credit = c < s->cfg.window ? (uint32_t)c : s->cfg.window;
+        uint32_t win = win_now(s);
+        s->rx_credit = c < win ? (uint32_t)c : win;
         s->owed_credit = 0;
         s->nudge = false;
     }
@@ -1121,7 +1144,7 @@ static void unuse_counter(mg_session_t *s, uint32_t ctr)
  * client's window more to come, the ring then holds whatever it may send. */
 static void give_early(mg_session_t *s)
 {
-    uint32_t window = s->cfg.window, max = s->cfg.max_message;
+    uint32_t window = win_now(s), max = s->cfg.max_message;
     if (window >= max || s->in_count || s->in_part - s->in_early < window) {
         return;
     }
@@ -1429,10 +1452,12 @@ static void on_hello(mg_session_t *s, const uint8_t *p, size_t n, bool proof)
     s->client_max = max_message;
     s->client_window = window;
     s->send_credit = window;
+    s->win = link_window(s);
+    s->rx_credit = s->win;
     uint8_t m[MG_SESSION_CTL_MAX] = { mg_command_session, mg_session_hello, MG_SESSION_VERSION };
     _Static_assert(MG_SESSION_CTL_MAX >= 12, "hello's answer: 3 + max_message 4 + window 4 + the sealed flag");
     put32(m + 3, s->cfg.max_message);
-    put32(m + 7, s->cfg.window);
+    put32(m + 7, s->win);
     /* A sealed session's hello echoes the flags it accepted. */
     m[11] = (uint8_t)(mg_session_hello_flag_sealed | (saved_sealed ? mg_session_hello_flag_sealed_saved : 0));
     queue_ctl(s, m, 12);

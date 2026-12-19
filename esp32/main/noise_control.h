@@ -168,6 +168,11 @@ void noise_ctrl_ble_ping(void);
 // asks by itself, with a backoff, after the client reports no_network or
 // closed while none was open, while a task is active (below).
 void noise_ctrl_ble_request_open(void);
+
+// Whether this device's session sends from internal DMA RAM, so work beside it must leave
+// NOISE_TX_DMA_RESERVE_BYTES free (esp_tls over Wi-Fi does; the device session over BLE copies to PSRAM and
+// leaves as NimBLE notifications, so it doesn't).
+bool noise_ctrl_tx_needs_dma_reserve(void);
 // The pairing changed hands (a setup's commit, a reset, a Forget): requests
 // and invoke results from before it are dropped, never carried into a session
 // under the new pairing. Doesn't block.

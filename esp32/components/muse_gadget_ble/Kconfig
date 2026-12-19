@@ -124,11 +124,15 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
         range 4096 65536
         default 16384
         help
-            The device session's max_message and window: a client never sends
-            a larger message, and closes the session with too_large if the VM
-            does. The gadget holds this much for messages from the VM, and as
-            much again while it handles one (in PSRAM when there is some),
-            both only while a session is open: nothing between sessions.
+            The device session's max_message (and maximum receive window): a
+            client never sends a larger message, and closes the session with
+            too_large if the VM does. On host-ACL-pool targets
+            (!SOC_ESP_NIMBLE_CONTROLLER), hello caps the receive window below
+            max_message and returns credit early (see README.md for scope and
+            best-effort limits); native-controller targets advertise the whole
+            max_message. The gadget holds this much for messages from the VM,
+            and as much again while it handles one (in PSRAM when there is
+            some), both only while a session is open: nothing between sessions.
 
     choice MUSE_GADGET_BLE_ROUTE
         prompt "Where push-to-talk goes"

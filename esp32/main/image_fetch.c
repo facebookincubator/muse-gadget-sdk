@@ -981,7 +981,7 @@ static char *vm_request_path(const char *path) { return vm_file_request_path(pat
 
 // Allocate the largest safe range once. Future allocations must leave Noise's
 // TX margin: the task stack, either decoder or raw rows, and the queued GET.
-static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
+static bool vm_allocate_body(fetch_t *f, size_t stack, int width, const char **why) {
     size_t draw_bytes = (size_t)width * RAW_ROWS * sizeof(uint16_t);
 #if JPEG_PERIPHERAL
     size_t jpeg_bytes = (size_t)width * JPEG_BAND_ROWS * sizeof(uint16_t);
@@ -990,12 +990,16 @@ static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
 #endif
     if (draw_bytes < jpeg_bytes) draw_bytes = jpeg_bytes;
     size_t request_bytes = strlen(f->url) + VM_REQUEST_BYTES;
-    size_t keep = NOISE_TX_DMA_RESERVE_BYTES + stack + draw_bytes
-                  + request_bytes + FETCH_RESERVE_BYTES;
+    // The session's send reserve only when its sends need one: a Wi-Fi (TLS) session sends from internal DMA RAM;
+    // the device session over BLE doesn't, and with it kept the reserve alone left no image room on a BLE gadget.
+    size_t reserve = noise_ctrl_tx_needs_dma_reserve() ? NOISE_TX_DMA_RESERVE_BYTES : 0;
+    size_t keep = reserve + stack + draw_bytes + request_bytes + FETCH_RESERVE_BYTES;
     size_t available = internal_free();
     size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
     if (available > dma_free) available = dma_free;
+    *why = "not enough internal RAM to start the download";
     if (available < keep) return false;
+    *why = "failed to allocate";
 
     size_t chunk = noise_ctrl_req_max_body();
 #if !CONFIG_SPIRAM
@@ -1076,7 +1080,8 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
     fetch_t *f = calloc(1, sizeof(*f));
     if (f) f->url = vm ? vm_request_path(target) : strdup(target);
     bool allocated = f && f->url;
-    if (allocated && vm) allocated = vm_allocate_body(f, stack, width);
+    const char *why = "failed to allocate";
+    if (allocated && vm) allocated = vm_allocate_body(f, stack, width, &why);
     if (!allocated) {
         if (f) {
             free(f->body);
@@ -1085,7 +1090,7 @@ static bool start(const char *target, bool vm, int row, int gray_levels,
         free(f);
         atomic_store(&s_busy, false);
         *code = "out_of_memory";
-        *message = "failed to allocate";
+        *message = why;
         return false;
     }
     f->vm = vm;

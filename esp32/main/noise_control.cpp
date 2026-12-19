@@ -5802,3 +5802,14 @@ extern "C" size_t noise_ctrl_req_max_body(void) {
     return SVC_FRAME_SCRATCH - REQ_FRAME_OVERHEAD;
 }
 #endif  // CONFIG_HOMEHUB_DAEMON_REQUESTS
+
+// The device session over BLE (CONFIG_MUSE_GADGET_BLE_SESSION, which depends on
+// CONFIG_MUSE_GADGET_BLE_STANDALONE: Wi-Fi TLS is never started) needs no TLS
+// DMA send reserve: tx_needs_dma_reserve<BleSessionOut> is false.
+extern "C" bool noise_ctrl_tx_needs_dma_reserve(void) {
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    return false;
+#else
+    return true;
+#endif
+}
