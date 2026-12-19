@@ -23,9 +23,10 @@
  *   1. POST /api/voice/dictation, request body left open; the mic is streamed
  *      up as 24 kHz PCM16 while the button is held, then half-closed. The VM
  *      answers with NDJSON transcripts (cumulative partials, then a final).
- *   2. POST /chat/stream with the transcript. The reply arrives as events on
- *      the connection's long-lived POST /chat/subscribe stream: one or more
- *      assistant messages, each delta.message_start / text_append / message_done.
+ *   2. POST /api/gadget/chat/messages (the Gadget API, SERVICE_GADGET) with the
+ *      transcript. The reply arrives as events on the connection's long-lived
+ *      GET /api/gadget/chat/events stream: one or more assistant messages, each
+ *      delta.message_start / text_append / message_done, then message.assistant.
  *   3. Each finished message is shown at reading pace (see start_tts to
  *      speak it with a TTS API of your own; Muse doesn't speak gadget replies).
  * A turn has no explicit end event; it settles once every
@@ -41,8 +42,11 @@
  * after the note's audio, in the same request, so Muse gets one message.
  *
  * A typed turn (muse_chat_text_turn, from the serial console) skips steps 1
- * and 3: the text goes to /chat/stream and the reply streams back to the
+ * and 3: the text goes to the chat and the reply streams back to the
  * console as "@chat" lines instead of to the voice task.
+ *
+ * Dictation and a picked option's saved state (/widgets/state) stay on the
+ * daemon's routes (SERVICE_DAEMON): the Gadget API has none for them.
  *
  * A realtime voice call (CONFIG_MUSE_REALTIME_VOICE, muse_voice_call.cpp)
  * runs on the same connection and task, on streams of its own (K_CALL,
@@ -272,6 +276,7 @@ enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL
 struct stream_t {
     int64_t id;
     kind_t kind;
+    bool gadget;             /* on the Gadget API (SERVICE_GADGET); kept after it closes, for a late reset */
     int status;
     int msg;                 /* K_TTS: index into the turn's messages */
     char *line;              /* NDJSON line / buffered body */
@@ -1090,21 +1095,35 @@ static void close_stream(stream_t *s)
     }
 }
 
+/* The service stream id was opened on, open or closed since (its slot keeps it until another stream takes the
+ * slot): every frame of a stream names the service its open did. */
+static ServiceType stream_service(int64_t id)
+{
+    for (auto &s : s_streams) {
+        if (s.id == id) {
+            return s.gadget ? ServiceType::Gadget : ServiceType::Daemon;
+        }
+    }
+    return ServiceType::Daemon;
+}
+
 static bool send_reset(int64_t id)
 {
     if (!s_connected || id <= 0) {
         return true;
     }
+    ServiceType service = stream_service(id);
     close_stream(find_stream(id));
     ResetView rv{ ResetCode::Cancelled, StringView("cancelled") };
-    auto r = s_conn.session->StartOutboundReset(ServiceType::Daemon, id, rv, ByteSpan(s_conn.svc, SCRATCH),
+    auto r = s_conn.session->StartOutboundReset(service, id, rv, ByteSpan(s_conn.svc, SCRATCH),
                                                 ByteSpan(s_conn.env, SCRATCH));
     return r.ok() && flush_outbound(&s_conn);
 }
 
-/* Opens a request stream. Returns its id, or 0 if the connection failed. */
-static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
-                           const char *accept, const char *body, bool end_body)
+/* Opens a request stream: on the Gadget API (gadget), else to the daemon. Returns its id, or 0 if the connection
+ * failed. */
+static int64_t open_stream_on(bool gadget, kind_t kind, const char *verb, const char *path, const char *content_type,
+                              const char *accept, const char *body, bool end_body)
 {
     stream_t *slot = nullptr;
     for (auto &s : s_streams) {
@@ -1136,8 +1155,8 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     req.headers = Span<const HeaderView>(hdrs, nh);
     req.body = body ? ConstByteSpan(reinterpret_cast<const uint8_t *>(body), strlen(body)) : ConstByteSpan();
     req.end_body = end_body;
-    auto r = s_conn.session->StartOutboundApplicationRequest(ServiceType::Daemon, id, req,
-                                                             ByteSpan(s_conn.svc, SCRATCH),
+    auto r = s_conn.session->StartOutboundApplicationRequest(gadget ? ServiceType::Gadget : ServiceType::Daemon, id,
+                                                             req, ByteSpan(s_conn.svc, SCRATCH),
                                                              ByteSpan(s_conn.env, SCRATCH));
     if (!r.ok()) {
         ESP_LOGE(TAG, "%s %s: %s", verb, path, r.status().str());
@@ -1148,6 +1167,7 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     }
     slot->id = id;
     slot->kind = kind;
+    slot->gadget = gadget;
     slot->status = 0;
     slot->msg = -1;
     slot->len = 0;
@@ -1157,10 +1177,17 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     return id;
 }
 
+/* open_stream_on() to the daemon. */
+static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
+                           const char *accept, const char *body, bool end_body)
+{
+    return open_stream_on(false, kind, verb, path, content_type, accept, body, end_body);
+}
+
 static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body)
 {
     BodyChunkView chunk{ ConstByteSpan(data, len), end_body };
-    auto r = s_conn.session->StartOutboundBodyChunk(ServiceType::Daemon, id, chunk, ByteSpan(s_conn.svc, SCRATCH),
+    auto r = s_conn.session->StartOutboundBodyChunk(stream_service(id), id, chunk, ByteSpan(s_conn.svc, SCRATCH),
                                                     ByteSpan(s_conn.env, SCRATCH));
     if (!r.ok()) {
         ESP_LOGE(TAG, "body chunk: %s", r.status().str());
@@ -1285,11 +1312,12 @@ static bool resolve_vm(char *err, size_t err_cap)
     return false;
 }
 
+/* The main chat's events (the Gadget API's GET /api/gadget/chat/events), from now on: no replay. */
 static bool open_subscription(void)
 {
     s_last_seq = s_last_row_seq = s_last_user_seq = 0;
-    s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
-                                true);
+    s_conn.sub_id = open_stream_on(true, K_SUB, "GET", "/api/gadget/chat/events", nullptr, "application/x-ndjson",
+                                   nullptr, true);
     return s_conn.sub_id != 0;
 }
 
@@ -1771,12 +1799,10 @@ static bool send_note_part(bool last)
  */
 static bool open_note(void)
 {
-    char head[MUSE_NOTE_HEAD_MAX];   /* names the node (muse_chat_priv.h) */
-    size_t head_len = muse_note_head(head, sizeof(head), muse_chat_node_id());
-    if (!head_len) {
-        return false;
-    }
-    s_turn.chat_id = open_stream(K_CHAT, "POST", "/chat/stream", "application/json", nullptr, nullptr, false);
+    static const char head[] = MUSE_GADGET_NOTE_HEAD;   /* the connection names the device (muse_chat_priv.h) */
+    size_t head_len = sizeof(head) - 1;
+    s_turn.chat_id = open_stream_on(true, K_CHAT, "POST", MUSE_GADGET_CHAT_PATH, "application/json", nullptr, nullptr,
+                                    false);
     if (!s_turn.chat_id) {
         return false;
     }
@@ -1916,9 +1942,12 @@ static bool record_note(void)
 }
 
 /*
- * Posts `text` to the chat and waits for the reply. A long message goes up in
- * parts, since each frame has to fit SCRATCH. A spoken turn names the device
- * (MUSE_CHAT_SPOKEN_DEVICE); a typed one doesn't.
+ * Posts `text` to the chat (POST /api/gadget/chat/messages) and waits for the
+ * reply. A long message goes up in parts, since each frame has to fit SCRATCH.
+ * The Gadget API's turn takes the text and its output modality only: the
+ * connection names the device, and a turn has no device class or metadata, so
+ * a spoken turn goes as a typed one does and a picked option (provided) as its
+ * label.
  */
 /* A picker answer that never went out: ready to give again, never "check the Muse app". */
 static void option_unsent(const char *why)
@@ -1930,35 +1959,30 @@ static void option_unsent(const char *why)
 
 static void send_chat(const char *text, const char *modality, bool spoken, cJSON *provided = nullptr)
 {
+    (void)spoken;
+    cJSON_Delete(provided);   /* (its label is text) */
     s_turn.chat_posted = true;
-    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h); none (""): no turn goes. */
+    /* A gadget set up for a node only (muse_chat_priv.h); none (""): no turn goes. */
     const char *node = muse_chat_node_id();
     if (!node || !node[0]) {
-        cJSON_Delete(provided);
         option_unsent("Muse isn't reachable yet. Try again.");
         turn_fail("CAN'T REACH MUSE");
         return;
     }
-    cJSON *body = provided ? provided : cJSON_CreateObject();
-    if (!body || !cJSON_AddStringToObject(body, "node_id", node)) {   // never a body without its node
+    cJSON *body = cJSON_CreateObject();
+    if (!body || !cJSON_AddStringToObject(body, "text", text) ||
+        !cJSON_AddStringToObject(body, "output_modality", modality)) {
         cJSON_Delete(body);
         option_unsent("Out of memory. Try again.");
         turn_fail("OUT OF MEMORY");
         return;
     }
-    if (!provided) {
-        cJSON_AddStringToObject(body, "message", text);
-        cJSON_AddStringToObject(body, "output_modality", modality);
-    }
-    if (spoken) {
-        cJSON_AddStringToObject(body, "device", MUSE_CHAT_SPOKEN_DEVICE);
-    }
     char *json = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
     size_t len = json ? strlen(json) : 0;
     bool whole = len <= CHAT_PART;
-    s_turn.chat_id = json ? open_stream(K_CHAT, "POST", "/chat/stream", "application/json", nullptr,
-                                        whole ? json : nullptr, whole) : 0;
+    s_turn.chat_id = json ? open_stream_on(true, K_CHAT, "POST", MUSE_GADGET_CHAT_PATH, "application/json", nullptr,
+                                           whole ? json : nullptr, whole) : 0;
     bool ok = s_turn.chat_id != 0;
     for (size_t off = 0; ok && !whole && off < len; off += CHAT_PART) {
         size_t n = len - off < CHAT_PART ? len - off : CHAT_PART;
@@ -1966,7 +1990,7 @@ static void send_chat(const char *text, const char *modality, bool spoken, cJSON
     }
     cJSON_free(json);
     if (!ok) {
-        disconnect("chat/stream failed");
+        disconnect("chat send failed");
         turn_fail("CAN'T REACH MUSE");
         return;
     }
@@ -3064,10 +3088,48 @@ static void incoming_play(uint32_t gen)
     }
 }
 
+/*
+ * A record of GET /api/gadget/chat/events is flat ({"event":...,"seq":...,
+ * "message_id":...,"text":...}): it's read as the line the rest of this file
+ * takes ({"type":"event","event":...,"seq":...,"payload":{...}}), its fields
+ * the payload and a message.assistant's text its display text. False for the
+ * stream's first record, {"event":"subscribed"}, which only says it's live.
+ * The stream carries only the main chat's message deltas, finished assistant
+ * messages, agent.status's activity_code and task.status: no user rows (a
+ * reply is told by the message it names, once the ack names ours), no widgets
+ * (no option picker opens), no activity text and no message emptied on
+ * purpose (what streamed stays).
+ */
+static bool gadget_event_line(cJSON *line)
+{
+    if (cJSON_GetObjectItem(line, "type")) {
+        return true;   /* a line of that shape already */
+    }
+    const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event"));
+    if (!event || !strcmp(event, "subscribed")) {
+        return false;
+    }
+    cJSON *payload = cJSON_Duplicate(line, true);
+    if (!payload) {
+        return false;
+    }
+    cJSON_DeleteItemFromObject(payload, "event");
+    cJSON_DeleteItemFromObject(payload, "seq");
+    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
+    bool ok = (strcmp(event, "message.assistant") || !text || cJSON_AddStringToObject(payload, "display_text", text)) &&
+              cJSON_AddItemToObject(line, "payload", payload);
+    if (!ok) {
+        cJSON_Delete(payload);
+        return false;
+    }
+    return cJSON_AddStringToObject(line, "type", "event") != nullptr;
+}
+
 static void on_event(cJSON *line)
 {
-    if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
-        return;   /* the subscription ack */
+    if (!gadget_event_line(line) ||
+        strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
+        return;   /* the subscription's acknowledgement */
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
     if (!strcmp(event, "message.user")) {
@@ -3271,7 +3333,7 @@ static void on_chat_ack(stream_t *s)
     cJSON *result = cJSON_GetObjectItem(root, "result");
     take_ack(cJSON_IsObject(result) ? result : root);
     mark(M_ACK);
-    ESP_LOGI(TAG, "chat/stream ack: user message %s", s_turn.user_ids[0]);
+    ESP_LOGI(TAG, "chat ack: user message %s", s_turn.user_ids[0]);
     cJSON_Delete(root);
     if (s_option_sending) {
         if (!s_turn.user_ids[0][0]) {

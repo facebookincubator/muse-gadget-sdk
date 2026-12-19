@@ -30,7 +30,8 @@ extern "C" {
  * Muse holds one HTTP-over-Noise connection to its VM (the transport
  * Home Link uses) and runs each push-to-talk turn over it, entirely on the VM:
  *   speech -> POST /api/voice/dictation (streamed 24 kHz PCM, NDJSON transcripts)
- *   text   -> POST /chat/stream, reply events on POST /chat/subscribe
+ *   text   -> POST /api/gadget/chat/messages, reply events on
+ *             GET /api/gadget/chat/events (the Gadget API, SERVICE_GADGET)
  *   reply  -> text, shown at reading pace (start_tts in muse_chat_session.cpp
  *             is where a TTS API of your own would plug in)
  *

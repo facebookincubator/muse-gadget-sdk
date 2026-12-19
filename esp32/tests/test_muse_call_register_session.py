@@ -49,7 +49,7 @@ def slices(source):
     head += between(source, 'struct stream_t {', 'static stream_t s_streams[MAX_STREAMS];\n', keep_end=True)
     body = [
         between(source, 'static stream_t *find_stream(int64_t id)', 'static bool send_reset('),
-        between(source, '/* Opens a request stream.', 'static bool send_body('),
+        between(source, '/* Opens a request stream', 'static bool send_body('),
         between(source, '/* ---- Connect / disconnect ---- */', 'static void forget_vm(void)'),
         between(source, 'static void on_chat_ack(stream_t *s)', '/* ---- Turn: speech ---- */'),
         between(source, '/* Splits NDJSON; calls fn for each complete line. */', 'static bool on_http_error('),

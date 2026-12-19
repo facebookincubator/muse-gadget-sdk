@@ -98,7 +98,8 @@ static int base64_records(const uint8_t *in, size_t len)
     return 0;
 }
 
-static int body(const uint8_t *pcm, size_t n)
+/* gadget: the Gadget API's note (MUSE_GADGET_NOTE_HEAD), else the daemon's, naming the node (muse_note_head). */
+static int body(const uint8_t *pcm, size_t n, bool gadget)
 {
     size_t wav_len = MUSE_CHAT_WAV_HEADER + n;
     uint8_t *wav = malloc(wav_len);
@@ -110,9 +111,12 @@ static int body(const uint8_t *pcm, size_t n)
     memcpy(wav + MUSE_CHAT_WAV_HEADER, pcm, n);
     size_t b64_len = muse_chat_base64(wav, wav_len, b64);
     char head[MUSE_NOTE_HEAD_MAX];
-    size_t head_len = muse_note_head(head, sizeof(head), "gadget-0a1b2c");
+    size_t head_len = gadget ? sizeof(MUSE_GADGET_NOTE_HEAD) - 1 : muse_note_head(head, sizeof(head), "gadget-0a1b2c");
     if (!head_len) {
         return 2;
+    }
+    if (gadget) {
+        memcpy(head, MUSE_GADGET_NOTE_HEAD, head_len);
     }
     fwrite(head, 1, head_len, stdout);
     fwrite(b64, 1, b64_len, stdout);
@@ -135,7 +139,9 @@ int main(int argc, char **argv)
     }
     size_t len;
     uint8_t *in = read_all(&len);
-    int rc = !strcmp(argv[1], "base64") ? base64_records(in, len) : !strcmp(argv[1], "body") ? body(in, len) : 2;
+    int rc = !strcmp(argv[1], "base64") ? base64_records(in, len)
+           : !strcmp(argv[1], "body") ? body(in, len, false)
+           : !strcmp(argv[1], "gadget_body") ? body(in, len, true) : 2;
     free(in);
     return rc;
 }
