@@ -235,12 +235,18 @@ plain_value() {
 # error, which the service logs, shows the whole URL with any password. The
 # port is required: without one, urllib uses 443 and websockets 80.
 valid_proxy() {
-    local rest="${1#http://}" port
+    local rest="${1#http://}" host port
     case "$1" in http://?*) ;; *) return 1 ;; esac
     rest="${rest%/}"
     case "$rest" in ""|*/*|*\?*|*\#*) return 1 ;; esac
+    rest="${rest##*@}"
+    host="${rest%:*}"
+    case "$host" in ""|"[]") return 1 ;; esac
     port="${rest##*:}"
     case "$port" in "$rest"|""|*[!0-9]*) return 1 ;; esac
+    # Ignore leading zeros before bounding the length and doing arithmetic.
+    port="${port#"${port%%[!0]*}"}"
+    [ -n "$port" ] && [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || return 1
     plain_value "$1"
 }
 
@@ -1713,7 +1719,7 @@ main() {
         [ -z "$NO_PROXY_HOSTS" ] || die "--no-proxy goes with a proxy, not --proxy none."
     elif [ -n "$PROXY" ]; then
         valid_proxy "$PROXY" ||
-            die "--proxy needs an http:// URL with a port and without spaces or quotes, such as http://proxy.example:3128."
+            die "--proxy needs an http:// URL with a host and port (1-65535) and without spaces or quotes, such as http://proxy.example:3128."
     elif [ -n "$NO_PROXY_HOSTS" ]; then
         die "--no-proxy goes with --proxy."
     fi
