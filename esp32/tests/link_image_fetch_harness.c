@@ -339,6 +339,17 @@ static size_t g_bytes_sent;
 static noise_ctrl_req_cb g_vm_cb;
 static void *g_vm_ctx;
 static char g_vm_path[256];
+static bool g_vm_gadget;   // the request went to the Gadget API (noise_ctrl_req_open_gadget_api)
+// A file's request: the Gadget API's over the gadget's own network, the
+// daemon's /fs/raw/ on the device session over BLE (vm_file_path.h).
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+#define VM_EXPECT_PREFIX "/fs/raw/"
+#define VM_EXPECT_GADGET false
+void mg_ble_link_action(const char *why) { (void)why; }
+#else
+#define VM_EXPECT_PREFIX "/api/gadget/files?path="
+#define VM_EXPECT_GADGET true
+#endif
 static int64_t g_vm_id;
 static bool g_answering, g_head_sent;
 static int g_status;
@@ -361,6 +372,7 @@ static void reset_vm(size_t file_len) {
     g_bytes_sent = 0;
     g_vm_cb = NULL;
     g_vm_path[0] = '\0';
+    g_vm_gadget = !VM_EXPECT_GADGET;
     g_answering = false;
 }
 
@@ -368,9 +380,10 @@ size_t noise_ctrl_req_max_body(void) {
     return g_max_body;
 }
 
-int64_t noise_ctrl_req_open(const char *verb, const char *path, const char *const *headers,
-                            bool end_body, noise_ctrl_req_cb cb, void *ctx) {
+static int64_t vm_open(bool gadget, const char *verb, const char *path, const char *const *headers,
+                       bool end_body, noise_ctrl_req_cb cb, void *ctx) {
     CHECK(strcmp(verb, "GET") == 0 && end_body, "expected a bodiless GET");
+    g_vm_gadget = gadget;
     if (!g_connected) return 0;
     CHECK(g_requests < MAX_REQUESTS, "too many requests");
     const char *range = NULL;
@@ -409,6 +422,16 @@ int64_t noise_ctrl_req_open(const char *verb, const char *path, const char *cons
         g_end = g_file_len;
     }
     return ++g_vm_id;
+}
+
+int64_t noise_ctrl_req_open(const char *verb, const char *path, const char *const *headers,
+                            bool end_body, noise_ctrl_req_cb cb, void *ctx) {
+    return vm_open(false, verb, path, headers, end_body, cb, ctx);
+}
+
+int64_t noise_ctrl_req_open_gadget_api(const char *verb, const char *path, const char *const *headers,
+                                       bool end_body, noise_ctrl_req_cb cb, void *ctx) {
+    return vm_open(true, verb, path, headers, end_body, cb, ctx);
 }
 
 void noise_ctrl_req_cancel(int64_t id) {
@@ -837,7 +860,8 @@ static void test_vm_file_is_drawn(void) {
     reset_server();
     reset_vm(5 * ROW_BYTES);
     fetch_vm("/home/me/pics/a b%.raw");
-    CHECK(strcmp(g_vm_path, "/fs/raw/home/me/pics/a%20b%25.raw") == 0, "path %s", g_vm_path);
+    CHECK(strcmp(g_vm_path, VM_EXPECT_PREFIX "home/me/pics/a%20b%25.raw") == 0, "path %s", g_vm_path);
+    CHECK(g_vm_gadget == VM_EXPECT_GADGET, "the file's service");
     CHECK(g_result.ok, "VM file should draw: %s", g_result.message);
     CHECK(g_rows_drawn == 5, "expected 5 rows, got %d", g_rows_drawn);
     CHECK(g_result.bytes == 5 * ROW_BYTES, "bytes %u", (unsigned)g_result.bytes);
@@ -914,7 +938,8 @@ static void test_vm_missing_file(void) {
     reset_vm(100);
     g_error_status = 404;
     fetch_vm("nope.jpg");
-    CHECK(strcmp(g_vm_path, "/fs/raw/nope.jpg") == 0, "path %s", g_vm_path);
+    CHECK(strcmp(g_vm_path, VM_EXPECT_PREFIX "nope.jpg") == 0, "path %s", g_vm_path);
+    CHECK(g_vm_gadget == VM_EXPECT_GADGET, "the file's service");
     expect_failure("VM answered HTTP 404");
     CHECK(g_rows_drawn == 0, "nothing should be drawn");
 }

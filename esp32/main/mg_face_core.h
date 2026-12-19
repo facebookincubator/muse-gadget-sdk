@@ -20,7 +20,8 @@
  *
  * The picture is a baseline JPEG on the user's VM at
  * workspace/devices/<node_id>/face.jpg (whoever puts it there calls face.set).
- * The gadget reads it over its own session to Muse: GET /fs/raw with
+ * The gadget reads it over its own session to Muse: GET /api/gadget/files
+ * (GET /fs/raw on the BLE device session: vm_file_path.h) with
  * `Range: bytes=0-0` to learn its size and ETag (no HEAD: a phone relay
  * refuses it), then ranges no larger than the session's frame bound with
  * If-Range. Only a picture that decodes whole is stored, and only on flash
@@ -46,7 +47,7 @@ extern "C" {
 typedef struct cJSON cJSON;
 
 #define FACE_PATH_FMT     "workspace/devices/%s/face.jpg"
-#define FACE_PATH_MAX     112
+#define FACE_PATH_MAX     128
 #define FACE_NODE_MAX     64
 /* What the gadget takes: the record (header + JPEG) must fit
  * NVS beside the old one while it's replaced. */
