@@ -719,10 +719,11 @@ bool mg_voice_gesture(bool down) {
     mg_order_add(down ? 'D' : 'U');
     return client_ready;
 }
+static bool mg_begin_fails;   /* the capture can't begin (scenario 97) */
 bool mg_voice_begin(mg_route_t route, bool from_client) {
     (void)from_client;
     if (mg_begins < 4) mg_turn_first_read[mg_begins] = frame;
-    ++mg_begins; mg_begun = route; return true;
+    ++mg_begins; mg_begun = route; return !mg_begin_fails;
 }
 /* The mic ring is up while anything goes to the client, and down by the end. */
 bool mg_voice_audio(const int16_t *pcm, size_t frames) {
@@ -748,6 +749,7 @@ bool mg_voice_turn_dropped(void) { return false; }
 /* The held live turn: not modeled here (its routing and protocol are test_mg_ble's). */
 bool mg_voice_held_begin(void) { return false; }
 bool mg_voice_turn_queued(void) { return false; }
+void mg_voice_press_refused(void) {}   /* (no held turn to drop: neither is modeled) */
 /*
  * The barge-in echo rule: a client's reply,
  * modeled as a sample counter that the speaker advances 320 samples (20 ms)
@@ -1947,6 +1949,15 @@ int main(int argc,char **argv) {
         assert(pre2 >= (gap_reads - 1) * MUSE_AUDIO_CHUNK);
         printf("73: turn 1 post-roll %d ms, cut; %d reads to turn 2, its pre-roll %d ms; DUEDUE\n",
                post1 * 1000 / MUSE_AUDIO_RATE, gap_reads, pre2 * 1000 / MUSE_AUDIO_RATE);
+        return 0;
+    }
+    if (scenario==97) {
+        /* A press whose button_down goes but whose capture can't begin (mg_voice_begin refuses): the mic ring the
+         * hold raised goes down with it, so the screen can sleep again. */
+        mg_begin_fails = true;
+        (void)route_press(MG_POLICY_BLE_ONLY, true, true, false);
+        assert(mg_begins == 1 && mg_ends == 0 && !muse_mic_ring_on());
+        printf("97: a capture that can't begin leaves the mic ring down\n");
         return 0;
     }
     if (scenario>=60 && scenario<=66) {

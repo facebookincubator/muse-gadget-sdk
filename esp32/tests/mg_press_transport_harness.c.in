@@ -1,0 +1,989 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * test_mg_press_transport's harness: the real mg_proto.c, one named case per
+ * run (argv[1]), each ending with its own PASS line. The client is a fake
+ * notify that records what it heard; all audio is silence. The test puts
+ * mg_voice.c's own press calls (mg_voice_held_begin, mg_voice_press_refused,
+ * mg_voice_begin), cut from it, where the VOICE marker is, over the fakes
+ * before it.
+ */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <stdatomic.h>
+
+#include "mg_codec.h"
+#include "mg_proto.h"
+#include "mg_route.h"
+
+static const uint8_t silence[240];
+static bool blocked;              /* the stack refuses every notification */
+static bool block_data;           /* the Data channel is full; Control still goes */
+static bool block_control;        /* the stack refuses Control notifications; Data still goes */
+static size_t alloc_limit = 4096;
+static unsigned data, controls, ends;
+static uint8_t heard[48];         /* what the client heard, in order: 'D'own, 'L'abel, 'A'udio, 'U'p, 'S'top, 'G' other */
+static unsigned nheard;
+static uint32_t clock_now = 1000;
+
+static bool notify(void *ctx, mg_ch_t ch, const uint8_t *m, size_t n)
+{
+    (void)ctx;
+    if (blocked) {
+        return false;
+    }
+    if (ch == MG_CH_DATA && block_data) {
+        return false;
+    }
+    if (ch == MG_CH_CONTROL && block_control) {
+        return false;
+    }
+    if (ch == MG_CH_DATA) {
+        data++;
+        if (nheard && nheard < sizeof(heard) && heard[nheard - 1] != 'A') {
+            heard[nheard++] = 'A';
+        }
+        return true;
+    }
+    controls++;
+    ends += (n == 1 && m[0] == mg_command_stop_mic) ||
+            (n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_up);
+    char k = 0;
+    if (n == 1 && m[0] == mg_command_stop_mic) {
+        k = 'S';
+    } else if (n == 2 && m[0] == mg_command_gesture) {
+        k = m[1] == mg_gesture_button_up ? 'U' : m[1] == mg_gesture_button_down ? 'D' : 'G';
+    } else if (n >= 2 && m[0] == mg_command_change_data_type) {
+        k = 'L';
+    }
+    if (k && nheard < sizeof(heard)) {
+        heard[nheard++] = (uint8_t)k;
+    }
+    return true;
+}
+
+static void *alloc(void *ctx, size_t want_bytes, size_t *got)
+{
+    (void)ctx;
+    *got = want_bytes < alloc_limit ? want_bytes : alloc_limit;
+    return *got ? malloc(*got) : NULL;
+}
+
+static void release(void *ctx, void *m)
+{
+    (void)ctx;
+    free(m);
+}
+
+static uint32_t clock_ms(void *ctx)
+{
+    (void)ctx;
+    return clock_now;
+}
+
+/* The token proof's ops, for a case that has the client prove itself again (a fixed key and nonce). */
+static bool proof_key(void *ctx, uint8_t k[MG_TOKEN_PROOF_KEY_LEN])
+{
+    (void)ctx;
+    memset(k, 0x5a, MG_TOKEN_PROOF_KEY_LEN);
+    return true;
+}
+
+static void proof_clear(void *ctx)
+{
+    (void)ctx;
+}
+
+static bool proof_random(void *ctx, uint8_t *out, size_t n)
+{
+    (void)ctx;
+    memset(out, 0xa5, n);
+    return true;
+}
+
+/* A proven, ready client with push-to-talk on. */
+static void init(mg_proto_t *p)
+{
+    mg_proto_config_t c = { .output_proof = true };
+    mg_proto_ops_t o = { .notify = notify, .capq_alloc = alloc, .capq_free = release, .now_ms = clock_ms };
+    mg_proto_init(p, &c, &o, NULL);
+    mg_proto_connect(p);
+    mg_proto_set_mtu(p, 247);
+    mg_proto_subscribe(p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(p, MG_CH_DATA, true);
+    p->proof.state = MG_PROOF_MATCHED;
+    p->ptt_enabled = true;
+    data = controls = ends = 0;
+    nheard = 0;
+    clock_now = 1000;
+    blocked = false;
+    block_data = false;
+    block_control = false;
+    alloc_limit = 4096;
+}
+
+static void stop(mg_proto_t *p)
+{
+    mg_proto_disconnect(p);
+}
+
+/* Pads the capture queue to n controls with other gestures at the audio's end (an earlier turn's waiting). */
+static void pad_gestures(mg_proto_t *p, unsigned n)
+{
+    while (p->capq.nctl < n) {
+        p->capq.ctl[p->capq.nctl] = (mg_capq_ctl_t){ .at = p->capq.wseq, .queued_ms = 1000, .len = 2,
+                                                     .msg = { mg_command_gesture, 0x7f } };
+        p->capq.nctl++;
+    }
+}
+
+/* Pumps until the capture queue has drained (40 rounds at most). */
+static void drain(mg_proto_t *p)
+{
+    for (int i = 0; i < 40 && (p->capq.nctl || mg_proto_capture_pending(p) || p->ctlq.n); i++) {
+        mg_proto_capture_pump(p);
+    }
+}
+
+/* heard[from..] without the padding gestures ('G'), as a string. */
+static const char *heard_from(unsigned from)
+{
+    static char s[sizeof(heard) + 1];
+    unsigned k = 0;
+    for (unsigned i = from; i < nheard; i++) {
+        if (heard[i] != 'G') {
+            s[k++] = (char)heard[i];
+        }
+    }
+    s[k] = 0;
+    return s;
+}
+
+/* ---- mg_voice.c's press calls, over the protocol under test ---- */
+static mg_proto_t *g_p;            /* the protocol the voice calls act on */
+static bool begin_fails;           /* the capture's own start fails before the protocol (an encoder that won't open) */
+static const char *TAG = "mg.voice";
+#define ESP_LOGI(tag, ...) do { (void)(tag); printf(__VA_ARGS__); printf("\n"); } while (0)
+static bool mg_active(void) { return true; }
+static void mg_lock(void) {}
+static void mg_unlock(void) {}
+static mg_proto_t *mg_proto_get(void) { return g_p; }
+static int64_t mg_unix_ms_now(void) { return 0; }
+static void mg_ble_link_action(const char *why) { (void)why; }
+typedef struct {
+    bool requested;
+    mg_audio_format_t fmt;
+} mg_capture_req_t;
+static mg_capture_req_t s_req;
+static mg_capture_req_t *mg_capture_req(void) { return &s_req; }
+static bool s_dropped __attribute__((unused)), s_queued __attribute__((unused)), s_gate __attribute__((unused));
+static atomic_bool s_held_began __attribute__((unused));   /* (mg_voice.c's, where its calls read it) */
+static atomic_bool s_gate_began __attribute__((unused));
+static uint8_t s_minrise_db = 6;   /* ptt.minrise: the bench guard on */
+bool mg_voice_hold(void);
+bool mg_voice_held_begin(void);
+void mg_voice_press_refused(void);
+bool mg_voice_begin(mg_route_t route, bool from_client);
+/* mg_voice.c's begin(): the capture's start at the turn's format, unless it fails before the protocol. */
+static bool begin(mg_route_t route, bool from_client)
+{
+    (void)route;
+    (void)from_client;
+    mg_audio_format_t f;
+    assert(mg_codec_format(mg_data_type_audio_sbc, &f));
+    return !begin_fails && mg_proto_live_begin_fmt(g_p, &f);
+}
+@VOICE@
+
+/* One press's whole turn inside the held live turn: its button_down, label, audio, button_up and stop_mic, all held. */
+static void held_press(mg_proto_t *p)
+{
+    assert(mg_proto_gesture(p, mg_gesture_button_down) && mg_voice_begin(MG_ROUTE_HELD, false));
+    assert(mg_proto_send_data(p, silence, 120) && mg_proto_gesture(p, mg_gesture_button_up));
+    mg_proto_live_end(p, true);
+}
+
+static void refused_keeps_held_turn(void)
+{
+    static mg_proto_t p;
+    /* The connect burst (the client linked but not ready yet): the first press begins the held live turn, and three
+     * whole presses fill its controls to MG_CAPQ_CTL_MAX. A fourth press joins that turn (it begins none), and its
+     * button_down is refused: the turn it never began, and every press's audio and controls in it, stay. */
+    init(&p);
+    g_p = &p;
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_voice_held_begin());
+    for (int i = 0; i < 3; i++) {
+        held_press(&p);
+    }
+    uint32_t bytes = mg_proto_held_turn_bytes(&p);
+    assert(p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX && bytes && !nheard);
+    assert(!mg_voice_held_begin());   /* one is open: the fourth press joins it */
+    assert(!mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX && mg_proto_held_turn_bytes(&p) == bytes);
+    stop(&p);
+    puts("PASS refused press keeps the held turn: a press that joined an earlier press's held turn takes none of it "
+         "when its button_down is refused");
+}
+
+static void refused_own_held_turn(void)
+{
+    static mg_proto_t p;
+    /* A press that begins the held live turn itself, its button_down refused (an earlier turn's controls fill the
+     * queue): the held turn it began goes, and the earlier controls stay. */
+    init(&p);
+    g_p = &p;
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX);
+    assert(mg_voice_held_begin() && !mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(!p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    stop(&p);
+    puts("PASS refused press drops its own held turn: one it began goes, nothing else");
+}
+
+static void unbegun_queued(void)
+{
+    static mg_proto_t p;
+    /* Eleven controls of an earlier turn wait (the stack refusing everything); a press's button_down takes the last
+     * opening slot, and its capture can't start (no slot for its label): its button_down goes unsent, and its release
+     * sends nothing, so the client never hears an utterance left open. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    mg_proto_gesture(&p, mg_gesture_button_up);   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, queued: its button_down goes unsent and its release sends nothing");
+}
+
+static void unbegun_heard(void)
+{
+    static mg_proto_t p;
+    /* A press's button_down goes at once (push-to-talk on: an utterance), and its capture can't start: what the
+     * client heard is closed with its button_up and stop_mic, and its release sends nothing more. */
+    init(&p);
+    g_p = &p;
+    begin_fails = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    mg_proto_gesture(&p, mg_gesture_button_up);   /* its release */
+    drain(&p);
+    begin_fails = false;
+    assert(!strcmp(heard_from(0), "DUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, heard: closed with its button_up and stop_mic; its release sends nothing more");
+}
+
+static void refused_guard(void)
+{
+    static mg_proto_t p;
+    /* The bench guard (ptt.minrise) holds a BLE press's turn from before its button_down (mg_voice_hold). A press whose
+     * button_down is refused (an earlier turn's controls fill the queue) leaves no guard behind to trap what follows. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX);
+    assert(mg_voice_hold() && p.capq.gate);
+    assert(!mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(!p.capq.gate && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    stop(&p);
+    puts("PASS refused press drops its bench guard: a press refused at its button_down leaves no guard held");
+}
+
+
+static void unbegun_released(void)
+{
+    static mg_proto_t p;
+    /* Eleven controls of an earlier turn wait; a press's button_down takes the last opening slot and its release
+     * comes before its capture starts (its up in a close slot); then its capture can't start: neither goes, so the
+     * client hears nothing of it. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_gesture(&p, mg_gesture_button_up));
+    assert(p.capq.nctl == MG_CAPQ_CTL_MAX + 1);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, released first: its button_down and button_up both go unsent");
+}
+
+
+static void unbegun_no_orphan_up(void)
+{
+    static mg_proto_t p;
+    /* An earlier whole press waits in the queue (the stack refusing everything); a new press's button_down is queued
+     * and its capture can't start, so that button_down goes; its release then finds only the earlier press's
+     * button_down, already closed by its own button_up, and sends nothing. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && !mg_voice_begin(MG_ROUTE_BLE, false));
+    assert(!mg_proto_gesture(&p, mg_gesture_button_up));   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, no orphan up: its release finds no open button_down and sends nothing");
+}
+
+
+static void up_while_data_off(void)
+{
+    static mg_proto_t p;
+    /* The client drops its Data subscription mid-turn and restores it before the turn ends: the release, which the
+     * client must hear (it heard the button_down), goes on Control at once; the turn's stop_mic then follows its audio,
+     * and the next press's button_down comes after both. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && !strcmp(heard_from(0), "DLU"));
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    mg_proto_live_end(&p, true);
+    drain(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));
+    assert(!strcmp(heard_from(0), "DLUASD"));
+    stop(&p);
+    puts("PASS up while Data is off: a heard press's release goes on Control; its stop_mic and the next press follow");
+}
+
+
+static void client_stop_kept(void)
+{
+    static mg_proto_t p;
+    /* A client's capture (start_mic, no press) ends with its stop_mic waiting behind its audio; the next press queues
+     * behind it, and its capture ends while the client's Data subscription is off: what waits goes unsent, but the
+     * client heard the earlier capture begin, so its stop_mic still goes. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120));
+    mg_proto_live_end(&p, true);
+    assert(!strcmp(heard_from(0), "L"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    mg_proto_live_end(&p, true);
+    block_data = false;
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    drain(&p);
+    assert(!strcmp(heard_from(0), "LS") && !p.wire_open);
+    stop(&p);
+    puts("PASS client stop kept: a client capture the client heard begin always gets its stop_mic");
+}
+
+
+static void held_take_keeps_stale(void)
+{
+    static mg_proto_t p;
+    /* A heard press's stop_mic waits behind its audio, held for a re-proof (a challenge on the kept link). A press then
+     * begins a held live turn and its button_down is refused, so that empty turn is dropped: the earlier output keeps
+     * its staleness bound, and once it passes that output is discarded, never released by a later match. */
+    init(&p);
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p) && mg_proto_output_waiting(&p));
+    assert(mg_proto_held_turn_begin(&p, 0));
+    mg_proto_held_turn_take(&p, NULL, 0);   /* the refused press's empty held turn (mg_voice_press_refused) */
+    block_data = false;
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !data && !mg_proto_capture_pending(&p));
+    stop(&p);
+    puts("PASS held turn dropped keeps the staleness bound: earlier held output still goes stale");
+}
+
+
+static void orphan_up_queued_close(void)
+{
+    static mg_proto_t p;
+    /* The first press's button_down goes, then the stack refuses everything: the rest of that press and two more whole
+     * presses wait (eleven controls). A fourth press's button_down takes the last opening slot and its capture can't
+     * start, so that button_down goes. Its release then finds the last queued press closed (the first press's up waits
+     * in the queue, though the client still holds that press's button_down) and sends nothing. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    blocked = true;
+    assert(mg_proto_live_begin(&p, mg_data_type_audio_sbc) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    for (int i = 0; i < 2; i++) {
+        assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+        assert(mg_proto_gesture(&p, mg_gesture_button_up));
+        mg_proto_live_end(&p, true);
+    }
+    assert(p.capq.nctl == MG_CAPQ_CTL_MAX - 1 && p.wire_held);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && !mg_voice_begin(MG_ROUTE_BLE, false));
+    assert(!mg_proto_gesture(&p, mg_gesture_button_up));   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUSDLUSDLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS orphan up, queued close: a release after an unbegun press finds the last queued press closed");
+}
+
+static void queued_down_release_blip(void)
+{
+    static mg_proto_t p;
+    /* The stack refuses everything: a press's button_down and label wait. The client drops its Data subscription, the
+     * user releases, and Data comes back before the turn ends: the release waits behind that button_down, so the
+     * client gets down, label, up and stop in order. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));   /* its release: queued behind its button_down */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    blocked = false;
+    mg_proto_live_end(&p, true);
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS queued down, release in a blip: the release waits behind its button_down and goes in order");
+}
+
+static void held_take_no_foreign_deadline(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full); the client drops Data, so a held live turn B records
+     * and ends, arming its own staleness bound, and goes to the clip queue. A owned no bound, so none is left: once
+     * Data is back and A drains, capture C runs past B's bound untouched. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, false);   /* not ready: the next press is a held live turn */
+    assert(mg_proto_held_turn_begin(&p, 0));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t clip[512];
+    assert(mg_proto_held_turn_take(&p, clip, sizeof(clip)) > 0);   /* B: to the clip queue */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUAS"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DLUASDL"));
+    stop(&p);
+    puts("PASS held turn taken leaves no deadline it armed: a later capture runs past it");
+}
+
+
+static void four_levels(void)
+{
+    static mg_proto_t p;
+    /* The first press's button_down and label go, then the stack refuses everything: its close and three more whole
+     * presses wait, the last close in the slots kept for it, so four stop_mics wait at once. Each keeps its own
+     * capture level, the last one sent included. */
+    init(&p);
+    g_p = &p;
+    for (int i = 1; i <= 4; i++) {
+        assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+        blocked = true;
+        assert(mg_proto_gesture(&p, mg_gesture_button_up));
+        mg_capture_level_t lv = { .rms_db = -10.0f * (float)i };
+        mg_proto_capture_level(&p, &lv);
+        mg_proto_live_end(&p, true);
+    }
+    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS && p.capq.ctl_lost == 0);
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUSDLUSDLUSDLUS") && p.capq.end_level.rms_db == -40.0f);
+    stop(&p);
+    puts("PASS four levels: four stop_mics waiting at once each keep their capture level");
+}
+
+static void held_take_after_match(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full) when the client proves itself again, so A is held with a
+     * staleness bound. The client drops Data and a held live turn B begins; the new proof matches while B is held, so
+     * A may go; B is then taken. No bound is left: once Data is back and A drains, capture C runs past A's old bound. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p) && mg_proto_output_waiting(&p));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_held_turn_begin(&p, 0));
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches while B is held */
+    p.ptt_enabled = true;
+    mg_proto_capture_pump(&p);
+    mg_proto_held_turn_take(&p, NULL, 0);   /* B goes (a mute) */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUAS"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DLUASDL"));
+    stop(&p);
+    puts("PASS held turn taken after a match: no bound is left once the earlier output may go");
+}
+
+static void held_take_challenge_during(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full); the client drops Data and a held live turn B begins;
+     * then the client proves itself again, so A is held for the proof. B is taken: A keeps the staleness bound the
+     * challenge gave it, and once that passes A is discarded, its stop_mic owed. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_held_turn_begin(&p, 0));
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p));
+    mg_proto_held_turn_take(&p, NULL, 0);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !data && !mg_proto_capture_pending(&p));
+    stop(&p);
+    puts("PASS held turn taken, challenge during it: the earlier output keeps the bound the challenge gave it");
+}
+
+static void release_control_off(void)
+{
+    static mg_proto_t p;
+    /* A gesture-only press (its turn goes elsewhere: no capture here): its button_down goes, the client drops its
+     * Control subscription, and the user releases. The up waits for Control without keeping the worker's 5 ms rounds;
+     * once Control is back it goes. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && p.capq.nctl == 1);
+    assert(!mg_proto_capture_pump(&p));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DU") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS release with Control off: its up waits without the worker's rounds and goes once Control is back");
+}
+
+static void release_unproven(void)
+{
+    static mg_proto_t p;
+    /* On a subscribed link whose proof hasn't matched, with push-to-talk off, a press goes elsewhere (no capture here):
+     * its button_down goes at once (gestures don't wait for the proof). The client drops Control, the user releases
+     * and Control comes back: the up goes, though the proof still hasn't matched, and a later press's button_down after
+     * it. */
+    init(&p);
+    g_p = &p;
+    p.proof.state = MG_PROOF_IDLE;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    drain(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));
+    assert(!strcmp(heard_from(0), "DUD") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS release unproven: a heard gesture-only press's up goes without the proof");
+}
+
+static void unbegun_disarms(void)
+{
+    static mg_proto_t p;
+    /* A press's button_down waits (the stack refusing everything) when the client proves itself again, which gives
+     * the waiting output a staleness bound; the client drops Data, so the press's capture can't begin and its
+     * button_down goes. Nothing is left waiting, so no bound is left: after the new proof matches, the next capture
+     * runs past that old bound untouched. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && p.capq.nctl == 1);
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false) && !p.capq.nctl);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    blocked = false;
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches */
+    p.ptt_enabled = true;
+    mg_proto_capture_pump(&p);
+    unsigned from = nheard;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(from), "DL"));
+    stop(&p);
+    puts("PASS unbegun press disarms: nothing left waiting leaves no staleness bound for the next capture");
+}
+
+static void unproven_down_behind_owed_up(void)
+{
+    static mg_proto_t p;
+    /* On an unproven link with push-to-talk off, a gesture-only press's up waits among the replies (Control was off
+     * at its release). Control comes back and the next press's button_down comes before that up has gone: it waits
+     * behind the up, then goes too, though the proof still hasn't matched. */
+    init(&p);
+    g_p = &p;
+    p.proof.state = MG_PROOF_IDLE;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));   /* before the up has gone */
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DUD") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS unproven down behind an owed up: it goes after the up without the proof");
+}
+
+
+static void gesture_drain_disarms(void)
+{
+    static mg_proto_t p;
+    /* With the stack refusing everything, a gesture-only press's button_down and button_up wait; the client proves
+     * itself again, which gives them a staleness bound. The stack takes them again and they go (gestures don't wait
+     * for the proof): nothing is left waiting, so no bound is left, and after the new proof matches the next capture
+     * runs past the old bound untouched. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    p.ptt_enabled = false;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_gesture(&p, mg_gesture_button_up));
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DU") && !p.capq.nctl);
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches */
+    p.ptt_enabled = true;
+    mg_proto_capture_pump(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DUDL"));
+    stop(&p);
+    puts("PASS gesture drain disarms: gestures gone before the proof leave no staleness bound");
+}
+
+static void held_join_unbegun_stop(void)
+{
+    static mg_proto_t p;
+    /* Push-to-talk off: press A records a whole held live turn, and press B joins it (its button_down held too).
+     * Push-to-talk comes on, so the held turn goes, B's button_down with it: the client gets it with push-to-talk on,
+     * an utterance's. The client then drops Data, so B's capture can't begin: B is closed with its button_up and its
+     * stop_mic. */
+    init(&p);
+    g_p = &p;
+    p.ptt_enabled = false;
+    assert(mg_proto_held_turn_begin(&p, 0));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));   /* B joins the held turn */
+    p.ptt_enabled = true;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLAUSD"));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLAUSDUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS held join, unbegun: a held press's button_down is an utterance's, closed with its stop_mic");
+}
+
+static void release_ahead_of_replies(void)
+{
+    static mg_proto_t p;
+    /* A heard press with nothing of a capture waiting, and a reply waiting in the reply outbox (the stack refused it):
+     * the release goes at once, ahead of that reply, when the stack takes one notification. */
+    init(&p);
+    g_p = &p;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    blocked = true;
+    uint8_t get[1] = { mg_command_get_settings };
+    mg_proto_write(&p, MG_CH_CONTROL, get, sizeof(get));
+    assert(p.ctlq.n);
+    blocked = false;
+    unsigned c0 = controls;
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && controls == c0 + 1 && heard[nheard - 1] == 'U');
+    stop(&p);
+    puts("PASS release ahead of replies: a release goes at once, ahead of a waiting reply");
+}
+
+static void release_offset_kept(void)
+{
+    static mg_proto_t p;
+    /* A heard press's capture is under way, its audio flowing; the stack refuses everything at the release, so its up
+     * can't go at once, and the post-roll and stop_mic queue after it. The stack then takes Data again but still
+     * refuses Control: the post-roll waits behind the up, so the client hears the up before the audio after it. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_send_data(&p, silence, 120) && !strcmp(heard_from(0), "DLA"));
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));   /* the release */
+    assert(mg_proto_send_data(&p, silence, 120));        /* the post-roll */
+    mg_proto_live_end(&p, true);
+    blocked = false;
+    block_control = true;
+    mg_proto_capture_pump(&p);
+    block_control = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLAUAS"));
+    stop(&p);
+    puts("PASS release offset kept: audio after a release that had to wait never reaches the client ahead of it");
+}
+
+static void proof_answer(void)
+{
+    static mg_proto_t p;
+    /* A token proof answer waiting while the client isn't subscribed to Control: the worker's rounds stop (both
+     * pumps it combines), its expiry still runs (the busy error replaces it), and once Control is back (Data still
+     * off) it goes, with rounds again while the stack refuses it. */
+    init(&p);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    p.proof_out.len = 3;
+    p.proof_out.msg[0] = mg_command_token_proof;
+    p.proof_out.since_ms = clock_now;
+    assert(!mg_proto_session_pump(&p) && !mg_proto_capture_pump(&p) && p.proof_out.len == 3 && !p.proof_out.busy);
+    clock_now += MG_PROOF_ANSWER_MS;
+    assert(!mg_proto_session_pump(&p) && !mg_proto_capture_pump(&p) && p.proof_out.busy);   /* expired while off */
+    blocked = true;
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    assert(mg_proto_session_pump(&p) && mg_proto_capture_pump(&p));   /* runnable: refused, so rounds again */
+    unsigned c0 = controls;
+    blocked = false;
+    mg_proto_session_pump(&p);
+    assert(controls == c0 + 1 && !p.proof_out.len && !mg_proto_session_pump(&p));
+    stop(&p);
+    puts("PASS proof answer: kept while Control is off, where it still expires; it goes once Control is back");
+}
+
+static void data_blip(void)
+{
+    static mg_proto_t p;
+    /* The client drops its Data subscription mid-turn on a kept link: the turn's audio can't go, and its release
+     * goes on Control (the client heard its button_down). Ending the turn drops what of it still waits and owes its
+     * stop, which goes at once; its held audio never follows after the resubscribe, a second release sends nothing,
+     * and the next press is heard. */
+    init(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120));   /* held: Data is full */
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(!mg_proto_send_data(&p, silence, 120));
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && nheard == 3 && heard[2] == 'U');   /* heard down: its up goes */
+    mg_proto_live_end(&p, true);
+    assert(nheard == 4 && !memcmp(heard, "DLUS", 4) && !mg_proto_capture_pending(&p));
+    block_data = false;
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    drain(&p);
+    assert(nheard == 4 && !data && !p.wire_held && !p.wire_open);
+    assert(!mg_proto_gesture(&p, mg_gesture_button_up) && nheard == 4);   /* its release, late: no up alone */
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 5 && heard[4] == 'D');
+    stop(&p);
+    puts("PASS data blip: a turn ended with Data unsubscribed owes its up and stop once, never its held audio; its "
+         "late release sends nothing; the next press is heard");
+}
+
+static void stale_reproof(void)
+{
+    static mg_proto_t p;
+    /* A heard press's stop_mic still waits behind its audio when the client proves itself again (a challenge on the
+     * kept link), and the new proof doesn't match within MG_OUTPUT_STALE_MS: the held output goes unsent and the
+     * stop is owed and goes, once; a press after the new proof matches is heard. */
+    init(&p);
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    assert(nheard == 3 && !memcmp(heard, "DLU", 3) && p.wire_open);   /* its stop_mic waits behind its audio */
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p) && !p.ptt_enabled && mg_proto_output_waiting(&p));
+    block_data = false;
+    mg_proto_capture_pump(&p);
+    assert(nheard == 3 && !data);   /* held for the proof */
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(nheard == 4 && heard[3] == 'S' && !data && !mg_proto_capture_pending(&p) && !p.wire_open);
+    drain(&p);
+    assert(nheard == 4);
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches, and the client enables push-to-talk again */
+    p.ptt_enabled = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 5 && heard[4] == 'D');
+    stop(&p);
+    puts("PASS stale re-proof: a heard stop_mic held past the proof's staleness bound is owed and goes once; a press "
+         "after is heard");
+}
+
+static void close_slots(void)
+{
+    static mg_proto_t p;
+    /* With the stack refusing everything, a press's controls and an earlier turn's fill the capture queue to
+     * MG_CAPQ_CTL_MAX: the press's close (its button_up and stop_mic) still waits in the slots kept for it, lost to
+     * nothing; a new button_down is refused while that close waits, and so is a capture start; once the stack takes
+     * them again everything goes in order and the next press is heard. */
+    init(&p);
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(p.capq.nctl == 2);
+    pad_gestures(&p, MG_CAPQ_CTL_MAX);
+    unsigned lost = p.capq.ctl_lost;
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS && p.capq.ctl_lost == lost);   /* both kept, at their place */
+    assert(!mg_proto_gesture(&p, mg_gesture_button_down) && p.capq.nctl == MG_CAPQ_CTL_SLOTS);
+    assert(!mg_proto_live_begin(&p, mg_data_type_audio_sbc) && !p.live);
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !p.wire_held && !p.wire_open);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && !strcmp(heard_from(0), "DLUSD"));
+    stop(&p);
+    puts("PASS close slots: a turn's button_up and stop_mic wait in the slots kept for them; a new button_down and a "
+         "capture start are refused while they wait; everything goes in order after");
+}
+
+static void owed_ends_first(void)
+{
+    static mg_proto_t p;
+    /* A turn the device ends itself while the client's Data subscription is off owes its up and stop; the stack
+     * refuses them, so they wait among the replies. A new press's button_down waits behind them, and goes only once
+     * they have: the client never hears a button_down ahead of the last press's close. */
+    init(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    blocked = true;
+    mg_proto_live_end(&p, true);   /* its ends: owed, kept in the reply outbox */
+    assert(nheard == 2 && !memcmp(heard, "DL", 2) && p.ends_owed);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && p.capq.nctl == 1);   /* queued, behind the ends */
+    blocked = false;
+    drain(&p);
+    assert(nheard == 5 && !memcmp(heard, "DLUSD", 5) && !p.ends_owed && p.wire_held);
+    stop(&p);
+    puts("PASS owed ends first: a device-ended turn's up and stop go before the next press's button_down");
+}
+
+int main(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        void (*run)(void);
+    } cases[] = {
+        { "proof_answer", proof_answer },
+        { "data_blip", data_blip },
+        { "stale_reproof", stale_reproof },
+        { "close_slots", close_slots },
+        { "owed_ends_first", owed_ends_first },
+        { "refused_keeps_held_turn", refused_keeps_held_turn },
+        { "refused_own_held_turn", refused_own_held_turn },
+        { "unbegun_queued", unbegun_queued },
+        { "unbegun_heard", unbegun_heard },
+        { "release_ahead_of_replies", release_ahead_of_replies },
+        { "release_offset_kept", release_offset_kept },
+        { "held_join_unbegun_stop", held_join_unbegun_stop },
+        { "gesture_drain_disarms", gesture_drain_disarms },
+        { "unproven_down_behind_owed_up", unproven_down_behind_owed_up },
+        { "release_control_off", release_control_off },
+        { "release_unproven", release_unproven },
+        { "unbegun_disarms", unbegun_disarms },
+        { "held_take_challenge_during", held_take_challenge_during },
+        { "held_take_after_match", held_take_after_match },
+        { "held_take_no_foreign_deadline", held_take_no_foreign_deadline },
+        { "four_levels", four_levels },
+        { "held_take_keeps_stale", held_take_keeps_stale },
+        { "orphan_up_queued_close", orphan_up_queued_close },
+        { "queued_down_release_blip", queued_down_release_blip },
+        { "client_stop_kept", client_stop_kept },
+        { "up_while_data_off", up_while_data_off },
+        { "unbegun_no_orphan_up", unbegun_no_orphan_up },
+        { "unbegun_released", unbegun_released },
+        { "refused_guard", refused_guard },
+    };
+    assert(argc == 2);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (!strcmp(argv[1], cases[i].name)) {
+            cases[i].run();
+            return 0;
+        }
+    }
+    return 2;
+}

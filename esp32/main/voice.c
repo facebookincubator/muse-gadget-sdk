@@ -516,7 +516,19 @@ static void mg_turn(mg_route_t route, bool from_client) {
         if (route == MG_ROUTE_HELD) {
             mg_voice_held_begin();   // the connect burst: held until the client is proven and ready
         }
-        if (mg_voice_gesture(true)) atomic_store(&s_gesture_down, true);   // held past the threshold: the press now
+        bool heard = mg_voice_gesture(true);   // held past the threshold: the press now
+        if (heard) atomic_store(&s_gesture_down, true);
+        if (!heard && (route == MG_ROUTE_BLE || route == MG_ROUTE_HELD)) {
+            // Its button_down was refused (no ready client, or the gadget can't take it in order): no capture and
+            // no button_up, whose audio and stop_mic would reach the client without the press; a held turn it began
+            // is dropped with it (mg_voice_press_refused).
+            mg_voice_press_refused();
+            voice_board_mic_stop();
+            led_status_set_level(0);
+            if (mg_voice_client_linked()) ring(LED_VOICE_IDLE, 0, "idle");
+            else fail("BLE client not ready");   // its link went during the hold
+            return;
+        }
     }
     if (!mg_voice_begin(route, from_client) || muted || (from_client && voice_board_mic_start() != ESP_OK)) {
         if (!from_client) voice_board_mic_stop();

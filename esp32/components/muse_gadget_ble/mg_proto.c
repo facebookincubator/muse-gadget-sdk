@@ -945,6 +945,101 @@ int mg_proto_format_utterance(const mg_proto_t *p, char *out, size_t cap)
     return n;
 }
 
+static bool ctl_gesture(const mg_capq_ctl_t *c, uint8_t gesture)
+{
+    return c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == gesture;
+}
+
+/* What the client has heard of a press, from the capture controls that went:
+ * a button_down without its button_up (wire_held), or without its utterance's
+ * stop_mic (wire_open). An end the device sends itself sends only those. With
+ * push-to-talk off a press is a gesture only (mgcommands.h): no stop_mic
+ * follows, so unless a capture's change_data_type followed its button_down,
+ * its button_up closes it. ptt: push-to-talk when that button_down was queued
+ * (or sent at once), not when it leaves: a gesture only stays one if
+ * push-to-talk comes on while it waits. Every button_down held in the live
+ * turn counts as an utterance's from when it is held, since held controls go
+ * only once push-to-talk is on (held_turn_ready). */
+static void wire_note(mg_proto_t *p, const uint8_t *m, size_t n, bool ptt)
+{
+    if (n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_down) {
+        p->wire_held = p->wire_open = true;
+        p->wire_utterance = ptt;
+    } else if (n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_up) {
+        p->wire_held = false;
+        p->wire_open = p->wire_open && p->wire_utterance;
+    } else if (n >= 1 && m[0] == mg_command_change_data_type) {
+        p->wire_utterance = true;
+        p->wire_capturing = true;   /* a capture the client heard begin, a client's (start_mic) too: its stop_mic follows */
+    } else if (n == 1 && m[0] == mg_command_stop_mic) {
+        p->wire_open = false;
+        p->wire_capturing = false;
+    }
+}
+
+/* The ends the device sends itself for a press the client heard (a mute, an abort) go as replies do: if the stack
+ * refuses them they wait in the reply outbox, and if that has no room they stay owed here (owe_up, owe_stop) until
+ * it takes them or the link goes. Until they've all gone, a later press's controls wait behind them (its button_down
+ * must never reach the client ahead of the last press's up and stop). Every capture control's way out checks
+ * ends_owed: mg_proto_gesture's, capture_pump's and capq_control's. */
+static const uint8_t k_end_up[] = { mg_command_gesture, mg_gesture_button_up };
+static const uint8_t k_end_stop[] = { mg_command_stop_mic };
+
+static bool end_out(mg_proto_t *p, const uint8_t *m, size_t n)
+{
+    if (!send_control(p, m, n)) {
+        return false;
+    }
+    if (p->ctlq.n || p->inlq.n || p->inlq.draining) {
+        p->ends_owed = true;   /* kept, not sent: (ctlq/inlq keep order among themselves) */
+    }
+    return true;
+}
+
+static bool ends_owed(mg_proto_t *p)
+{
+    if (p->owe_up && end_out(p, k_end_up, sizeof(k_end_up))) {
+        p->owe_up = false;
+    }
+    if (!p->owe_up && p->owe_stop && end_out(p, k_end_stop, sizeof(k_end_stop))) {
+        p->owe_stop = false;
+    }
+    if (p->owe_up || p->owe_stop) {
+        return true;
+    }
+    if (p->ends_owed && !p->ctlq.n && !p->inlq.n && !p->inlq.draining) {
+        p->ends_owed = false;
+    }
+    return p->ends_owed;
+}
+
+static void send_end(mg_proto_t *p, bool up)
+{
+    wire_note(p, up ? k_end_up : k_end_stop, up ? sizeof(k_end_up) : sizeof(k_end_stop), false);   /* owed from now */
+    if (up) {
+        p->owe_up = true;
+    } else {
+        p->owe_stop = true;
+    }
+    /* Its release, late, sends nothing (mg_proto_gesture: no button_up without a button_down held or waiting). */
+    (void)ends_owed(p);   /* out now, in order, as far as the stack and the outbox take it */
+}
+
+/* The device gives up the close of what the client heard of a press (that capture's output dropped or discarded
+ * unsent, or its end unable to wait in order behind its audio): as when it ends the press itself, the ends it owes
+ * stay owed until they go (kept until Control takes them, or the link goes), also while its Control subscription is
+ * off or its proof is being redone (they carry no audio and go behind the proof's answer). Its up first: a press
+ * that carries no utterance needs no stop_mic after it. */
+static void owe_heard_ends(mg_proto_t *p)
+{
+    if (p->connected && p->wire_held) {
+        send_end(p, true);
+    }
+    if (p->connected && (p->wire_open || p->wire_capturing)) {
+        send_end(p, false);   /* a stop_mic is sent whenever a capture ends, whoever started it (mgcommands.h) */
+    }
+}
+
 /* worker: the worker task's own pump (mg_proto_capture_pump), the only one that runs the client commands that
  * waited (mg_cmdq_t). Every other caller (the voice task's audio slices, a command's own answer) only sends:
  * a waiting command can write flash (set_settings, a time zone), which a task with its stack in PSRAM must
@@ -956,7 +1051,9 @@ static bool capture_pump(mg_proto_t *p, bool worker)
         return false;
     }
     if (!proof_flush(p)) {
-        return true;   /* the token proof answer first; the capture waits behind it */
+        /* The token proof answer first; the capture waits behind it. Nothing of it can go while the client isn't
+         * subscribed to Control (its subscription kicks the worker; the answer's expiry still runs at each pump). */
+        return p->sub[MG_CH_CONTROL];
     }
     bool replies = !ctlq_flush(p);   /* replies the stack refused: in order, as it takes them */
     if (!replies) {
@@ -967,6 +1064,10 @@ static bool capture_pump(mg_proto_t *p, bool worker)
             cmdq_run(p);             /* the commands that waited for them */
         }
         replies = p->ctlq.n || p->cmdq.n;   /* (left for the worker: it keeps looking) */
+    }
+    if (!replies && (p->owe_up || p->owe_stop)) {
+        (void)ends_owed(p);          /* owed ends, after the replies before them */
+        replies = p->owe_up || p->owe_stop || p->ctlq.n;
     }
     if (!replies) {
         mg_proto_speaker_pump(p);    /* an owed speaker_volume report, after the replies */
@@ -980,6 +1081,15 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     if (q->held_turn && held_turn_ready(p)) {
         held_turn_release(p);   /* proven and ready: the held live turn goes live */
     }
+    /* Gestures don't wait for the proof (mg_proto_gesture sends them at once): one at the head of the outbox with no
+     * audio before it (one queued behind owed ends, say) goes now too, in order, whatever the proof. */
+    while (!out_ok(p) && q->nctl && (int32_t)(q->ctl[0].at - q->rseq) <= 0 && !q->ctl[0].held &&
+           (ctl_gesture(&q->ctl[0], mg_gesture_button_down) || ctl_gesture(&q->ctl[0], mg_gesture_button_up)) &&
+           !ends_owed(p) && send_control_now(p, q->ctl[0].msg, q->ctl[0].len)) {
+        wire_note(p, q->ctl[0].msg, q->ctl[0].len, q->ctl[0].ptt);
+        q->nctl--;
+        memmove(&q->ctl[0], &q->ctl[1], q->nctl * sizeof(q->ctl[0]));
+    }
     bool hold = !out_ok(p);
     while (!hold) {
         if (q->nctl && (int32_t)(q->ctl[0].at - q->rseq) <= 0) {
@@ -987,9 +1097,13 @@ static bool capture_pump(mg_proto_t *p, bool worker)
             if (c->held) {
                 break;   /* a held turn's (mg_proto_turn_hold): nothing of it goes until it's released */
             }
+            if (ends_owed(p)) {
+                break;   /* the last press's ends first (send_end) */
+            }
             if (!send_control_now(p, c->msg, c->len)) {
                 break;   /* the stack is full: the next pump tries again */
             }
+            wire_note(p, c->msg, c->len, c->ptt);
             if (c->fb && !c->passed) {
                 q->rfb = c->fb;
                 q->rone = c->one;
@@ -1057,8 +1171,16 @@ static bool capture_pump(mg_proto_t *p, bool worker)
         q->utt_held_max = held;
     }
     capq_release(p, false);
-    /* A held live turn waiting for its client isn't the worker's 5 ms rounds (it looks every 20 ms). */
-    return replies || (!hold && !q->held_turn && mg_proto_capture_pending(p));
+    if (!p->live && !q->held_turn && !mg_proto_capture_pending(p)) {
+        q->stale_armed = false;   /* nothing left waiting (it went, gestures before the proof too): no bound left */
+    }
+    /* A held live turn waiting for its client isn't the worker's 5 ms rounds (it looks every 20 ms). Nor are the
+     * replies, owed ends and reports waiting for Control while the client isn't subscribed to it (none of them can
+     * go: its subscription kicks the worker, mg_ble.c; a waiting proof answer returned above). A pending capture
+     * keeps its rounds while the client is ready: with a subscription gone none of it can go in order (a release
+     * waiting for Control, audio for Data), and the subscription's return kicks the worker. */
+    replies = replies && p->sub[MG_CH_CONTROL];
+    return replies || (!hold && !q->held_turn && mg_proto_capture_pending(p) && mg_proto_ready(p));
 }
 
 bool mg_proto_capture_pump(mg_proto_t *p)
@@ -1073,18 +1195,40 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
     mg_capq_t *q = &p->capq;
     _Static_assert(MG_CAPQ_CTL_BYTES >= 9, "change_data_type's label (9), a gesture (2) and stop_mic (1) fit a slot");
     if (n > MG_CAPQ_CTL_BYTES) {
-        bool ok = send_control_now(p, m, n);   /* never: every capture control fits a slot */
+        bool ok = !ends_owed(p) && send_control_now(p, m, n);   /* never: every capture control fits a slot */
         q->ctl_lost += !ok;
+        if (ok) {
+            wire_note(p, m, n, p->ptt_enabled);   /* what the client has heard of a press */
+        }
         return ok;
     }
-    if (q->nctl == MG_CAPQ_CTL_MAX) {
+    /* An utterance's close (its button_up, its stop_mic) may use the slots kept for it (MG_CAPQ_CTL_CLOSE): it waits
+     * at its place after the audio before it, never lost to the opening controls queued ahead of it. */
+    bool close = end || (n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_up);
+    unsigned limit = close ? MG_CAPQ_CTL_SLOTS : MG_CAPQ_CTL_MAX;
+    if (q->nctl >= limit) {
         capture_pump(p, false);
-        if (q->nctl == MG_CAPQ_CTL_MAX) {
+        if (q->nctl >= limit) {
             q->ctl_lost++;
-            /* best effort: never expected (twelve waiting); a held turn's never goes ahead of its release */
-            return !q->gate && !q->held_turn && out_ok(p) && send_control_now(p, m, n);   /* nor one held for the proof */
+            /* best effort: never expected (twelve waiting); a held turn's never goes ahead of its release, nor a
+             * turn's opening ahead of an earlier utterance's close still waiting at its place (behind its audio) */
+            bool close_waits = false;
+            for (unsigned i = 0; !close && i < q->nctl; i++) {
+                const mg_capq_ctl_t *c = &q->ctl[i];
+                close_waits = close_waits || c->end ||
+                              (c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == mg_gesture_button_up);
+            }
+            if (q->gate || q->held_turn || !out_ok(p) || ends_owed(p) || close_waits ||
+                !send_control_now(p, m, n)) {   /* nor one held for the proof, nor one ahead of owed ends */
+                return false;
+            }
+            wire_note(p, m, n, p->ptt_enabled);   /* what the client has heard of a press */
+            return true;
         }
     }
+    /* A button_down held in the live turn (its own, or a later press's that joined it): held controls go only once
+     * push-to-talk is on (held_turn_ready), so the client gets it as an utterance's. */
+    bool turn_down = q->held_turn && n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_down;
     mg_capq_ctl_t *c = &q->ctl[q->nctl++];
     memset(c, 0, sizeof(*c));
     c->held = q->gate || q->held_turn;
@@ -1095,9 +1239,12 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
     c->one = fb && n >= 2 && m[0] == mg_command_change_data_type && m[1] == mg_data_type_audio_opus;
     c->len = (uint8_t)n;
     c->end = end;
+    /* A button_down's intent, kept for when it goes (wire_note): push-to-talk now, or one held in the live turn, an
+     * utterance's from when it is held (it goes only once push-to-talk is on: held_turn_ready). */
+    c->ptt = p->ptt_enabled || turn_down;
     memcpy(c->msg, m, n);
     if (end) {
-        /* Its level, in order with the ends before it (three turns at most wait). */
+        /* Its level, in order with the ends before it (as many as can wait: levels). */
         if (q->nlevels == sizeof(q->levels) / sizeof(q->levels[0])) {
             memmove(&q->levels[0], &q->levels[1], (q->nlevels - 1) * sizeof(q->levels[0]));
             q->nlevels--;
@@ -1781,6 +1928,8 @@ const mg_settings_t *mg_proto_settings(const mg_proto_t *p)
 
 void mg_proto_connect(mg_proto_t *p)
 {
+    p->wire_held = p->wire_open = p->wire_utterance = p->wire_capturing = false;
+    p->ends_owed = p->owe_up = p->owe_stop = false;   /* a new link: nothing of an old press is owed */
     stream_abort(p, false);
     /* Settings 7, 13 and 14 are the device's own, kept across connections and
      * reboots: SBC / 16000 / 32 on a fresh device. */
@@ -1800,6 +1949,8 @@ void mg_proto_connect(mg_proto_t *p)
 
 void mg_proto_disconnect(mg_proto_t *p)
 {
+    p->wire_held = p->wire_open = p->wire_utterance = p->wire_capturing = false;
+    p->ends_owed = p->owe_up = p->owe_stop = false;
     bool was = p->connected;
     stream_abort(p, false);   /* nobody left to tell */
     reset_connection(p);
@@ -3815,18 +3966,15 @@ static void output_drop(mg_proto_t *p, bool owner_changed)
         return;
     }
     output_drop_held(p);
+    owe_heard_ends(p);   /* what the client heard of a press is closed */
 }
 
-/* What output_drop discards: everything held, counted, the capture ended. */
-static void output_drop_held(mg_proto_t *p)
+/* A capture's output goes unsent: everything held (controls, audio, levels, a guard's or a held live turn), as at the
+ * link's end; the data type it put aside comes back, and a capture still live ends. */
+static void capture_drop(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
-    uint32_t bytes = q->wseq - q->rseq;
     bool was_live = p->live;
-    q->proof_discards++;
-    q->proof_discarded += bytes;
-    p->out_note = MG_OUT_NOTE_DISCARDED;
-    p->out_note_bytes = bytes;
     p->live = false;
     if (q->gate) {
         /* The bench guard's held turn goes with it: the data type it put aside comes back. */
@@ -3843,6 +3991,18 @@ static void output_drop_held(mg_proto_t *p)
     }
 }
 
+/* What output_drop discards: everything held, counted, the capture ended. */
+static void output_drop_held(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    uint32_t bytes = q->wseq - q->rseq;
+    q->proof_discards++;
+    q->proof_discarded += bytes;
+    p->out_note = MG_OUT_NOTE_DISCARDED;
+    p->out_note_bytes = bytes;
+    capture_drop(p);
+}
+
 static void output_discard(mg_proto_t *p)
 {
     output_drop(p, false);
@@ -3856,6 +4016,7 @@ bool mg_proto_live_discard(mg_proto_t *p)
     output_drop_held(p);   /* never to the clip queue either: the user didn't keep it */
     p->out_note = MG_OUT_NOTE_NONE;   /* not a failed proof: the caller says why */
     p->out_note_bytes = 0;
+    owe_heard_ends(p);   /* what the client heard of the press is closed */
     return true;
 }
 
@@ -3900,6 +4061,7 @@ static bool output_stale(mg_proto_t *p)
     if (was_live && p->ops.capture) {
         p->ops.capture(p->ops.ctx, false, NULL);
     }
+    owe_heard_ends(p);   /* what the client heard of a press is closed */
     return true;
 }
 
@@ -5375,7 +5537,10 @@ void mg_proto_session_update_saved(mg_proto_t *p, uint32_t gen, bool saved)
 bool mg_proto_session_pump(mg_proto_t *p)
 {
     if (!proof_flush(p) || !ctlq_flush(p)) {
-        return true;   /* the token proof answer and waiting replies go ahead of the session's data */
+        /* The token proof answer and waiting replies go ahead of the session's data. Nothing of them can go while
+         * the client isn't subscribed to Control: no reason to keep the worker looking (its subscription kicks it,
+         * mg_ble.c). */
+        return p->sub[MG_CH_CONTROL];
     }
     if (creds_supported(p)) {
         /* Layer 2: what's owed, deferred work; the credential goes once
@@ -5467,21 +5632,76 @@ static bool can_capture(const mg_proto_t *p)
     return mg_proto_ready(p) || (p->connected && p->capq.held_turn);
 }
 
-bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
+/* One gesture out: at once when nothing of a capture's control waits (mgcommands.h): ahead of held audio and queued
+ * replies, so a release is heard when it happens. Behind a gesture, change_data_type or end still queued, owed ends,
+ * or when the stack refuses it, it waits in the capture's outbox in order (and governs what follows), never lost. */
+static bool gesture_out(mg_proto_t *p, uint8_t gesture)
 {
-    if (!can_capture(p) || p->cfg.recovery_mode) {
-        return false;
-    }
-    /* At once when nothing of a capture's control waits (mgcommands.h):
-     * ahead of held audio and queued replies, so a
-     * release is heard when it happens. Behind a gesture, change_data_type or
-     * end still queued, or when the stack refuses it, it waits in the
-     * capture's outbox in order (and governs what follows), never lost. */
     uint8_t m[2] = { mg_command_gesture, gesture };
-    if (!p->capq.nctl && !p->capq.gate && !p->capq.held_turn && send_control_now(p, m, sizeof(m))) {
+    if (!p->capq.nctl && !p->capq.gate && !p->capq.held_turn && !ends_owed(p) && send_control_now(p, m, sizeof(m))) {
+        wire_note(p, m, sizeof(m), p->ptt_enabled);
         return true;
     }
     return capq_control(p, m, sizeof(m), 0, false);   /* a held turn's waits there (mg_proto_turn_hold) */
+}
+
+/* The last press is open: the last gesture waiting in the capture's outbox is its button_down (no button_up after
+ * it), or, with no gesture waiting there, the client holds its button_down (wire_held). */
+static bool press_open(const mg_proto_t *p)
+{
+    for (unsigned i = p->capq.nctl; i-- > 0;) {
+        const mg_capq_ctl_t *c = &p->capq.ctl[i];
+        if (ctl_gesture(c, mg_gesture_button_up)) {
+            return false;
+        }
+        if (ctl_gesture(c, mg_gesture_button_down)) {
+            return true;
+        }
+    }
+    return p->wire_held;
+}
+
+bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
+{
+    if (gesture == mg_gesture_button_up) {
+        /* No button_up alone: a release whose press isn't open (the device closed it itself: a token clear, a new
+         * setup, a given-up close, a capture that never began; or a new link never heard it) sends nothing. An open
+         * press's release goes whatever else changed since (a subscription gone on a kept link), in order like any
+         * gesture, so the client gets exactly one up for each down it gets. */
+        if (!p->connected || p->cfg.recovery_mode || !press_open(p)) {
+            return false;
+        }
+        /* At once if it can (ahead of queued replies), else at its place in the capture's outbox: audio after it
+         * never goes ahead of it, and at the head it goes whatever the proof (capture_pump). */
+        return gesture_out(p, gesture);
+    }
+    if (!can_capture(p) || p->cfg.recovery_mode) {
+        return false;
+    }
+    return gesture_out(p, gesture);
+}
+
+void mg_proto_press_unbegun(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    /* Its capture queued nothing, so the press's own controls are the last ones: its button_down, and its button_up
+     * if its release came first. */
+    unsigned n = q->nctl;
+    bool up = n && ctl_gesture(&q->ctl[n - 1], mg_gesture_button_up);
+    unsigned k = n - up;
+    if (k && ctl_gesture(&q->ctl[k - 1], mg_gesture_button_down)) {
+        q->nctl = (uint8_t)(k - 1);   /* still waiting: both go unsent, nothing owed */
+        if (!mg_proto_capture_pending(p)) {
+            q->stale_armed = false;   /* nothing left waiting: no staleness bound left to cut a later capture */
+        }
+        return;
+    }
+    if (up && n == 1) {
+        q->nctl = 0;   /* its button_down went at once and its button_up waits: it goes as an owed end, with the stop */
+    }
+    if (!q->nctl) {
+        owe_heard_ends(p);   /* it went at once: closed, as the device closes a press itself */
+    }
 }
 
 bool mg_proto_live_begin(mg_proto_t *p, uint8_t codec)
@@ -5500,6 +5720,15 @@ bool mg_proto_live_begin_fmt(mg_proto_t *p, const mg_audio_format_t *fmt)
          * filled before its proof (it keeps what it has; nothing more starts). */
         p->out_no_key += !p->capq.proof_full;
         return false;
+    }
+    /* Its change_data_type must have a place in the capture's queue before anything of it is committed (it, and the
+     * audio after it, wait there behind the press's button_down, which waits behind any owed ends: ends_owed). A
+     * press whose button_down was refused never gets here (its caller ends it at the refusal). */
+    if (p->capq.nctl >= MG_CAPQ_CTL_MAX) {
+        capture_pump(p, false);
+        if (p->capq.nctl >= MG_CAPQ_CTL_MAX) {
+            return false;
+        }
     }
     p->transfer = false;
     if (p->tp.mode == mg_throughput_test_send) {
@@ -5526,6 +5755,23 @@ bool mg_proto_live_begin_fmt(mg_proto_t *p, const mg_audio_format_t *fmt)
     /* change_data_type through the capture's outbox: in order after what an
      * earlier utterance still holds, and never lost to a full stack. */
     capq_ensure(p, fmt);
+    if (p->capq.held_turn) {
+        /* Begun while a held live turn is open (that turn's own capture, or a later press's whose own hold was
+         * refused): its own button_down, the last one held (its press queues it just before this begin), carries this
+         * capture: an utterance's, whatever push-to-talk said when it was queued (it goes only once push-to-talk is
+         * on: held_turn_ready). A gesture-only press's, queued behind an earlier capture, begins no capture and keeps
+         * its own. A client's capture (start_mic) has no button_down of its own, and nothing here tells it from a
+         * press's: begun while the turn is held, this marks the last one held, which can be a gesture-only press's.
+         * That press's up then leaves the utterance open: if this capture's close is given up before its stop_mic
+         * goes, a stop_mic still goes (a client's capture alone owes none), which ends the client's capture too. */
+        for (unsigned i = p->capq.nctl; i-- > 0;) {
+            mg_capq_ctl_t *c = &p->capq.ctl[i];
+            if (c->held && c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == mg_gesture_button_down) {
+                c->ptt = true;
+                break;
+            }
+        }
+    }
     uint8_t m[10];
     size_t n = mg_codec_label(&p->data_fmt, m);
     capq_control(p, m, n, fmt->frame_bytes, false);
@@ -5571,6 +5817,11 @@ void mg_proto_live_end(mg_proto_t *p, bool notify_stop)
          * until it goes or the link drops, never dropped (mg_capq_t). */
         uint8_t m = mg_command_stop_mic;
         capq_control(p, &m, 1, 0, true);
+    } else if (notify_stop && p->connected) {
+        /* The client isn't ready (a subscription went on a kept link): the end can't wait in order behind the audio.
+         * What of the capture still waits goes unsent, and what the client heard of the press is closed. */
+        capture_drop(p);
+        owe_heard_ends(p);
     } else {
         capture_pump(p, false);
     }
@@ -5710,12 +5961,19 @@ size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap)
             q->nlevels--;
         }
     }
+    bool earlier = k || from != q->rseq;   /* output from before the held turn stays */
     q->nctl = k;
     q->wseq = from;
     q->wfb = q->ht_wfb;
     q->held_turn = q->ht_spill = q->ht_voice = false;
     q->proof_full = false;
-    q->stale_armed = false;
+    /* Output from before it still held for the proof keeps its staleness bound (the earliest armed: a later match
+     * never releases it stale); output that may go, or none, keeps none (one this turn armed goes with it). */
+    if (earlier && !out_ok(p)) {
+        stale_arm(p);
+    } else {
+        q->stale_armed = false;
+    }
     memset(&q->next_level, 0, sizeof(q->next_level));
     p->live = false;
     p->data_type = p->gate_data_type;

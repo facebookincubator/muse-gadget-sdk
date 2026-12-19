@@ -165,6 +165,11 @@ uint32_t mg_voice_nothing_heard(void)
     return n;
 }
 
+/* The bench guard's held turn open now was begun by the current press's mg_voice_hold (before its button_down):
+ * that press's to drop when its button_down is refused or its capture can't begin. Until its turn ends (mg_voice_end)
+ * or its refusal or failed begin uses it. */
+static atomic_bool s_gate_began;
+
 bool mg_voice_hold(void)
 {
     uint8_t db = s_minrise_db;
@@ -173,6 +178,7 @@ bool mg_voice_hold(void)
     }
     mg_lock();
     bool ok = mg_proto_turn_hold(mg_proto_get(), db);
+    atomic_store(&s_gate_began, ok);
     mg_unlock();
     if (ok) {
         ESP_LOGI(TAG, "ptt: held until it rises %u dB over its floor (ptt.minrise)", (unsigned)db);
@@ -183,6 +189,29 @@ bool mg_voice_hold(void)
 bool mg_voice_turn_dropped(void)
 {
     return s_dropped;
+}
+
+/* The held live turn open now was begun by the current press's mg_voice_held_begin: only then is it that press's to
+ * drop when its button_down is refused or its capture can't begin. A press joining an earlier press's held turn
+ * (mg_voice_held_begin false) never takes it: that turn's audio and controls still go live or to the clip queue.
+ * Until that press's turn ends (mg_voice_end) or its refusal or failed begin uses it. */
+static atomic_bool s_held_began;
+
+void mg_voice_press_refused(void)
+{
+    bool gate = atomic_exchange(&s_gate_began, false);
+    bool held = atomic_exchange(&s_held_began, false);
+    if (!mg_active() || (!gate && !held)) {
+        return;   /* no held turn of its own: an earlier press's stays whole */
+    }
+    mg_lock();
+    if (gate) {
+        mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's turn this press began: none of it goes */
+    }
+    if (held) {
+        mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* the held live turn this press began: nothing of it went */
+    }
+    mg_unlock();
 }
 
 bool mg_voice_held_begin(void)
@@ -196,6 +225,7 @@ bool mg_voice_held_begin(void)
     if (ok) {
         mg_proto_held_turn_voice(mg_proto_get(), true);
     }
+    atomic_store(&s_held_began, ok);
     mg_unlock();
     if (ok) {
         ESP_LOGI(TAG, "ptt: a held live turn (the client isn't proven and ready yet): live once it is, the clip queue "
@@ -422,8 +452,17 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
         return true;
     }
     mg_lock();
-    mg_proto_turn_drop(mg_proto_get(), false);   /* a held turn that couldn't start: none of it goes */
-    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor a held live turn's */
+    if (!from_client && (route == MG_ROUTE_BLE || route == MG_ROUTE_HELD)) {
+        /* The press's capture never began: its button_down goes unsent if it still waits, else what the client
+         * heard of it is closed (its release then sends nothing). */
+        mg_proto_press_unbegun(mg_proto_get());
+    }
+    if (atomic_exchange(&s_gate_began, false)) {
+        mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's turn this press began: none of it goes */
+    }
+    if (atomic_exchange(&s_held_began, false)) {
+        mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor the held live turn this press began */
+    }
     mg_unlock();
     s_gate = false;
     if (from_client) {
@@ -588,12 +627,13 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
             size_t out = mg_encoder_feed(s_enc, pcm, n, s_out, sizeof(s_out));
             mg_lock();
             bool live = mg_proto_live(mg_proto_get());
-            /* A new token proof's challenge turned push-to-talk off: a
-             * press's turn ends at once (device-ended: no post-roll). */
+            /* Push-to-talk went off (the client's setting, or a new token
+             * proof's challenge): this turn ends at once (device-ended: no
+             * post-roll). */
             bool cut = !s_from_client && s_route == MG_ROUTE_BLE && !mg_proto_ptt_enabled(mg_proto_get());
             mg_unlock();
             if (cut) {
-                ESP_LOGI(TAG, "push-to-talk turn ends: a new token proof turned push-to-talk off");
+                ESP_LOGI(TAG, "push-to-talk turn ends: push-to-talk is off");
                 return false;
             }
             if (!live || (out && !queue_out(out))) {
@@ -645,6 +685,8 @@ static void end_live(mg_route_t route, bool keep);
 
 void mg_voice_end(bool keep)
 {
+    atomic_store(&s_held_began, false);   /* the press's turn is over: a held turn it began is no later press's */
+    atomic_store(&s_gate_began, false);
     mg_route_t route = s_route;
     if (route == MG_ROUTE_QUEUE) {
         s_clip_len += mg_encoder_flush(s_enc, s_clip + s_clip_len, s_clip_cap - s_clip_len);

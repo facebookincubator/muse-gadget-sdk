@@ -68,31 +68,41 @@ def proof_vectors_header(directory: Path) -> Path:
     return header
 
 
-def compile_and_run(test: unittest.TestCase, sources: list[Path], defines: list[str], includes: list[Path],
-                    extra: list[str] | None = None, args: list[str] | None = None, cwd: Path | None = None,
-                    vendor: list[Path] | None = None) -> str:
-    """Builds the harness and firmware sources strictly, vendored codec sources as upstream ships them."""
+def build_harness(directory: Path, sources: list[Path], defines: list[str], includes: list[Path],
+                  extra: list[str] | None = None, vendor: list[Path] | None = None) -> Path:
+    """compile_and_run's build, into `directory`, for a module that runs many cases against one build. A failed
+    compile raises AssertionError with the compiler's output."""
     cc = shlex.split(os.environ.get("CC", "cc"))
     if any(Path(src).name == "mg_session.c" for src in sources):
         sources = [*sources, *(x for x in SEAL_SRCS if x not in sources)]
         includes = [*includes, *SEAL_INCS]
+    exe = directory / "harness"
+    # _DEFAULT_SOURCE: M_PI, strnlen and posix_memalign under -std=c11 on glibc.
+    common = ["-std=c11", "-D_DEFAULT_SOURCE", "-O1", *[f"-D{d}" for d in defines]]
+    for inc in includes:
+        common += ["-I", str(inc)]
+    objs = []
+    for i, src in enumerate(vendor or []):
+        obj = directory / f"v{i}_{src.stem}.o"
+        r = subprocess.run([*cc, *common, "-w", "-c", str(src), "-o", str(obj)], text=True, capture_output=True)
+        if r.returncode:
+            raise AssertionError(r.stdout + r.stderr)
+        objs.append(str(obj))
+    cmd = [*cc, *common, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+           "-Wno-missing-field-initializers", *[str(s) for s in sources], *objs, *(extra or []),
+           "-lm", "-o", str(exe)]
+    r = subprocess.run(cmd, text=True, capture_output=True)
+    if r.returncode:
+        raise AssertionError(r.stdout + r.stderr)
+    return exe
+
+
+def compile_and_run(test: unittest.TestCase, sources: list[Path], defines: list[str], includes: list[Path],
+                    extra: list[str] | None = None, args: list[str] | None = None, cwd: Path | None = None,
+                    vendor: list[Path] | None = None) -> str:
+    """Builds the harness and firmware sources strictly, vendored codec sources as upstream ships them."""
     with tempfile.TemporaryDirectory(prefix="mg-test-") as tmp:
-        exe = Path(tmp) / "harness"
-        # _DEFAULT_SOURCE: M_PI, strnlen and posix_memalign under -std=c11 on glibc.
-        common = ["-std=c11", "-D_DEFAULT_SOURCE", "-O1", *[f"-D{d}" for d in defines]]
-        for inc in includes:
-            common += ["-I", str(inc)]
-        objs = []
-        for i, src in enumerate(vendor or []):
-            obj = Path(tmp) / f"v{i}_{src.stem}.o"
-            r = subprocess.run([*cc, *common, "-w", "-c", str(src), "-o", str(obj)], text=True, capture_output=True)
-            test.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            objs.append(str(obj))
-        cmd = [*cc, *common, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-               "-Wno-missing-field-initializers", *[str(s) for s in sources], *objs, *(extra or []),
-               "-lm", "-o", str(exe)]
-        r = subprocess.run(cmd, text=True, capture_output=True)
-        test.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        exe = build_harness(Path(tmp), sources, defines, includes, extra, vendor)
         r = subprocess.run([str(exe), *(args or [])], text=True, capture_output=True, cwd=cwd or tmp)
         test.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout

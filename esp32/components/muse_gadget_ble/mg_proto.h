@@ -365,6 +365,11 @@ typedef struct mg_creds_cache mg_creds_cache_t;   /* mg_proto.c */
  * Nothing in it ever blocks the voice task.
  */
 #define MG_CAPQ_CTL_MAX 12        /* control messages waiting: four a turn, three turns */
+/* ...and two more only for an utterance's close (its button_up and stop_mic): a turn admitted under the limit
+ * always has room for its own close, in order after its audio. A turn's opening controls are admitted only below
+ * MG_CAPQ_CTL_MAX, so the queue never holds more than one turn's close beyond it. */
+#define MG_CAPQ_CTL_CLOSE 2
+#define MG_CAPQ_CTL_SLOTS (MG_CAPQ_CTL_MAX + MG_CAPQ_CTL_CLOSE)
 #define MG_CAPQ_CTL_BYTES 12      /* the longest: change_data_type with its format (10) */
 #define MG_CAPQ_FALLBACK 512      /* the built-in buffer when nothing else is given */
 
@@ -416,6 +421,9 @@ typedef struct {
     bool end;                     /* stop_mic: the end of an utterance */
     bool passed;                  /* dropped audio went past it: its fb already applies */
     bool held;                    /* a held turn's (mg_proto_turn_hold): waits until it's released or dropped */
+    bool ptt;                     /* push-to-talk on when it was queued, or a button_down held in the live turn
+                                   * (held controls go only once push-to-talk is on): a button_down's press carries
+                                   * an utterance */
     uint8_t msg[MG_CAPQ_CTL_BYTES];
 } mg_capq_ctl_t;
 
@@ -428,7 +436,7 @@ typedef struct {
     uint16_t wfb, rfb;            /* frame bytes of the audio being queued and taken */
     bool rone;                    /* what's taken goes one frame per notification (audio_opus) */
     uint8_t nctl;
-    mg_capq_ctl_t ctl[MG_CAPQ_CTL_MAX];
+    mg_capq_ctl_t ctl[MG_CAPQ_CTL_SLOTS];
     /* The utterance being drained: bytes sent, frames dropped, most bytes held. */
     uint32_t utt_sent, utt_dropped, utt_held_max;
     /* Ends delivered since boot, and the last one's numbers (mg.voice logs them). */
@@ -439,7 +447,7 @@ typedef struct {
     /* Levels (mg_capture_level_t): the next end's (mg_proto_capture_level),
      * the ends queued in order, and the last end sent's. */
     mg_capture_level_t next_level, end_level;
-    mg_capture_level_t levels[3];
+    mg_capture_level_t levels[MG_CAPQ_CTL_SLOTS / 2];   /* one per end that can wait: each capture queues a label first */
     uint8_t nlevels;
     /* The bench guard's held turn (mg_proto_turn_hold, ptt.minrise): its
      * control messages (held) and its audio from gate_at on wait here, none
@@ -616,6 +624,11 @@ typedef struct {
 
     /* ---- this connection ---- */
     bool connected;
+    bool wire_held, wire_open;          /* the client heard a button_down without its button_up / its stop_mic yet */
+    bool wire_utterance;                /* ...and that press carries an utterance (wire_note): its stop_mic follows */
+    bool wire_capturing;                /* a capture's change_data_type went without its stop_mic, whoever started it */
+    bool ends_owed;                     /* an up or stop_mic the device sent itself waits among the replies */
+    bool owe_up, owe_stop;              /* ...or found no room even there: still owed, ahead of any later press */
     bool setup_changing;   /* mg_proto_proof_reset running: a sealed clear the old session took is dropped */
     uint16_t mtu;
     bool subs_caps_sent;         /* subtitle capabilities answered on this connection (resent if the MTU changes) */
@@ -1065,7 +1078,15 @@ bool mg_proto_utf8_text_ok(const uint8_t *s, size_t n);
 /* Charging started or stopped: an unsolicited report_battery_status to a
  * ready client. Nothing without ops.battery_status. */
 void mg_proto_report_battery(mg_proto_t *p);
+/* A talk press's gesture (mg_voice_gesture): a button_up with no button_down held on the wire or waiting in the
+ * capture's outbox sends nothing (false): the client never hears an up alone. */
 bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture);
+/* The device's press, its button_down taken, whose capture never began (mg_proto_live_begin_fmt refused, or the
+ * encoder couldn't open): that button_down, and its button_up if its release came first, go unsent if they still
+ * wait last in the capture's outbox (nothing is owed for them); if the client heard it, its button_up and, for an
+ * utterance, its stop_mic are owed as ends the device sends itself. A release after that sends nothing
+ * (mg_proto_gesture: no button_up without an open button_down). */
+void mg_proto_press_unbegun(mg_proto_t *p);
 /* A press the device detected, from src (mg_press_src.h). A physical one opens start_mic for MG_PRESS_WINDOW_MS;
  * any other source does nothing. */
 void mg_proto_press(mg_proto_t *p, uint8_t src);
@@ -1098,12 +1119,17 @@ bool mg_proto_live(const mg_proto_t *p);
  * central is proven. */
 bool mg_proto_send_data(mg_proto_t *p, const uint8_t *data, size_t len);
 /* Closes the utterance; notify_stop queues [stop_mic], which marks the end of
- * every capture: sent after the audio held before it, never dropped. */
+ * every capture: sent after the audio held before it, never dropped. With the
+ * client not ready (a subscription went on a kept link) the end can't wait in
+ * order: what of the capture still waits goes unsent and a press the client
+ * heard is closed, its ends owed; a capture the client heard begin (its
+ * change_data_type went), a client's too, gets its stop_mic. */
 void mg_proto_live_end(mg_proto_t *p, bool notify_stop);
 /* A capture not kept (the mute switch, a press too short) that's still held for this connection's token proof:
- * discarded whole, never sent and never queued as a clip, with no stop_mic (nothing of it went). False, and
- * nothing done, when output may go (the proof matched, the bench switch, no gate): mg_proto_live_end then ends
- * it after what went. */
+ * discarded whole, none of its audio sent and none of it queued as a clip; a press the client heard (a button_down
+ * goes before the proof) is closed once, the button_up and stop_mic it needs owed as ends the device sends itself.
+ * False, and nothing done, when output may go (the proof matched, the bench switch, no gate): mg_proto_live_end then
+ * ends it after what went. */
 bool mg_proto_live_discard(mg_proto_t *p);
 /*
  * The bench guard (console word ptt.minrise=N, automation; off at every

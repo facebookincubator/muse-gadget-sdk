@@ -266,7 +266,18 @@ mg_route_t mg_voice_route(bool wifi_ready)
                              .ptt_enabled = s_client };
     return mg_route_decide(s_policy, &in);
 }
-bool mg_voice_gesture(bool down) { seq(down ? 'D' : 'U'); return s_client; }
+static bool s_refuse_down;   /* the gadget refuses a button_down (its capture queue full with an earlier close) */
+static int s_press_refused;
+bool mg_voice_gesture(bool down)
+{
+    if (down && s_refuse_down) {
+        seq('R');
+        return false;
+    }
+    seq(down ? 'D' : 'U');
+    return s_client;
+}
+void mg_voice_press_refused(void) { s_press_refused++; }
 bool mg_voice_held_begin(void) { return false; }   /* the held live turn: test_mg_ble's */
 bool mg_voice_begin(mg_route_t route, bool from_client) { (void)from_client; s_mg_begins++; s_mg_route = route; seq('B'); return true; }
 static int s_mg_audio, s_mg_audio_muted, s_mg_kept = -1;
@@ -693,6 +704,21 @@ int main(int argc, char **argv)
             assert(s_mg_kept == (which == 12));
             printf("ok %s: %s\n", which == 12 ? "held 400 ms, kept" : "held 280 ms + tail, not kept", s_seq);
         }
+        return 0;
+    } else if (which == 17) {
+        /* A press to the phone held past the threshold whose button_down the gadget refuses (its capture queue full
+         * with an earlier close): no turn, no audio, no end, and no button_up at the release; the client still
+         * linked, the ring goes idle. */
+        s_client = true;
+        s_linked = true;
+        s_refuse_down = true;
+        atomic_store(&s_ready, true);
+        assert(on_press(true));
+        assert(!run_turn());
+        on_press(false);   /* the release, on the button task */
+        assert(!strcmp(s_seq, "R") && s_press_refused == 1 && !s_mg_begins && !s_mg_ends && !s_mg_audio);
+        assert(s_reads == HOLD_CHUNKS && s_led_voice == LED_VOICE_IDLE);
+        printf("ok refused button_down: no turn\n");
         return 0;
     } else if (which == 8) {
         /* A Wi-Fi press (record), the switch going on during the 4th capture: chunks 1-3 went to Muse, the

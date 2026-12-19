@@ -737,11 +737,16 @@ static bool got_event(muse_ptt_t type)
  */
 __attribute__((unused)) static atomic_bool s_gesture_down;   /* unused without musegadgets BLE audio */
 
-static void gesture_down(void)
+/* False: the gadget's BLE stack refused this press's button_down (no ready client, recovery mode, or a full capture
+ * queue that can't take it in order): no button_up is owed for it, and a BLE or held press starts no turn. */
+static bool gesture_down(void)
 {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    mg_voice_gesture(true);
-    atomic_store(&s_gesture_down, true);
+    bool down = mg_voice_gesture(true);
+    atomic_store(&s_gesture_down, down);   /* a refused button_down owes no up */
+    return down;
+#else
+    return true;
 #endif
 }
 
@@ -2711,6 +2716,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
         muse_state_set_caption(ble ? "" : "Recording for later");
     }
     if (!mg_voice_begin(route, from_client)) {
+        muse_mic_ring_set(false);   /* the hold raised it (hold_gate): nothing captures, so it goes down */
         go_idle(ble ? "Open Muse app" : "Couldn't record");
         return;
     }
@@ -3215,9 +3221,26 @@ static void voice_task(void *arg)
 #endif
         /* Held past the threshold: now a client hears the press, ahead of its
          * audio (a wake word turn has no press). */
-        if (!synthetic) {
-            gesture_down();
+        bool heard = synthetic || gesture_down();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+        if (!heard && (route == MG_ROUTE_BLE || route == MG_ROUTE_HELD)) {
+            /* A live or held press whose button_down the gadget refused: no turn, no claim and no capture (its
+             * label, audio and stop_mic would reach the client without the press); a held turn it began is dropped
+             * with it (mg_voice_press_refused). */
+            mg_voice_press_refused();
+            pending_down = false;
+            muse_mic_ring_set(false);
+            muse_state_set_level(0);
+            muse_input_clear_call_pending(s_press_mark);
+            pre_reset();
+            if (!mg_voice_client_linked()) {
+                go_idle("Open Muse app");   /* its link went during the hold: the no-route caption, as at a press */
+            }
+            continue;
         }
+#else
+        (void)heard;
+#endif
         /* Push-to-talk holds the speaker: a client's playback stops
          * (stop_streaming drop), and a reply that starts during the turn
          * waits and plays after it (mgcommands.h, Audio playback). */

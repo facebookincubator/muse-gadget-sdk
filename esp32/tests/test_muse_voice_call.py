@@ -1111,6 +1111,7 @@ class VoicePeCallLoop(unittest.TestCase):
         self.run_case(11, self.ble_binary)   # a tap: nothing reaches the client
         self.run_case(12, self.ble_binary)   # held: button_down at the threshold, the pre-roll first, kept
         self.run_case(13, self.ble_binary)   # 280 ms held: the release tail doesn't count toward the minimum
+        self.run_case(17, self.ble_binary)   # held, its button_down refused: no turn, audio, end or button_up
 
     def test_a_client_gone_mid_turn_leaves_the_ring_idle(self):
         self.run_case(9, self.ble_binary)    # the link drops as the press ends: idle, not 60 s of thinking

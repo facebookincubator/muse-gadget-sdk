@@ -61,7 +61,12 @@ extern "C" {
 mg_route_t mg_voice_route(bool wifi_ready);
 
 /* Every press and release, whatever the route: an mg client that's ready
- * gets [gesture]. False if it didn't go. */
+ * gets [gesture]. False if it didn't go. A button_down is refused while the
+ * capture's control queue is full with an earlier utterance's close or ends
+ * the gadget owes (mg_proto_gesture). A button_up goes only while the client
+ * holds a button_down without its up, or one still waits to go: not once the
+ * gadget has closed that press itself (a token clear, a new setup, a given-up
+ * close) or a new link began. */
 bool mg_voice_gesture(bool down);
 
 /*
@@ -94,6 +99,11 @@ uint8_t mg_voice_minrise(void);
 uint32_t mg_voice_nothing_heard(void);
 bool mg_voice_hold(void);
 bool mg_voice_turn_dropped(void);
+/* A live press whose button_down didn't go (mg_voice_gesture returned false): no ready client, recovery mode, the
+ * capture's control queue full with an earlier utterance's close or owed ends ahead of it. The turn never starts.
+ * The bench guard's turn (mg_voice_hold) or held live turn (mg_voice_held_begin) this press began goes with it,
+ * none of it sent; one an earlier press began, and its audio, stay. */
+void mg_voice_press_refused(void);
 
 /*
  * Opens an utterance on `route` (BLE or QUEUE). For push-to-talk

@@ -4401,15 +4401,17 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             s_nus_inflight = 0;
         } else {
             mg_lock();
+            bool control_on = false;
             for (int ch = 0; ch < MG_CH_COUNT; ch++) {
                 if (s_handle[ch] && h == s_handle[ch]) {
                     mg_proto_subscribe(&s_proto, (mg_ch_t)ch, on);
+                    control_on = control_on || (ch == MG_CH_CONTROL && on);
                 }
             }
             bool ready = mg_proto_ready(&s_proto);
             mg_unlock();
-            if (ready) {
-                kick();   /* an owed speaker_volume report goes at the connection's ready, from the worker */
+            if (ready || control_on) {
+                kick();   /* an owed speaker_volume report goes at the connection's ready, owed ends at Control's */
             }
         }
         break;
@@ -5145,7 +5147,7 @@ static void worker(void *arg)
         log_output_note();
         int spk_owed_sent = s_proto.spk_sent != s_spk_logged ? (int)s_proto.spk_seen : -1;   /* an owed report left */
         s_spk_logged = s_proto.spk_sent;
-        bool held_capture = mg_proto_capture_pending(&s_proto);
+        bool held_capture = mg_proto_capture_pending(&s_proto) && mg_proto_ready(&s_proto);   /* none of it goes unready */
         /* A capture held for an unproven central doesn't move the link (its mode report and interval
          * would tell the central one exists). */
         bool capture_visible = mg_proto_capture_visible(&s_proto);
