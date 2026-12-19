@@ -78,10 +78,11 @@ int64_t muse_apps_vm_open(const char *verb, const char *path, const char *accept
 /* A status that isn't 2xx as the GADGET_ERR_ an operation ends with. */
 int32_t muse_apps_vm_error(int status);
 
-/* POST /fs/upload, the gadget's file write (AGENTS.md, Requests to Muse's VM): a file written whole,
- * replaced if there, its folders made. muse_apps_vm_upload_type() picks a boundary and gives the request's
- * Content-Type; the body is upload_head() (the fields, the path one of them: home-relative, characters a
- * multipart field takes as they are), the file's bytes, then upload_tail(). Each writes at most cap bytes and
+/* The gadget's file write (AGENTS.md, Requests to Muse's VM): a file written whole, replaced if there, its
+ * folders made. On the Gadget API, PUT muse_apps_vm_write_path() with the file's bytes as the body.
+ * On the device session over BLE, POST /fs/upload: muse_apps_vm_upload_type() picks a boundary and gives the
+ * request's Content-Type; the body is upload_head() (the fields, the path one of them: home-relative, characters
+ * a multipart field takes as they are), the file's bytes, then upload_tail(). Each writes at most cap bytes and
  * returns its length, 0 if it didn't fit. head needs strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA bytes. */
 #define MUSE_APPS_VM_BOUNDARY_CAP 32
 #define MUSE_APPS_VM_UPLOAD_TYPE_CAP (MUSE_APPS_VM_BOUNDARY_CAP + 32)
@@ -90,9 +91,18 @@ void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, si
 size_t muse_apps_vm_upload_head(char *out, size_t cap, const char *boundary, const char *path);
 size_t muse_apps_vm_upload_tail(char *out, size_t cap, const char *boundary);
 
-/* "/fs/raw/" and a home-relative path, percent-encoded but for its slashes:
- * malloc'd, or NULL. */
-char *muse_apps_vm_raw_path(const char *path);
+/* A VM file's GET path: MUSE_APPS_VM_FILE_PREFIX and a home-relative path, percent-encoded but for its
+ * slashes: malloc'd, or NULL. GET /api/gadget/files?path= where Link's session takes the Gadget API
+ * (MUSE_LINK_GADGET_API), else the daemon's GET /fs/raw/<path> (the device session over BLE). Both take one
+ * Range. */
+#if MUSE_LINK_GADGET_API
+#define MUSE_APPS_VM_FILE_PREFIX "/api/gadget/files?path="
+#else
+#define MUSE_APPS_VM_FILE_PREFIX "/fs/raw/"
+#endif
+char *muse_apps_vm_file_path(const char *path);
+/* The file's PUT path on the Gadget API: muse_apps_vm_file_path() with overwrite and create_parent. */
+char *muse_apps_vm_write_path(const char *path);
 
 /* Escapes n bytes of text into out for a JSON string, without quotes; out has
  * room for 6 * n bytes. Returns the length written. */

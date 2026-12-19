@@ -54,6 +54,17 @@ typedef enum {
 #define MUSE_LINK_REQ_TOO_LARGE (-2)
 typedef void (*muse_link_req_cb)(void *ctx, int status, const uint8_t *data, size_t len, bool end);
 
+/* Whether requests on Link's session go to the VM's Gadget API (paths under
+ * /api/gadget/, muse_link_req_open_gadget_api()) for the routes that have one.
+ * A gadget on its own network does. The device session over BLE
+ * (CONFIG_MUSE_GADGET_BLE_SESSION) keeps the daemon's routes: the phone's
+ * relay passes on requests to the daemon only. */
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+#define MUSE_LINK_GADGET_API false
+#else
+#define MUSE_LINK_GADGET_API true
+#endif
+
 /* How a Muse session on the paired VM must authenticate. */
 typedef enum {
     MUSE_DEVICE_AUTH_KEYLESS = 0,  /* no device key: the keyless handshake */
@@ -123,6 +134,9 @@ typedef struct {
     bool (*req_ready)(void);                      /* the session is up */
     int64_t (*req_open)(const char *verb, const char *path, const char *const *headers, bool end_body,
                         muse_link_req_cb cb, void *ctx);
+    /* The same on the VM's Gadget API (noise_ctrl_req_open_gadget_api); send and cancel are shared. */
+    int64_t (*req_open_gadget_api)(const char *verb, const char *path, const char *const *headers, bool end_body,
+                                   muse_link_req_cb cb, void *ctx);
     bool (*req_send)(int64_t id, const void *data, size_t len, bool end_body, int wait_ms);
     void (*req_cancel)(int64_t id);
 #if CONFIG_MUSE_WASM_APPS
@@ -276,6 +290,9 @@ bool muse_link_image_ask(char *why, size_t why_cap);
 bool muse_link_image_status(char *out, size_t cap);
 int64_t muse_link_req_open(const char *verb, const char *path, const char *const *headers, bool end_body,
                            muse_link_req_cb cb, void *ctx);
+/* muse_link_req_open() on the VM's Gadget API (MUSE_LINK_GADGET_API); 0 if down. */
+int64_t muse_link_req_open_gadget_api(const char *verb, const char *path, const char *const *headers,
+                                      bool end_body, muse_link_req_cb cb, void *ctx);
 bool muse_link_req_send(int64_t id, const void *data, size_t len, bool end_body, int wait_ms);
 void muse_link_req_cancel(int64_t id);
 #if CONFIG_MUSE_WASM_APPS

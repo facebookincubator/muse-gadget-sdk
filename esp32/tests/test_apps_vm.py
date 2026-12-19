@@ -38,7 +38,7 @@ VM = APPS / "muse_apps_vm.c"
 
 SECTION_START = "/* ---- The chat's formats and messages"
 SECTION_END = "/* ---- The chat for apps ---- */"
-UPLOAD_START = "/* ---- POST /fs/upload: a file written whole (plain C, tested on the host) ---- */"
+UPLOAD_START = "/* ---- A VM file's requests (plain C, tested on the host) ---- */"
 UPLOAD_END = "/* ---- end of the host-tested part ---- */"
 
 
@@ -163,10 +163,12 @@ class ReplyTextVectors(unittest.TestCase):
 
 
 UPLOAD_HARNESS = r"""
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define MUSE_APPS_VM_FILE_PREFIX "/api/gadget/files?path="
 %s
 /* argv: boundary, path; stdin: the file. stdout: the body; the head's room checked. */
 int main(int argc, char **argv)
@@ -191,10 +193,65 @@ int main(int argc, char **argv)
 """
 
 
+PATHS_HARNESS = r"""
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define MUSE_APPS_VM_FILE_PREFIX "/api/gadget/files?path="
+%s
+/* stdin: a path a line. stdout: its GET path, a tab, its PUT path. */
+int main(void)
+{
+    char line[512];
+    while (fgets(line, sizeof(line), stdin)) {
+        line[strcspn(line, "\n")] = 0;
+        char *get = muse_apps_vm_file_path(line), *put = muse_apps_vm_write_path(line);
+        if (!get || !put) return 1;
+        printf("%%s\t%%s\n", get, put);
+        free(get);
+        free(put);
+    }
+    return 0;
+}
+"""
+
+
+class FilePaths(unittest.TestCase):
+    """Over the gadget's own network a VM file is read with GET /api/gadget/files?path= and written with PUT on the
+    same path, replacing the file and making its folders; the device session over BLE keeps the daemon's
+    /fs/raw/ and /fs/upload. Paths are home-relative and percent-encoded but for their slashes."""
+
+    def test_gadget_api_paths(self):
+        vm = VM.read_text()
+        section = vm[vm.index(UPLOAD_START):vm.index(UPLOAD_END)]
+        cases = {
+            "workspace/gadgets/apps/clock/app.wasm":
+                "/api/gadget/files?path=workspace/gadgets/apps/clock/app.wasm",
+            "/workspace/a b&c=d+e#f%.json":
+                "/api/gadget/files?path=workspace/a%20b%26c%3Dd%2Be%23f%25.json",
+        }
+        out = build_and_run(PATHS_HARNESS % section, stdin="".join(p + "\n" for p in cases).encode()).decode()
+        for (path, get), line in zip(cases.items(), out.splitlines()):
+            self.assertEqual(line.split("\t"), [get, get + "&overwrite=true&create_parent=true"], path)
+
+    def test_the_ble_device_session_keeps_the_daemon_routes(self):
+        header = (APPS / "muse_apps_vm.h").read_text()
+        self.assertRegex(header, r'#if MUSE_LINK_GADGET_API\n#define MUSE_APPS_VM_FILE_PREFIX "/api/gadget/files\?path="'
+                                 r'\n#else\n#define MUSE_APPS_VM_FILE_PREFIX "/fs/raw/"\n#endif')
+        link = (ROOT / "components/muse/muse_link.h").read_text()
+        self.assertRegex(link, r"#if CONFIG_MUSE_GADGET_BLE_SESSION\n#define MUSE_LINK_GADGET_API false\n#else\n"
+                               r"#define MUSE_LINK_GADGET_API true\n#endif")
+        files = FILES.read_text()
+        self.assertIn('.verb = "PUT", .path = j->route', files)
+        self.assertIn('.verb = "POST", .path = "/fs/upload"', files)
+
+
 class FileWrites(unittest.TestCase):
-    """A gadget writes a VM file with POST /fs/upload (its write route; /fs/write is the owner's): state saves and
-    app.put send one multipart body each, which a form parser reads back as the path, overwrite, create_parent
-    and the file's exact bytes."""
+    """On the device session over BLE a gadget writes a VM file with POST /fs/upload (its write route there;
+    /fs/write is the owner's): state saves and app.put send one multipart body each, which a form parser reads back
+    as the path, overwrite, create_parent and the file's exact bytes."""
 
     def fields(self, boundary, path, data):
         vm = VM.read_text()
