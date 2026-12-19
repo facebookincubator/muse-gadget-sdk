@@ -1443,7 +1443,10 @@ static void tick_phone(void)
             note(s_phone_list, phone_message(v.state));
         }
     }
-    if (v.state == PORTAL_JOIN) {
+    // From the tap to the result the display stays awake, whatever its sleep
+    // setting: a setup queued behind the keeper's join, its scan, the QR,
+    // the confirmation and the join (asleep, the keeper takes it as cancelled).
+    if (v.state >= PORTAL_REQUEST && v.state <= PORTAL_JOIN) {
         static int64_t next_poke;
         int64_t now = esp_timer_get_time();
         if (now >= next_poke) {

@@ -114,6 +114,7 @@ class PortalTest(unittest.TestCase):
 
         (folder / "timers_under_test.c").write_text("\n".join([
             next(line for line in ui.splitlines() if line.startswith("#define MENU_IDLE_CLOSE_MS ")),
+            next(line for line in settings.splitlines() if line.startswith("static const int SLEEP_CHOICES[] ")),
             function_source(radio, "static bool active_locked("),
             function_source(radio, "bool muse_portal_active("),
             function_source(radio, "void muse_portal_view("),

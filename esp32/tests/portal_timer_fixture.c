@@ -34,7 +34,8 @@ static void (*approve)(lv_event_t *);
 #define network_proxy_wipe(p,n) memset(p,0,n)
 #define pdMS_TO_TICKS(t) (t)
 #define vTaskDelay(t) (now_us += (t) * 1000LL)
-#define muse_state_poke() ((void)0)
+static int64_t poked_at; // the display's idle clock (muse_state_idle_secs)
+#define muse_state_poke() ((void)(poked_at = now_us))
 #define setup_page ""
 static int64_t esp_timer_get_time(void) { return now_us; }
 #define lv_display_get_default() NULL
@@ -109,4 +110,19 @@ int main(void) {
     assert(await_confirmation() == PORTAL_EXPIRED);
     approve(NULL);
     assert(view.state == PORTAL_CONFIRM);
+
+    // A setup waiting for the keeper (busy with a 20 s join) and then its scan: the display, at its shortest sleep,
+    // stays awake from the tap until the QR shows; asleep, the keeper would take the setup as cancelled.
+    int shortest = 0;
+    for (size_t i = 0; i < sizeof(SLEEP_CHOICES) / sizeof(SLEEP_CHOICES[0]); i++)
+        if (SLEEP_CHOICES[i] && (!shortest || SLEEP_CHOICES[i] < shortest)) shortest = SLEEP_CHOICES[i];
+    assert(shortest > 0);
+    for (muse_portal_state_t queued = PORTAL_REQUEST; queued <= PORTAL_SCAN; queued++) {
+        publish(queued);
+        poked_at = now_us; // the tap on Set up with phone
+        for (int64_t end = now_us + 25000000; now_us < end; now_us += 200000) {
+            tick_phone();
+            assert(now_us - poked_at < shortest * 1000000LL);
+        }
+    }
 }
