@@ -36,7 +36,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
                 yield b"\x01\0" * 960
                 await asyncio.Future()
 
-            call = VoiceCall(session, device_id="gadget-synthetic", collect_mic_stats=True)
+            call = VoiceCall(session, collect_mic_stats=True)
             task = asyncio.create_task(call.run(source(), Output(), realtime_input=True))
             media, start = await admit(vm)
             original = call._event
@@ -105,7 +105,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
 def test_paced_upload_after_a_send_lock_wait_does_not_bunch_up():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
+            call = VoiceCall(session, half_duplex=False)
             sent, send = [], call._event
 
             async def timed(event):  # when each frame has gone out

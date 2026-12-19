@@ -76,10 +76,18 @@ id (`call_id`), `call_media_type` (`"audio"`) and
 | Field | Value |
 |---|---|
 | `device_id` | The node id the device registers with Link, when it has one. |
-| `thread_id` | The Muse thread the call joins, when the client names one (the Linux client's `--thread-id`); absent otherwise. |
+| `thread_id` | The Muse thread the call joins, when the client names one; absent otherwise. |
 | `device` | The kind of Muse client the call joins as: 1 to 31 lowercase letters, digits and hyphens (`[a-z0-9-]{1,31}`). Absent unless the platform sets one (ESP32: `muse_vc_set_admission_kind()`). |
 | `timezone` | The caller's IANA time zone, such as `America/Los_Angeles`: 1 to 63 letters, digits, `_`, `+`, `-` and `/`. Absent unless the platform sets one (either can be set without the other). |
 | `screen` | `false` from a device that draws on no screen; absent otherwise (nothing sends `true`). |
+
+The Linux client's calls go through the Muse Gadget API instead,
+`POST /api/gadget/voice/calls?call_id=` on `SERVICE_GADGET`, whose admission
+record takes only `call_id`, `call_media_type`, `proactive_greeting_enabled`,
+`timezone`, `location`, `wakeword_verification_config` and `device`
+(`mcu-wearable` alone), and refuses any other field: it names the device from
+the connection, and a call always joins the main chat. The Linux client sends
+`call_id`, `call_media_type` and `proactive_greeting_enabled` only.
 
 No ESP32 board sets `device` or `timezone`, so their calls name no kind:
 Muse's wearable kind (`mcu-wearable`) drops speech it takes as not addressed

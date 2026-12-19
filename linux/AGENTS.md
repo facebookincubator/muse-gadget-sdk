@@ -368,22 +368,33 @@ never has a command's parameters, output or error message.
   before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
   the control stream or `link.register`, preserving the normal run service's live
-  transport. Reuse the persistent identity for attribution only.
-- Each voice invocation admits a fresh call. Omit the realtime `session_id`
-  query (it is for an already-admitted call); optional `thread_id` belongs in
-  the admission record. Do not imply that this client implements resumption.
+  transport. The persistent identity names only a video call's device (its
+  JOIN's `device_id`).
+- A voice call is the Gadget API's: `POST /api/gadget/voice/calls?call_id=`
+  on `SERVICE_GADGET`, NDJSON both ways. Each invocation admits a fresh call
+  with a new `call_id`; the route never resumes one. Do not imply that this
+  client implements resumption.
+- The admission record is exactly `type`, `call_id`, `call_media_type` and
+  `proactive_greeting_enabled`. The Gadget API takes the device from the
+  connection and refuses any field it doesn't list, `device_id`, `thread_id`
+  and `screen` among them (`400 realtime_admission_required`), so a voice
+  call always joins the main chat, names no thread (`--thread-id` is for
+  video calls only) and can't say the gadget has no screen.
 - Set the configured voice app ID on the Noise upgrade query. Per-request
-  app-ID headers are not a substitute. Keep ordinary chat ACKs buffered.
+  app-ID headers are not a substitute. The VM records a Gadget API voice call
+  as the gadget's own app whatever the query names; video calls use it. Keep
+  ordinary chat ACKs buffered.
 - The admission record names no device class. Muse's wearable class
   (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
-  call's opening sentences (#344). Spoken turns outside calls can still ask
-  for it (`device=` on `send_chat` and `send_voice`, below).
-- The admission record carries `"screen": false`: this client has no screen.
-  A gadget with its own display passes `VoiceCall(..., screen=True)`, which
-  leaves the key out; nothing sends `true`.
+  call's opening sentences (#344).
 - Wait for HTTP success and matching call/session readiness before microphone
   upload. Explicitly end the call before upload EOS, including
-  failure/cancellation paths, with bounded cleanup.
+  failure/cancellation paths, with bounded cleanup:
+  `POST /api/gadget/voice/calls/end?call_id=` with `call_id`,
+  `call_started_at` and `call_ended_at`, on the call's own session. This
+  client has no device key, and without one only the connection that holds a
+  call can end it; a call whose connection broke ends on its own once the
+  VM's reconnect grace (45 s) runs out.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
@@ -410,11 +421,14 @@ never has a command's parameters, output or error message.
 - Right after the admission record, the client sends
   `{"type":"hatch.voice.capability.offer","end_call_stop":1}`: it ends the
   call on a `session_control/stop`, so Muse may hang up that way when the
-  caller says goodbye. A VM that doesn't know the key ignores it. The stop
-  arrives on this call's realtime response stream. Its `item.call_id` is a
-  control ID, not the admission call ID. Handle it once, drain queued playback
-  within a bound, then explicitly end the call. Don't add other capabilities,
-  invent server events or widen the device's permissions.
+  caller says goodbye. After admission the Gadget API forwards only
+  `input_audio_buffer.append`, `input_audio_buffer.commit`, `response.cancel`
+  and this offer, each with only its own fields, and drops every other line
+  unanswered. The stop arrives on this call's realtime response stream. Its
+  `item.call_id` is a control ID, not the admission call ID. Handle it once,
+  drain queued playback within a bound, then explicitly end the call. Don't
+  add other capabilities, invent server events or widen the device's
+  permissions.
 - Post-readiness operation errors are advisory unless the peer explicitly
   reports `session_dead`; admission errors remain fatal. Never log error text.
 - Idle suspension follows identified active turns, including delayed aliases.
@@ -446,14 +460,16 @@ never has a command's parameters, output or error message.
   `test_streaming.py`, `test_voice_call.py` and `test_voice_cli.py` exercise real
   Noise against an in-process fake VM without hardware or external calls.
 - Video calls use `VideoCall`, not the realtime stream: media endpoint and
-  JOIN over Noise, then SRTP straight to the endpoint. The client mints the
-  JOIN's credentials and SRTP key and never logs them. Connectivity is an
-  ICE-lite check over UDP and RFC 4571 TCP at once (the first to answer
-  carries the call), repeated as consent. Accept media only from the endpoint's
-  SSRCs, inside the SRTP replay window, and bound every parse and reassembly.
-  The JOIN names no device class either. End the call explicitly on every
-  path. Video never blocks or ends the call; drops resume at a keyframe (ask
-  with a PLI).
+  JOIN over Noise, then SRTP straight to the endpoint. The Gadget API has no
+  video call routes, so these stay on the daemon's
+  `/voice/calls/media-endpoint`, `/voice/calls/join` and `/voice/end-call`.
+  The client mints the JOIN's credentials and SRTP key and never logs them.
+  Connectivity is an ICE-lite check over UDP and RFC 4571 TCP at once (the
+  first to answer carries the call), repeated as consent. Accept media only
+  from the endpoint's SSRCs, inside the SRTP replay window, and bound every
+  parse and reassembly. The JOIN names no device class either. End the call
+  explicitly on every path. Video never blocks or ends the call; drops resume
+  at a keyframe (ask with a PLI).
   `rtc_fake_edge.py` is the loopback media endpoint for tests.
 
 ## Adding a command

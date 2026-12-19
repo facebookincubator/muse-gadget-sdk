@@ -216,6 +216,10 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     if args.mic_stats and (args.video_out or args.video_player):
         print("--mic-stats is only available for voice-only calls.", file=sys.stderr)
         return 2
+    if args.thread_id and not (args.video_out or args.video_player):
+        print("--thread-id is only available for video calls; a voice call joins the main chat.",
+              file=sys.stderr)
+        return 2
     if ((args.wake_model or args.wake_sensitivity != "default" or args.wake_timeout)
             and not args.wake_word):
         print("Wake-word options require --wake-word.", file=sys.stderr)
@@ -270,8 +274,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         connection = asyncio.create_task(session.run(stop))
         try:
             await session.wait_transport_ready(TRANSPORT_READY_TIMEOUT_S)
-            options = dict(device_id=node_id, thread_id=args.thread_id,
-                           half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
+            options = dict(half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
                            idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout)
             if video is None:
                 if detector is not None:
@@ -284,7 +287,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             else:
                 from musegadget.video_call import VideoCall
 
-                call = VideoCall(session, video_output=video, **options)
+                call = VideoCall(session, device_id=node_id, thread_id=args.thread_id, video_output=video,
+                                 **options)
             calls[:] = [call]  # only the current call; earlier ones are released
             try:
                 return await call.run(source, audio, realtime_input=args.live)

@@ -14,6 +14,11 @@
 
 """One bounded, half-duplex-by-default MCU voice call over Noise.
 
+The call is the Gadget API's (``SERVICE_GADGET``): ``POST
+/api/gadget/voice/calls?call_id=`` carries it, NDJSON both ways, and ``POST
+/api/gadget/voice/calls/end?call_id=`` ends it, on the same connection. It
+always joins the owner's main chat.
+
 Input is an async iterator of PCM16LE mono 24 kHz frames (up to 960 samples).
 Output implements write(pcm) and flush(), both nonblocking. Buffered outputs
 can return queued bytes from write(), which paces playback and holds the
@@ -44,6 +49,7 @@ from numbers import Integral
 from typing import Callable, Optional, Tuple, Union
 from urllib.parse import urlencode
 
+from musegadget.link_client import GADGET_SERVICE
 from musegadget.noise import Header
 from musegadget.streaming import read_ndjson
 from musegadget.voice_gate import DROP, HOLD, MAX_IDS, PLAY, STALE, ReplyGate, identifier, provider_id
@@ -72,6 +78,8 @@ SETTLE_SECONDS = 0.2
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
+CALLS_PATH = "/api/gadget/voice/calls"
+END_CALL_PATH = "/api/gadget/voice/calls/end"
 
 
 def positive_seconds(value) -> float:
@@ -257,21 +265,20 @@ def _stall_seconds(room: int) -> float:
 
 
 class VoiceCall:
-    def __init__(self, session, *, device_id: str, thread_id: str | None = None,
-                 half_duplex: bool = True,
+    def __init__(self, session, *, half_duplex: bool = True,
                  mic_threshold: int = 0, idle_timeout: float = 45,
                  overall_timeout: float = 300, ready_timeout: float = READY_TIMEOUT_S,
                  cleanup_timeout: float = 10,
                  speech_timeout: float | None = None,
                  speech_after_bytes: int = 0,
                  on_event: Optional[Callable[[VoiceEvent], None]] = None,
-                 screen: bool = False, collect_mic_stats: bool = False) -> None:
+                 collect_mic_stats: bool = False) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
-        self.session, self.device_id = session, device_id
-        self.thread_id = thread_id
-        self.screen = screen
-        self.session_id: str | None = None  # learned from this fresh call's readiness
+        self.session = session
+        # Learned from this fresh call's readiness.
+        self.session_id: str | None = None
+        self.thread_id: str | None = None
         self.half_duplex, self.mic_threshold = half_duplex, mic_threshold
         self.mic_stats = MicStats() if collect_mic_stats else None
         self.idle_timeout = positive_seconds(idle_timeout)
@@ -443,21 +450,21 @@ class VoiceCall:
                     if failure is not error:
                         log.warning("voice barge-in flush failed (%s)", type(failure).__name__)
 
+    def _query(self) -> str:
+        return "?" + urlencode({"call_id": self.call_id})
+
     async def _start(self) -> None:
-        query = {"call_id": self.call_id}
         self._stream = await self.session.stream_request(
-            "POST", "/voice/realtime?" + urlencode(query),
+            "POST", CALLS_PATH + self._query(),
             headers=[Header("Content-Type", "application/x-ndjson; charset=utf-8")],
+            service=GADGET_SERVICE,
         )
-        # No device class: Muse's wearable class drops speech it takes as not
+        # The Gadget API takes the device from the connection and refuses any
+        # field it doesn't list (device_id, thread_id, screen among them). No
+        # device class: Muse's wearable class drops speech it takes as not
         # addressed to it, which loses a call's opening sentences (#344).
         start = {"type": "hatch.voice.call.start", "call_id": self.call_id,
-                 "device_id": self.device_id,
                  "call_media_type": "audio", "proactive_greeting_enabled": False}
-        if self.thread_id:
-            start["thread_id"] = self.thread_id
-        if not self.screen:
-            start["screen"] = False  # never True: a caller with a screen leaves it out
         # Even an ambiguous send or a rejected readiness record may have made
         # admission side effects; cleanup uses our own call id, never the peer's.
         self._admission_sent = True
@@ -493,8 +500,6 @@ class VoiceCall:
         thread_id = event.get("thread_id")
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("voice readiness is missing session identity")
-        if self.thread_id and self.thread_id != thread_id:
-            raise ValueError("voice thread identity mismatch")
         if thread_id is not None and (not isinstance(thread_id, str) or not thread_id.strip()):
             raise ValueError("invalid voice thread identity")
         self.session_id, self.thread_id = session_id, thread_id
@@ -1149,12 +1154,12 @@ class VoiceCall:
                     body = {"call_id": self.call_id,
                             "call_started_at": self.started_at.isoformat(timespec="milliseconds"),
                             "call_ended_at": ended.isoformat(timespec="milliseconds")}
-                    if self.thread_id:
-                        body["thread_id"] = self.thread_id
+                    # On this call's own connection: without a device key, only the connection that holds a call
+                    # can end it.
                     result = await self.session.request(
-                        "POST", "/voice/end-call", json.dumps(body).encode(),
+                        "POST", END_CALL_PATH + self._query(), json.dumps(body).encode(),
                         headers=[Header("Content-Type", "application/json")],
-                        timeout=self.cleanup_timeout,
+                        timeout=self.cleanup_timeout, service=GADGET_SERVICE,
                     )
                     response = result.get("response")
                     if (not result.get("ok") or not isinstance(response, dict)

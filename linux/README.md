@@ -173,16 +173,19 @@ falls back to it. If lookup rejects an expired device token, let the normal
 `musegadget run` service refresh it first. Do not copy tokens into command-line
 arguments. The voice connection uses a **voice-only Noise transport**: it never
 opens the control stream or sends `link.register`, so it cannot replace the normal
-run service's live transport for the same persistent device identity. That
-identity is used only for call attribution. Use `--thread-id` when targeting a
-particular conversation. Every invocation admits a fresh call; resume/session-ID
-targeting is not supported.
+run service's live transport for the same persistent device identity. A voice
+call goes through the Muse Gadget API (`POST /api/gadget/voice/calls` and
+`POST /api/gadget/voice/calls/end`), which takes the device from the connection
+and always joins your main chat: `--thread-id` targets a conversation for video
+calls only. Every invocation admits a fresh call; resume/session-ID targeting is
+not supported.
 
 `--app-id` defaults to the protocol's `hatch-web` identity; a configured positive
 signed 64-bit integer is also accepted. It is sent in the **Noise upgrade query**,
-not a per-request header, and stays fixed for that connection. Other SDK sessions
-keep their existing behavior. The server must admit paired devices to both
-`/voice/realtime` and `/voice/end-call`; a client cannot bypass server admission.
+not a per-request header, and stays fixed for that connection. The VM records a
+voice call as the gadget's own app whatever it names; video calls use it. Other
+SDK sessions keep their existing behavior. A client cannot bypass server
+admission.
 
 For a microphone and speaker, install the optional extra (and the system
 PortAudio library), then use `--live` instead of WAV flags:
@@ -239,13 +242,13 @@ audio, transcript or identifier. Silence and timeouts alone never trigger it.
 The client validates HTTP success and call readiness before uploading audio.
 It handles both continuous audio and legacy audio-delta records, ignores unknown
 events, and never treats a cancelled response or a settled turn as call EOF.
-End-call carries the client call ID, start/end timestamps and admitted thread ID,
-including on cancellation and remote close. Cleanup has a deadline, and cleanup
-failures never replace the original call error. A broken connection can prevent
-an end-call acknowledgment; the SDK does not claim otherwise. This one-shot
-voice client does not reconnect: the VM may retain the call through its grace
-windows or another client's takeover until the owner ends it or a new call
-replaces it.
+End-call carries the client call ID and start/end timestamps, on the call's own
+connection, including on cancellation and remote close. Cleanup has a deadline,
+and cleanup failures never replace the original call error. A broken connection
+can prevent an end-call acknowledgment; the SDK does not claim otherwise. This
+one-shot voice client does not reconnect, and without a device key only the
+connection that holds a call can end it: the VM keeps a call whose connection
+broke for its 45-second reconnect grace, then ends it.
 
 **Limits:** response queue 2 MiB / 256 chunks, NDJSON line 1 MiB, one decoded
 audio event 4 seconds, playback and unconfirmed-reply queues 5 seconds each,
@@ -282,7 +285,8 @@ musegadget voice-call --vm-id YOUR_VM_ID --live --video-out - | ffplay -f h264 -
 ```
 
 A video call is signaled over the Noise session (`/voice/calls/media-endpoint`,
-`/voice/calls/join`, `/voice/end-call`) and its media goes straight to Muse's
+`/voice/calls/join`, `/voice/end-call`; the Gadget API has no video call routes,
+so these are the VM daemon's own) and its media goes straight to Muse's
 media endpoint as SRTP: Opus audio both ways and Muse's H.264 video, about
 1 Mbit/s. It tries UDP and TCP on the same port at once and keeps whichever
 answers first, so it works where UDP is blocked. Video calls need the system

@@ -107,7 +107,7 @@ def test_cancelled_duplex_send_closes_cipher_and_fails_chat_consumer():
             with pytest.raises(ConnectionError):
                 await waiting
             with pytest.raises(ConnectionError):
-                await session.request("POST", "/voice/end-call", b"{}")
+                await session.request("POST", "/api/gadget/voice/calls/end?call_id=c", b"{}", service="gadget")
             with pytest.raises(ConnectionError):
                 await stream.send_body(b"stale")
 

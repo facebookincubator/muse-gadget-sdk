@@ -114,7 +114,7 @@ def test_wake_admits_existing_noise_voice_call_with_original_rate_preroll(
         async def serve():
             await vm.handshake()
             media = await vm.next_frame()
-            assert media.value.path.startswith("/voice/realtime?")
+            assert media.value.path.startswith("/api/gadget/voice/calls?")
             start = json.loads((await vm.next_frame()).value.data)
             assert start["type"] == "hatch.voice.call.start"
             assert (
@@ -138,7 +138,7 @@ def test_wake_admits_existing_noise_voice_call_with_original_rate_preroll(
                 assert base64.b64decode(append["audio"]) == TONE
             await chunk(vm, media.stream_id, line(cavd()), end=True)
             end = await vm.next_frame()
-            assert end.value.path == "/voice/end-call"
+            assert end.value.path.startswith("/api/gadget/voice/calls/end?")
             await response(
                 vm, end.stream_id, b'{"ok":true,"result":{"ok":true}}', end=True
             )
