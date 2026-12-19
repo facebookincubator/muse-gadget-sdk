@@ -81,7 +81,7 @@ def _pattern_init_flags(cc: list[str], tmp: Path) -> list[str]:
 
 
 class LinkImageFetchHarnessTest(unittest.TestCase):
-    def run_harness(self, spiram: bool, daily_wake: bool = False) -> None:
+    def run_harness(self, spiram: bool, daily_wake: bool = False, ble_session: bool = False) -> None:
         cc = _cc_command()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -92,6 +92,11 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
                 f'#include "{ROOT / "main" / "image_fetch.c"}"\n'
             )
             sanitizer_flags = _sanitizer_flags(cc, tmp)
+            # The device session over BLE: image_fetch.c names mg_ble.h's link action (the harness defines it).
+            ble = []
+            if ble_session:
+                (tmp / "mg_ble.h").write_text("void mg_ble_link_action(const char *why);\n")
+                ble = ["-DCONFIG_MUSE_GADGET_BLE_SESSION=1", "-I", str(tmp)]
             compile_cmd = [
                 *cc,
                 "-std=c11",
@@ -110,6 +115,7 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
                 f"-DCONFIG_SPIRAM={int(spiram)}",
                 f"-DCONFIG_HOMEHUB_DAILY_WAKE={int(daily_wake)}",
                 "-DCONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951=1",
+                *ble,
                 "-I",
                 str(ROOT / "tests" / "image_fetch_fakes"),
                 "-I",
@@ -160,6 +166,10 @@ class LinkImageFetchHarnessTest(unittest.TestCase):
 
     def test_daily_wake_counts_only_a_whole_shown_image(self) -> None:
         self.run_harness(True, daily_wake=True)
+
+    def test_the_ble_device_session_reads_files_from_the_daemon(self) -> None:
+        # The phone's relay passes on requests to the daemon only: GET /fs/raw/ there, the Gadget API elsewhere.
+        self.run_harness(True, ble_session=True)
 
 
 if __name__ == "__main__":

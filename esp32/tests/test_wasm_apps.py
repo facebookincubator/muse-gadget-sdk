@@ -614,7 +614,9 @@ class WasmAppsTest(unittest.TestCase):
 
     def test_app_downloads_are_ranged_and_bounded(self):
         vm = read("components/muse_apps/muse_apps_vm.c")
-        self.assertIn('#define PATH_PREFIX "/fs/raw/"', vm)
+        header = read("components/muse_apps/muse_apps_vm.h")
+        self.assertIn('#define MUSE_APPS_VM_FILE_PREFIX "/api/gadget/files?path="', header)
+        self.assertIn("muse_link_req_open_gadget_api(", vm)
         self.assertIn("muse_link_req_max_body()", vm)
         self.assertIn('"Range"', vm)
         self.assertIn("max_bytes + 1 - have", vm)   # one byte past the limit tells a file that's too large

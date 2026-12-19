@@ -19,7 +19,9 @@
  * noise_ctrl_req_* in main/noise_control.h), for apps: the whole files app.run
  * and the console's loader read and write, and the worker that runs the app's
  * own requests (chat, files, state; muse_apps_vm.h). Routes and bounds are the
- * gadget's own (AGENTS.md, Requests to Muse's VM from your code).
+ * gadget's own (AGENTS.md, Requests to Muse's VM from your code): the VM's
+ * Gadget API where Link's session takes it (MUSE_LINK_GADGET_API), the
+ * daemon's routes on the device session over BLE.
  *
  * Every request carries the headers Muse's own chat requests on this session
  * do (components/muse/muse_chat_link.c): an x-request-id and the x-app-id.
@@ -97,7 +99,47 @@ static void printable(char *out, size_t cap, const char *in, size_t n) {
     if (cap) out[k] = '\0';
 }
 
-/* ---- POST /fs/upload: a file written whole (plain C, tested on the host) ---- */
+/* ---- A VM file's requests (plain C, tested on the host) ---- */
+
+/* The file's GET path: MUSE_APPS_VM_FILE_PREFIX, then the home-relative path without its leading slashes,
+ * percent-encoded but for its slashes. */
+char *muse_apps_vm_file_path(const char *path) {
+    while (*path == '/') path++;
+    size_t prefix = strlen(MUSE_APPS_VM_FILE_PREFIX);
+    char *out = malloc(prefix + strlen(path) * 3 + 1);
+    if (!out) return NULL;
+    memcpy(out, MUSE_APPS_VM_FILE_PREFIX, prefix);
+    char *p = out + prefix;
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
+        if (isalnum(*c) || strchr("-._~/", *c)) {
+            *p++ = (char)*c;
+        } else {
+            *p++ = '%';
+            *p++ = "0123456789ABCDEF"[*c >> 4];
+            *p++ = "0123456789ABCDEF"[*c & 15];
+        }
+    }
+    *p = '\0';
+    return out;
+}
+
+/* PUT's path on the Gadget API (MUSE_LINK_GADGET_API) for the home-relative path: the file's, replacing a file
+ * there, its folders made. */
+char *muse_apps_vm_write_path(const char *path) {
+    char *file = muse_apps_vm_file_path(path);
+    if (!file) return NULL;
+    static const char flags[] = "&overwrite=true&create_parent=true";
+    size_t n = strlen(file);
+    char *out = realloc(file, n + sizeof(flags));
+    if (!out) {
+        free(file);
+        return NULL;
+    }
+    memcpy(out + n, flags, sizeof(flags));
+    return out;
+}
+
+/* POST /fs/upload's multipart body, on the device session over BLE (the daemon's write). */
 
 /* The fields before the file's bytes: the path, replacing a file there, parent folders made. */
 size_t muse_apps_vm_upload_head(char *out, size_t cap, const char *boundary, const char *path) {
@@ -127,7 +169,6 @@ void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, si
 /* ---- Whole files: app.run's download and the console's upload ---- */
 
 #define POLL_MS 20
-#define PATH_PREFIX "/fs/raw/"
 #define WRITE_REPLY 1024
 #define SEND_WAIT_MS 5000
 #define BODY_PIECE 4032         /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
@@ -189,24 +230,15 @@ static void reply_start(uint8_t *buf, size_t cap) {
     s_r.err_len = 0;
 }
 
-char *muse_apps_vm_raw_path(const char *path) {
-    while (*path == '/') path++;
-    size_t prefix = strlen(PATH_PREFIX);
-    char *out = malloc(prefix + strlen(path) * 3 + 1);
-    if (!out) return NULL;
-    memcpy(out, PATH_PREFIX, prefix);
-    char *p = out + prefix;
-    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
-        if (isalnum(*c) || strchr("-._~/", *c)) {
-            *p++ = (char)*c;
-        } else {
-            *p++ = '%';
-            *p++ = "0123456789ABCDEF"[*c >> 4];
-            *p++ = "0123456789ABCDEF"[*c & 15];
-        }
+/* A request on Link's session: on the Gadget API when its path is one of the API's own (under /api/gadget/)
+ * and the session takes it, else to the daemon. */
+static int64_t vm_req_open(const char *verb, const char *path, const char *const *headers, bool end_body,
+                           muse_link_req_cb cb, void *ctx) {
+    static const char api[] = "/api/gadget/";
+    if (MUSE_LINK_GADGET_API && !strncmp(path, api, sizeof(api) - 1)) {
+        return muse_link_req_open_gadget_api(verb, path, headers, end_body, cb, ctx);
     }
-    *p = '\0';
-    return out;
+    return muse_link_req_open(verb, path, headers, end_body, cb, ctx);
 }
 
 // GETs [offset, offset + want) into dst; waits for the reply or the deadline.
@@ -223,7 +255,7 @@ static int get_range(const char *url, size_t offset, size_t want, uint8_t *dst,
     reply_start(dst, want);
     xSemaphoreGive(s_r.lock);
 
-    int64_t id = muse_link_req_open("GET", url, headers, true, on_frame, (void *)(uintptr_t)token);
+    int64_t id = vm_req_open("GET", url, headers, true, on_frame, (void *)(uintptr_t)token);
     bool timed_out = false;
     while (id && !reply_done()) {
         if (esp_timer_get_time() >= deadline_us) {
@@ -289,7 +321,7 @@ bool muse_apps_vm_file_read(const char *path, size_t max_bytes, int timeout_ms,
     *out = NULL;
     *len = 0;
     if (!setup(err, err_len)) return false;
-    char *url = muse_apps_vm_raw_path(path);
+    char *url = muse_apps_vm_file_path(path);
     if (!url) {
         snprintf(err, err_len, "out of memory");
         return false;
@@ -371,7 +403,7 @@ bool muse_apps_vm_file_stream(const char *path, size_t max_bytes, int timeout_ms
                               char *err, size_t err_len) {
     *len = 0;
     if (!setup(err, err_len)) return false;
-    char *url = muse_apps_vm_raw_path(path);
+    char *url = muse_apps_vm_file_path(path);
     size_t chunk = muse_link_req_max_body();
     uint8_t *piece = heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!url || !piece) {
@@ -456,11 +488,11 @@ static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, in
     return 1;
 }
 
-// POSTs a body of n parts (send_pieces) and waits for the reply, which goes
+// Sends verb with a body of n parts (send_pieces) and waits for the reply, which goes
 // in reply (NUL-terminated, cut short if longer): a refusal's body too. Returns the status as
 // get_range() does.
-static int post_parts(const char *route, const char *content_type, const uint8_t *const *parts, const size_t *lens,
-                      int n, char *reply, size_t reply_cap, int64_t deadline_us) {
+static int send_parts(const char *verb, const char *route, const char *content_type, const uint8_t *const *parts,
+                      const size_t *lens, int n, char *reply, size_t reply_cap, int64_t deadline_us) {
     gadget_headers_t h;
     const char *const *headers = gadget_headers(&h, "application/json", content_type, NULL);
     xSemaphoreTake(s_r.lock, portMAX_DELAY);
@@ -468,9 +500,9 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
     reply_start((uint8_t *)reply, reply_cap - 1);
     xSemaphoreGive(s_r.lock);
 
-    int64_t id = muse_link_req_open("POST", route, headers, false, on_frame, (void *)(uintptr_t)token);
+    int64_t id = vm_req_open(verb, route, headers, false, on_frame, (void *)(uintptr_t)token);
     bool sent = id != 0, timed_out = false;
-    for (int i = 0; sent && !timed_out && i < n; i++) {  // the last part, the tail, is never empty
+    for (int i = 0; sent && !timed_out && i < n; i++) {  // the last part ends the body, even an empty one
         int r = send_pieces(id, parts[i], lens[i], i == n - 1, deadline_us, reply_done);
         sent = r != 0;
         timed_out = r < 0;
@@ -496,7 +528,7 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
     xSemaphoreGive(s_r.lock);
     if (id && !complete) muse_link_req_cancel(id);
     if (status > 0 && (status < 200 || status >= 300)) {
-        ESP_LOGW(TAG, "POST %s: HTTP %d%s%s", route, status, reply[0] ? ": " : "", reply);
+        ESP_LOGW(TAG, "%s %s: HTTP %d%s%s", verb, route, status, reply[0] ? ": " : "", reply);
     }
     if (!id) return 0;
     if (timed_out) return -3;
@@ -507,26 +539,35 @@ static int post_parts(const char *route, const char *content_type, const uint8_t
 bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, int timeout_ms,
                    char *err, size_t err_len) {
     if (!setup(err, err_len)) return false;
+    char *reply = malloc(WRITE_REPLY);
+#if MUSE_LINK_GADGET_API
+    /* PUT /api/gadget/files: the file's bytes are the body. */
+    char *head = muse_apps_vm_write_path(path);
+    const char *verb = "PUT", *route = head, *ctype = "application/octet-stream";
+    const uint8_t *parts[] = {data};
+    size_t lens[] = {len};
+#else
     char ctype[MUSE_APPS_VM_UPLOAD_TYPE_CAP], boundary[MUSE_APPS_VM_BOUNDARY_CAP];
     muse_apps_vm_upload_type(ctype, sizeof(ctype), boundary, sizeof(boundary));
     size_t head_cap = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA;
     char tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
-    char *reply = malloc(WRITE_REPLY);
     char *head = malloc(head_cap);
+    const char *verb = "POST", *route = "/fs/upload";
+    const uint8_t *parts[] = {(const uint8_t *)head, data, (const uint8_t *)tail};
+    size_t lens[] = {head ? muse_apps_vm_upload_head(head, head_cap, boundary, path) : 0, len,
+                     muse_apps_vm_upload_tail(tail, sizeof(tail), boundary)};
+#endif
     if (!reply || !head) {
         free(reply);
         free(head);
         snprintf(err, err_len, "out of memory");
         return false;
     }
-    const uint8_t *parts[] = {(const uint8_t *)head, data, (const uint8_t *)tail};
-    size_t lens[] = {muse_apps_vm_upload_head(head, head_cap, boundary, path), len,
-                     muse_apps_vm_upload_tail(tail, sizeof(tail), boundary)};
     // The wait for another transfer (a long files.put) counts against the timeout too.
     int64_t start = esp_timer_get_time();
     bool busy = xSemaphoreTake(s_one, pdMS_TO_TICKS(timeout_ms)) != pdTRUE;
-    int status = busy ? 0 : post_parts("/fs/upload", ctype, parts, lens, 3, reply, WRITE_REPLY,
-                                       start + (int64_t)timeout_ms * 1000);
+    int status = busy ? 0 : send_parts(verb, route, ctype, parts, lens, sizeof(lens) / sizeof(lens[0]), reply,
+                                       WRITE_REPLY, start + (int64_t)timeout_ms * 1000);
     if (!busy) xSemaphoreGive(s_one);
     bool ok = status >= 200 && status < 300;
     if (busy) {
@@ -706,8 +747,8 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
     gadget_headers_t h;
     const char *accept = f->ndjson ? "application/x-ndjson" : f->json ? "application/json" : NULL;
     const char *content_type = f->body ? (f->content_type ? f->content_type : "application/json") : NULL;
-    int64_t id = muse_link_req_open(f->verb, f->path, gadget_headers(&h, accept, content_type, f->range),
-                                    f->body == NULL, w_frame, (void *)(uintptr_t)token);
+    int64_t id = vm_req_open(f->verb, f->path, gadget_headers(&h, accept, content_type, f->range),
+                             f->body == NULL, w_frame, (void *)(uintptr_t)token);
     bool sent = id != 0, timed_out = false, aborted = false;
     if (sent && f->body) {  // an answer that comes first (a refusal) ends it
         int r = send_pieces(id, f->body, f->body_len, true, deadline, w_stop);
@@ -758,8 +799,8 @@ int muse_apps_vm_fetch(muse_apps_fetch_t *f) {
 int64_t muse_apps_vm_open(const char *verb, const char *path, const char *accept, const char *body,
                           muse_link_req_cb cb, void *ctx) {
     gadget_headers_t h;
-    int64_t id = muse_link_req_open(verb, path, gadget_headers(&h, accept, body ? "application/json" : NULL, NULL),
-                                    body == NULL, cb, ctx);
+    int64_t id = vm_req_open(verb, path, gadget_headers(&h, accept, body ? "application/json" : NULL, NULL),
+                             body == NULL, cb, ctx);
     if (id && body && !muse_link_req_send(id, body, strlen(body), true, SEND_WAIT_MS)) {
         muse_link_req_cancel(id);
         id = 0;

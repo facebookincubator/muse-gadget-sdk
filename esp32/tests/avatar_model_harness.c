@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
     }
 
     char *url = vm_file_request_path("/avatars/a b?x#y.webp");
-    assert(!strcmp(url,"/fs/raw/avatars/a%20b%3Fx%23y.webp")); free(url);
+    assert(!strcmp(url,"/api/gadget/files?path=avatars/a%20b%3Fx%23y.webp")); free(url);
 
     char path[2048], candidate[2048];
     snprintf(path,sizeof(path),"%s/a.dat",argv[1]);

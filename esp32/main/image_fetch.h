@@ -69,7 +69,8 @@ bool image_fetch_start_gray(const char *url, int row, int levels, image_fetch_do
                             void *user, const char **code, const char **message);
 #endif
 
-// The same for a file on the VM, fetched with GET /fs/raw/<path> over the
+// The same for a file on the VM, fetched with GET /api/gadget/files?path=
+// (GET /fs/raw/<path> on the BLE device session: vm_file_path.h) over the
 // Noise session rather than from the internet, in Range requests small enough
 // that no reply overflows the session's buffers. Each range is drawn before
 // the next is asked for. Shares the one-download limit with

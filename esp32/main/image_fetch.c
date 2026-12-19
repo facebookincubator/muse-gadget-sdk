@@ -107,7 +107,6 @@ static const char *TAG = "link.image";
 #define VM_CAPS             MALLOC_CAP_8BIT
 #endif
 #define VM_POLL_MS          20
-#define VM_PATH_PREFIX      "/fs/raw/"
 // Smaller ranges cost round trips: only shrink without PSRAM when the maximum
 // will not fit, and refuse rather than going below this.
 #define VM_MIN_CHUNK        (2 * 1024)
@@ -600,7 +599,7 @@ static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale)
 
 // ---- File from the VM --------------------------------------------------------
 
-// The reply to the one GET /fs/raw in flight, written into the download's
+// The reply to the one GET of the file in flight, written into the download's
 // buffer on the Noise session task. Frames of an earlier request, cancelled
 // or timed out, carry an older generation and are dropped, so the download
 // task never waits on them and they never touch the buffer.
@@ -674,8 +673,9 @@ static void vm_get_range(fetch_t *f, vm_reply_t *out) {
     // 47 KB picture took 13 s at ready).
     mg_ble_link_action("VM file download");
 #endif
-    int64_t id = noise_ctrl_req_open("GET", f->url, headers, true, vm_on_frame,
-                                     (void *)(uintptr_t)token);
+    int64_t id = VM_FILE_GADGET_API
+        ? noise_ctrl_req_open_gadget_api("GET", f->url, headers, true, vm_on_frame, (void *)(uintptr_t)token)
+        : noise_ctrl_req_open("GET", f->url, headers, true, vm_on_frame, (void *)(uintptr_t)token);
     while (id && !vm_done()) {
         if (esp_timer_get_time() >= f->deadline_us) {
             f->timed_out = true;
@@ -975,8 +975,8 @@ static void fetch_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-// GET /fs/raw/ and the path, without its leading slashes, percent-encoded
-// but for its slashes. NULL if out of memory.
+// The file's request (vm_file_path.h): the path, without its leading slashes,
+// percent-encoded but for its slashes. NULL if out of memory.
 static char *vm_request_path(const char *path) { return vm_file_request_path(path); }
 
 // Allocate the largest safe range once. Future allocations must leave Noise's

@@ -517,6 +517,13 @@ int64_t muse_link_req_open(const char *verb, const char *path, const char *const
     return s_ops && s_ops->req_open ? s_ops->req_open(verb, path, headers, end_body, cb, ctx) : 0;
 }
 
+int64_t muse_link_req_open_gadget_api(const char *verb, const char *path, const char *const *headers,
+                                      bool end_body, muse_link_req_cb cb, void *ctx)
+{
+    return s_ops && s_ops->req_open_gadget_api ? s_ops->req_open_gadget_api(verb, path, headers, end_body, cb, ctx)
+                                               : 0;
+}
+
 bool muse_link_req_send(int64_t id, const void *data, size_t len, bool end_body, int wait_ms)
 {
     return s_ops && s_ops->req_send && s_ops->req_send(id, data, len, end_body, wait_ms);

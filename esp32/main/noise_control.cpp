@@ -2450,7 +2450,7 @@ static char *build_register_json(void) {
 #if CONFIG_MUSE_AVATAR_FACE
     {
         // The avatar face (mg_face.h): Muse tells the gadget its face
-        // picture is ready; the gadget reads it itself (GET /fs/raw ranges).
+        // picture is ready; the gadget reads it itself (ranges, vm_file_path.h).
         char face_desc[480];
         snprintf(face_desc, sizeof(face_desc),
                  "Tell this gadget that its watch-face picture, the user's dark avatar, is ready "

@@ -16,13 +16,15 @@
 
 /*
  * The API's file_read and state_* groups: files on Muse's VM, through the VM
- * worker (muse_apps_vm.h). Reads are GET /fs/raw/ Range requests of at most a
- * frame each; a state file is written whole in one POST /fs/upload (the
- * gadget's file write), its body sent in pieces, so a save replaces the last
- * one or fails without leaving half a file.
+ * worker (muse_apps_vm.h). Reads are Range requests of at most a frame each
+ * (muse_apps_vm_file_path()); a state file is written whole in one request
+ * (the gadget's file write: PUT /api/gadget/files, or POST /fs/upload on the
+ * device session over BLE), its body sent in pieces, so a save replaces the
+ * last one or fails without leaving half a file.
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
@@ -246,7 +248,7 @@ static void read_run(void *arg)
     read_job_t *j = arg;
     size_t ask = j->want + (j->state ? 1 : 0);   /* one byte more tells a state file too large */
     uint8_t *buf = heap_caps_malloc(ask, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    char *url = muse_apps_vm_raw_path(j->path);
+    char *url = muse_apps_vm_file_path(j->path);
     size_t piece_max = muse_link_req_max_body();
     size_t have = 0;
     int status = 0;
@@ -388,16 +390,28 @@ int32_t gadget_state_load(wasm_exec_env_t env, const char *name, void *buf, uint
     return start_read(env, j, buf);
 }
 
-/* ---- state_save: one POST /fs/upload ---- */
+/* ---- state_save: one PUT /api/gadget/files (POST /fs/upload on the device session over BLE) ---- */
 
 typedef struct {
     int32_t op;
     char name[NAME_CHARS + 1];
     uint32_t gen;               /* the app's, for its quota */
     size_t data_len, len;
+#if MUSE_LINK_GADGET_API
+    char *route;                /* the PUT's path (muse_apps_vm_write_path) */
+#else
     char content_type[MUSE_APPS_VM_UPLOAD_TYPE_CAP];
-    char body[];                /* the request's multipart body, the data copied in */
+#endif
+    char body[];                /* the request's body: the data, or (POST /fs/upload) its multipart form */
 } save_job_t;
+
+static void save_free(save_job_t *j)
+{
+#if MUSE_LINK_GADGET_API
+    free(j->route);
+#endif
+    heap_caps_free(j);
+}
 
 /* On the worker, in order: still room for len bytes of name beside the other
  * files as the VM has them now, the loads and saves queued before it done
@@ -420,11 +434,16 @@ static void save_run(void *arg)
     if (!sizes_room(j->gen, j->name, j->data_len)) {
         sizes_saved(j->gen, j->name, false, 0);
         muse_apps_op_finish(j->op, GADGET_ERR_TOO_LARGE, NULL, 0);
-        heap_caps_free(j);
+        save_free(j);
         return;
     }
+#if MUSE_LINK_GADGET_API
+    muse_apps_fetch_t f = {.verb = "PUT", .path = j->route, .json = true, .body = j->body, .body_len = j->len,
+                           .content_type = "application/octet-stream", .timeout_ms = WRITE_TIMEOUT_MS};
+#else
     muse_apps_fetch_t f = {.verb = "POST", .path = "/fs/upload", .json = true, .body = j->body,
                            .body_len = j->len, .content_type = j->content_type, .timeout_ms = WRITE_TIMEOUT_MS};
+#endif
     int status = muse_apps_vm_fetch(&f);
     bool ok = status >= 200 && status < 300;
     /* Every write's status, so a refusal's cause shows (the error body is in the log too). */
@@ -436,7 +455,7 @@ static void save_run(void *arg)
     }
     sizes_saved(j->gen, j->name, ok, j->data_len);
     muse_apps_op_finish(j->op, ok ? 0 : muse_apps_vm_error(status), NULL, 0);
-    heap_caps_free(j);
+    save_free(j);
 }
 
 static void save_drop(void *arg)
@@ -444,7 +463,7 @@ static void save_drop(void *arg)
     save_job_t *j = arg;
     sizes_saved(j->gen, j->name, false, 0);
     muse_apps_op_finish(j->op, GADGET_ERR_FAILED, NULL, 0);
-    heap_caps_free(j);
+    save_free(j);
 }
 
 int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *data, uint32_t data_len)
@@ -462,6 +481,19 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
     if (!muse_link_req_ready()) {
         return GADGET_ERR_OFFLINE;
     }
+#if MUSE_LINK_GADGET_API
+    save_job_t *j = heap_caps_malloc(sizeof(*j) + data_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *route = j ? muse_apps_vm_write_path(path) : NULL;
+    if (!route) {
+        heap_caps_free(j);
+        return GADGET_ERR_NO_MEMORY;
+    }
+    j->route = route;
+    if (data_len) {
+        memcpy(j->body, data, data_len);
+    }
+    j->len = data_len;
+#else
     size_t head = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA, tail = MUSE_APPS_VM_BOUNDARY_CAP + 8;
     save_job_t *j = heap_caps_malloc(sizeof(*j) + head + data_len + tail, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
@@ -476,6 +508,7 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
     n += data_len;
     n += muse_apps_vm_upload_tail(j->body + n, tail, boundary);
     j->len = n;
+#endif
     j->data_len = data_len;
     snprintf(j->name, sizeof(j->name), "%s", name);
     j->gen = s_sizes_gen;   /* moves only on this task */
@@ -486,13 +519,13 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
         if (!r) {
             sizes_unsave(name, prev);
         }
-        heap_caps_free(j);
+        save_free(j);
         return op;
     }
     j->op = op;
     if (!muse_apps_vm_job(save_run, save_drop, j)) {
         sizes_unsave(name, prev);
-        heap_caps_free(j);
+        save_free(j);
         muse_apps_op_finish(op, GADGET_ERR_NO_MEMORY, NULL, 0);
     }
     return op;

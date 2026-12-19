@@ -567,6 +567,7 @@ static const muse_link_ops_t s_ops = {
     .reset_setup = op_reset_setup,
     .req_ready = noise_ctrl_is_connected,
     .req_open = noise_ctrl_req_open,
+    .req_open_gadget_api = noise_ctrl_req_open_gadget_api,
     .req_send = noise_ctrl_req_send,
     .req_cancel = noise_ctrl_req_cancel,
 #if CONFIG_MUSE_WASM_APPS

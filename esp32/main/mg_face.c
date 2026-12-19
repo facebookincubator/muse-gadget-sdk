@@ -48,6 +48,7 @@
 #include "muse_home.h"
 #include "muse_ui.h"
 #include "noise_control.h"
+#include "vm_file_path.h"
 #include "muse_voice.h"
 #if CONFIG_MUSE_PIXEL_AVATAR && !CONFIG_MUSE_AVATAR_SYNC
 #include "mbedtls/md.h"
@@ -921,9 +922,10 @@ static void req_frame(void *ctx, int status, const uint8_t *data, size_t len, bo
 }
 
 /* One GET, answered or failed within FACE_REQ_MS. The reply's head in *head,
- * its body in buf; a body longer than cap fails it (a range, /identity). The
+ * its body in buf; a body longer than cap fails it (a range, the identity). The
  * probe passes no buf: its body isn't kept. False if it never finished.
- * gadget: on the VM's Gadget API (the Muse's avatar), not the daemon. */
+ * gadget: on the VM's Gadget API (the Muse's avatar, and face.jpg and the name
+ * where VM_FILE_GADGET_API), not the daemon. */
 static bool face_request(const char *path, const char *const *headers, uint8_t *buf, size_t cap,
                          face_head_t *head, size_t *got, bool gadget)
 {
@@ -977,8 +979,17 @@ static bool face_request(const char *path, const char *const *headers, uint8_t *
 }
 
 
-/* GET /identity answered 403 or 404 this boot (a session whose node role has
- * no such route, such as the phone-relayed device session): not asked again. */
+/* Where the Muse's name is read: the Gadget API's identity (FACE_AVATAR_PATH)
+ * where Link's session takes the Gadget API, else the daemon's GET /identity
+ * (vm_file_path.h). */
+#if VM_FILE_GADGET_API
+#define FACE_NAME_PATH FACE_AVATAR_PATH
+#else
+#define FACE_NAME_PATH "/identity"
+#endif
+
+/* GET FACE_NAME_PATH answered 403 or 404 this boot (a session whose node role
+ * has no such route, such as the phone-relayed device session): not asked again. */
 static bool s_identity_refused;
 
 /* Keeps the Muse's name (the label and NVS). A Forget during the save
@@ -1013,21 +1024,22 @@ static void read_name(void)
     face_head_t head;
     size_t got = 0;
     char name[FACE_NAME_MAX];
-    if (face_request("/identity", NULL, (uint8_t *)buf, FACE_IDENTITY_MAX, &head, &got, false) &&
+    if (face_request(FACE_NAME_PATH, NULL, (uint8_t *)buf, FACE_IDENTITY_MAX, &head, &got, VM_FILE_GADGET_API) &&
         head.status == 200 && face_identity_name(buf, got, name, sizeof(name))) {
         name_store(name);
     } else {
-        ESP_LOGW(TAG, "GET /identity: %d (%u bytes)", head.status, (unsigned)got);
+        ESP_LOGW(TAG, "GET " FACE_NAME_PATH ": %d (%u bytes)", head.status, (unsigned)got);
         s_identity_refused = head.status == 403 || head.status == 404;
     }
     free(buf);
 }
 
 /* Downloads, checks and stores a changed picture: face.jpg, or the Muse's
- * own avatar on the Gadget API (gadget). NULL on success, else why. */
-static const char *fetch_store(const face_head_t *probe, const char *path, bool gadget, uint32_t *out_len,
+ * own avatar on the Gadget API (avatar). NULL on success, else why. */
+static const char *fetch_store(const face_head_t *probe, const char *path, bool avatar, uint32_t *out_len,
                                int *out_w, int *out_h)
 {
+    bool gadget = avatar || VM_FILE_GADGET_API;   /* the service the ranges go to */
     uint32_t total = probe->status == 206 ? probe->total : probe->content_length;
     /* The owner it's fetched for, before the first byte: a VM change (or re-pairing) before the commit drops it,
      * so one VM's bytes are never stored as another's. */
@@ -1052,7 +1064,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
         char range[48];
         face_range_header(range, sizeof(range), first, last);
         const char *headers[5] = { "Range", range, NULL, NULL, NULL };
-        if (etag[0] && !gadget) {
+        if (etag[0] && !avatar) {
             headers[2] = "If-Range";
             headers[3] = etag;
         }
@@ -1067,7 +1079,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
             break;
         }
         ranges++;
-        if (gadget && strcmp(head.etag, etag) != 0) {
+        if (avatar && strcmp(head.etag, etag) != 0) {
             err = "the avatar changed while it was read";   /* each range names its copy */
             break;
         }
@@ -1115,7 +1127,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     size_t cap = sizeof(face_rec_t) + total;
     uint8_t *blob = FACE_MALLOC(cap);
     size_t blen = blob ? face_rec_build_owned(blob, cap, jpeg, total, iw, ih, etag, s_node, s_name,
-                                              gadget ? FACE_SRC_AVATAR : FACE_SRC_FILE, path, owned ? owner : NULL)
+                                              avatar ? FACE_SRC_AVATAR : FACE_SRC_FILE, path, owned ? owner : NULL)
                        : 0;
     free(jpeg);
     /* The write and the commit, under pub_lock: a Forget (mg_face_forget, the same lock) came before them, and this
@@ -1159,7 +1171,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     s_have = true;
     s_unread = false;
     s_rec = hdr;
-    s_from_avatar = gadget;
+    s_from_avatar = avatar;
     face_pick_t before = s_pick;
     s_pick = face_pick_after_store(s_pick);
     face_pick_t after = s_pick;
@@ -1169,7 +1181,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
         ESP_LOGI(TAG, "the first picture picked the avatar face");
     }
     ESP_LOGI(TAG, "stored%s: slot rec, %u bytes in %d ranges, %d ms, %dx%d (1/%d), etag #%08x",
-             gadget ? " (the Muse's avatar)" : "", (unsigned)total, ranges, ms, iw, ih, sc,
+             avatar ? " (the Muse's avatar)" : "", (unsigned)total, ranges, ms, iw, ih, sc,
              (unsigned)face_etag_tag(etag));
     face_pixel_identity_locked(pixel_key, pixel_ok, true);
     face_apply(px);   /* (a hand-off to muse_ui: it takes no lock) */
@@ -1349,7 +1361,7 @@ static void face_look(bool forced)
     face_head_t head;
     size_t got = 0;
     /* The body isn't kept (the one byte of a 206, or a 404's message). */
-    bool answered = face_request(s_path, probe_headers, NULL, 0, &head, &got, false);
+    bool answered = face_request(s_path, probe_headers, NULL, 0, &head, &got, VM_FILE_GADGET_API);
     /* A stored record the boot couldn't read is read again first, so what it is (face.jpg's or the avatar's)
      * decides this look: a face.jpg record that reads now is kept, never replaced by the avatar. */
     bool unread = face_record_unread();
@@ -1574,7 +1586,7 @@ static void face_sync_node(void)
     const char *node = identity_node_id();
     if (strcmp(s_node, node) != 0) {
         snprintf(s_node, sizeof(s_node), "%s", node);
-        snprintf(s_path, sizeof(s_path), "/fs/raw/" FACE_PATH_FMT, s_node);
+        snprintf(s_path, sizeof(s_path), VM_FILE_PREFIX FACE_PATH_FMT, s_node);
         ESP_LOGI(TAG, "node id changed: the face is now read for it");
     }
 }
@@ -1717,7 +1729,7 @@ void mg_face_start(void)
         return;   /* once; never in SAFE */
     }
     snprintf(s_node, sizeof(s_node), "%s", identity_node_id());
-    snprintf(s_path, sizeof(s_path), "/fs/raw/" FACE_PATH_FMT, s_node);
+    snprintf(s_path, sizeof(s_path), VM_FILE_PREFIX FACE_PATH_FMT, s_node);
     face_sched_init(&s_sched);
     s_cap = FACE_JPEG_MAX;
     nvs_stats_t st;
@@ -1805,9 +1817,9 @@ const char *mg_face_own_path(void)
 {
     if (!s_path[0]) {
         snprintf(s_node, sizeof(s_node), "%s", identity_node_id());
-        snprintf(s_path, sizeof(s_path), "/fs/raw/" FACE_PATH_FMT, s_node);
+        snprintf(s_path, sizeof(s_path), VM_FILE_PREFIX FACE_PATH_FMT, s_node);
     }
-    return s_path + strlen("/fs/raw/");
+    return s_path + strlen(VM_FILE_PREFIX);
 }
 
 uint32_t mg_face_max_bytes(void)
