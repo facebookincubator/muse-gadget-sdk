@@ -49,6 +49,7 @@ SUITES = [
     ("ota over wifi", "components/mg_ota_wifi/host/run.sh"),
     ("chat", "components/mg_chat/host/run.sh"),
     ("home link commands", "components/mg_linkcmds/host/run.sh"),
+    ("build time", "tests/host/build_time.sh"),
 ]
 
 

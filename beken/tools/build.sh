@@ -27,6 +27,8 @@
 #                   (default dev_signing_key.pem, the public development key,
 #                   which only a build with CONFIG_MG_DEV_SIGNING_KEY=y, the
 #                   AI Toy defconfig's, signs with)
+#   SOURCE_DATE_EPOCH  the build time the image carries, in seconds since 1970
+#                   (default: the time of the commit the tree is at)
 #
 # Prints IMAGE <all-app.bin> <sha256> <size>, the whole flash image for the
 # UART download, and SMP <file> <sha256> <size>, the update the Muse apps
@@ -119,6 +121,18 @@ fi
 [ "$bid" = 00000000 ] && bid=00000001
 want="#define MG_BK_BUILD_ID 0x${bid}u"
 [ "$(cat "$MG_GEN_DIR/mg_bk_build_id.h" 2>/dev/null)" = "$want" ] || echo "$want" >"$MG_GEN_DIR/mg_bk_build_id.h"
+# The time the SDK stamps into each core's image (its build_version, __DATE__ " " __TIME__): the caller's
+# SOURCE_DATE_EPOCH, else the time of the commit the tree is at, uncommitted changes and all (the build id tells
+# those images apart), else, in a source archive, this file's own time (git archive gives every file its commit's).
+# GCC takes it from the environment, so one tree always builds the same all-app.bin, byte for byte.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+	if [ -n "$repo" ]; then
+		SOURCE_DATE_EPOCH=$(git -C "$repo" log -1 --format=%ct)
+	else
+		SOURCE_DATE_EPOCH=$(stat -c %Y "$here/tools/build.sh")
+	fi
+fi
+export SOURCE_DATE_EPOCH
 
 export TMPDIR=$project/build/tmp
 # Armino's ninja takes every core it sees: BUILD_JOBS pins it to fewer.
