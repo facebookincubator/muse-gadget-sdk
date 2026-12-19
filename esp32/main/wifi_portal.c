@@ -249,10 +249,10 @@ static muse_portal_state_t hotspot(session_t *s) {
     return result;
 }
 
-void muse_portal_run(bool busy, int timeout_ms) {
+muse_portal_state_t muse_portal_run(bool busy, int timeout_ms) {
     if (busy || muse_voice_wifi_busy() || !app_setup_gate_try()) {
         publish(PORTAL_BUSY);
-        return;
+        return PORTAL_BUSY;
     }
     publish(PORTAL_SCAN);
     session_t *s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -277,4 +277,5 @@ void muse_portal_run(bool busy, int timeout_ms) {
     }
     app_setup_gate_give();
     publish(result);
+    return result;
 }

@@ -105,6 +105,28 @@ class PortalTest(unittest.TestCase):
                         HERE / "portal_join_fixture.c", "-o", folder / "join"], check=True)
         subprocess.run([folder / "join"], check=True, timeout=5)
 
+    def test_phone_join_stays_after_a_keyboard_join_that_failed(self):
+        folder = self.exe.parent
+        glue = (SRC / "muse_glue.c").read_text()
+        (folder / "keeper_under_test.c").write_text("\n".join([
+            glue[glue.index("#define CONNECT_TIMEOUT_MS"):glue.index("_Static_assert")],
+            function_source(glue, "static bool load_creds("),
+            function_source(glue, "static bool seen_in_scan_locked("),
+            function_source(glue, "static void op_wifi_set("),
+            function_source(glue, "static void set_fail("),
+            function_source(glue, "static void reload_creds("),
+            function_source(glue, "static bool save_saved("),
+            function_source(glue, "static void keeper_task("),
+        ]))
+        subprocess.run([*CC, "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function",
+                        *sanitizer_flags("-fno-sanitize-recover=all"),
+                        "-I", folder, "-I", SRC.parent / "components/muse",
+                        HERE / "portal_keeper_fixture.c", "-o", folder / "keeper"], check=True)
+        for case, what in ((0, "joined and saved"), (1, "not joined")):
+            with self.subTest(what):
+                run = subprocess.run([folder / "keeper", str(case)], capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_phone_timer_outlives_idle_menu(self):
         folder = self.exe.parent
         muse = SRC.parent / "components/muse"

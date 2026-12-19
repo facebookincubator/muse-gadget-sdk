@@ -25,6 +25,7 @@ void muse_portal_cancel(void);
 bool muse_portal_active(void);
 bool muse_portal_pending(void);
 bool muse_portal_cancelled(void);
-// Run synchronously on the Wi-Fi keeper, never the LVGL or Bluetooth task.
-void muse_portal_run(bool busy, int timeout_ms);
+// Run synchronously on the Wi-Fi keeper, never the LVGL or Bluetooth task. Returns the result it publishes:
+// PORTAL_SAVED once joined (association and DHCP) and saved.
+muse_portal_state_t muse_portal_run(bool busy, int timeout_ms);
 #endif

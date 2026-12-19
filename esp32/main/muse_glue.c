@@ -775,8 +775,14 @@ static void keeper_task(void *arg) {
 
 #if CONFIG_MUSE_WIFI_PORTAL
         if (muse_portal_pending()) {
-            muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE,
-                            CONNECT_TIMEOUT_MS);
+            uint32_t gen = s_creds_gen;
+            if (muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE,
+                                CONNECT_TIMEOUT_MS) == PORTAL_SAVED) {
+                // Joined and saved, as a join of the keeper's own (APP_WIFI_JOINED below): the network it's on is
+                // current, whatever an earlier change that never joined left behind, so it isn't dropped to rejoin.
+                set_fail("");
+                joined_gen = gen;
+            }
             reload_creds(&joined_gen);
             next_try = 0;
             s_away = false;
