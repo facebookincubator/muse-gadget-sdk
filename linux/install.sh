@@ -37,6 +37,9 @@ BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
+# Set when bluetoothd runs a configuration the installer has since changed: on
+# systemd, configure_bluez restarts it once, after main.conf and the drop-in.
+BLUEZ_RESTART=0
 RFKILL_DIR="/sys/class/rfkill"
 DOAS_CONF="/etc/doas.conf"
 OPENRC_UNIT="/etc/init.d/musegadget"
@@ -1084,6 +1087,14 @@ enable_bluez() {
     elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ] ||
            [ "$DISTRO_FAMILY" = gentoo ]; } && systemd_running; then
         say "Enabling the BlueZ service"
+        # An earlier install's drop-in can still start a bluetoothd that an
+        # upgrade has moved, which fails this start: bring it up to date first.
+        if [ -e "$BLUEZ_DROPIN" ]; then
+            disable_bluez_battery_systemd
+        fi
+        if ! systemctl is-active --quiet bluetooth.service; then
+            BLUEZ_RESTART=0   # this start runs the configuration as it is now
+        fi
         as_root systemctl enable --now bluetooth.service
     fi
 }
@@ -1279,7 +1290,7 @@ EOF
     if [ "$result" = changed ]; then
         say "Set BlueZ ExchangeMTU = 256 (backup: $BLUEZ_CONF.pre-musegadget)"
         if systemd_running; then
-            as_root systemctl restart bluetooth
+            BLUEZ_RESTART=1
         elif openrc_running; then
             as_root rc-service bluetooth restart
         elif dinit_running; then
@@ -1287,6 +1298,12 @@ EOF
         fi
     fi
     disable_bluez_battery
+    # Only once the drop-in is up to date: a restart before it could still
+    # start a bluetoothd that an upgrade has moved, and fail.
+    if [ "$BLUEZ_RESTART" = 1 ]; then
+        as_root systemctl restart bluetooth
+        BLUEZ_RESTART=0
+    fi
 }
 
 # BlueZ's battery plugin reads a connecting phone's battery level. iPhones
@@ -1302,24 +1319,38 @@ disable_bluez_battery() {
         return
     fi
     systemd_running || return 0
+    disable_bluez_battery_systemd
+}
+
+# On systemd, a drop-in replaces bluetoothd's command line with the one the
+# vendor unit and the admin's drop-ins give, plus --noplugin=battery. Sets
+# BLUEZ_RESTART when it changes; it restarts nothing itself.
+disable_bluez_battery_systemd() {
     local unit_text result
     unit_text="$(systemctl cat bluetooth.service 2>/dev/null || true)"
     result="$(as_root python3 -I - "$BLUEZ_DROPIN" "$unit_text" <<'EOF'
 import os, re, sys
 path, unit_text = sys.argv[1], sys.argv[2]
-# The last non-empty ExecStart= across the unit and its drop-ins is the one
-# systemd runs. Leave anything quoted alone rather than risk rewriting it.
+# systemctl cat starts each file with "# PATH". Our own drop-in is left out,
+# so the command comes from the vendor unit and the admin drop-ins as they are
+# now (a release upgrade can move bluetoothd), and the drop-in follows them.
+# The last non-empty ExecStart= among them is the one systemd runs. Leave
+# anything quoted alone rather than risk rewriting it.
+files = re.split(r"(?m)^(?=# /)", unit_text)
+unit_text = "".join(f for f in files if not f.startswith("# " + path + "\n"))
 lines = re.findall(r"^ExecStart=(.*)$", unit_text, re.M)
 command = next((l.strip() for l in reversed(lines) if l.strip()), "")
 if not command or any(c in command for c in "\"'\\$%;"):
     print("skipped"); sys.exit()
 args = command.split()
+needed = True
 for i, arg in enumerate(args):
     inline = arg.startswith("--noplugin=")
     if inline or (arg in ("-P", "--noplugin") and i + 1 < len(args)):
         names = arg.split("=", 1)[1] if inline else args[i + 1]
         if "battery" in names.split(","):
-            print("unchanged"); sys.exit()
+            needed = False  # off without us: a drop-in would only hide later changes
+            break
         names = names + ",battery" if names else "battery"
         if inline:
             args[i] = "--noplugin=" + names
@@ -1328,10 +1359,20 @@ for i, arg in enumerate(args):
         break
 else:
     args.append("--noplugin=battery")
+text = ("# Written by the musegadget installer: never ask phones to bond.\n"
+        "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n") if needed else None
+try:
+    old = open(path).read()
+except FileNotFoundError:
+    old = None
+if text == old:
+    print("unchanged"); sys.exit()
+if text is None:
+    os.remove(path)
+    print("removed"); sys.exit()
 os.makedirs(os.path.dirname(path), exist_ok=True)
 with open(path, "w") as f:
-    f.write("# Written by the musegadget installer: never ask phones to bond.\n"
-            "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n")
+    f.write(text)
 print("changed")
 EOF
 )"
@@ -1339,7 +1380,12 @@ EOF
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DROPIN)"
             as_root systemctl daemon-reload
-            as_root systemctl restart bluetooth
+            BLUEZ_RESTART=1
+            ;;
+        removed)
+            say "Removed $BLUEZ_DROPIN: bluetooth.service already turns off BlueZ's battery plugin"
+            as_root systemctl daemon-reload
+            BLUEZ_RESTART=1
             ;;
         skipped) say "Left BlueZ plugins as they are: could not read bluetooth.service's command line." ;;
     esac
