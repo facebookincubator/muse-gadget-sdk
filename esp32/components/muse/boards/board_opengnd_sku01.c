@@ -813,7 +813,19 @@ static void panel_sleep(bool sleep)
  * I2S_NUM_1. On the PCB, MIC1 is the primary voice mic and ADC_MIC3_P/N carries
  * RC-attenuated speaker-out hardware AEC loopback; Muse's 2-slot stereo audio
  * pipeline selects MIC1/MIC2 in I2S Philips mode and reads Slot 0 (MIC1).
+ *
+ * Speaker level: the NS4150B + S1 cavity speaker clips above roughly DAC
+ * -7.5 dBFS when preserving 400 Hz speech body. Setting pa_voltage =
+ * codec_dac_voltage = 3.3 V avoids esp_codec_dev's +3.6 dB compensation,
+ * capping volume 100 at -7.5 dB while .speaker_speech_chain (muse_spk_dsp:
+ * 400 Hz HPF + compressor + -1 dBFS look-ahead limiter) recovers clean speech
+ * loudness without clipping.
  */
+#define SPK_HW_PA_V    3.3f
+#define SPK_HW_DAC_V   3.3f
+#define SPK_VOL_TOP_DB (-7.5f)
+#define SPK_DSP_HPF_HZ 400.0f
+
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     ESP_RETURN_ON_ERROR(i2c_master_probe(s_i2c, 0x18, 50), TAG, "ES8311 probe");
@@ -863,7 +875,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
         .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
         .pa_pin = PA_EN_GPIO,
         .use_mclk = true,
-        .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
+        .hw_gain = { .pa_voltage = SPK_HW_PA_V, .codec_dac_voltage = SPK_HW_DAC_V },
     };
     const audio_codec_if_t *dac = es8311_codec_new(&dac_cfg);
     ESP_RETURN_ON_FALSE(dac, ESP_FAIL, TAG, "ES8311 not responding");
@@ -879,6 +891,14 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     esp_codec_dev_cfg_t in_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = adc, .data_if = data_if };
     *spk = esp_codec_dev_new(&out_cfg);
     *mic = esp_codec_dev_new(&in_cfg);
+    if (*spk) {
+        esp_codec_dev_vol_map_t map[2] = { { .vol = 0, .db_value = SPK_VOL_TOP_DB - 50.0f },
+                                           { .vol = 100, .db_value = SPK_VOL_TOP_DB } };
+        esp_codec_dev_vol_curve_t curve = { .vol_map = map, .count = 2 };
+        if (esp_codec_dev_set_vol_curve(*spk, &curve) != ESP_CODEC_DEV_OK) {
+            ESP_LOGW(TAG, "speaker volume curve failed");
+        }
+    }
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
@@ -1086,6 +1106,8 @@ static const muse_board_t s_board = {
     .set_brightness = set_brightness,
     .panel_sleep = panel_sleep,
     .audio_init = audio_init,
+    .speaker_speech_chain = true,   /* replies & sounds through muse_spk_dsp (SPK_VOL_TOP_DB above) */
+    .speaker_dsp_hpf_hz = SPK_DSP_HPF_HZ,
     .mic_slot = 0,
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,

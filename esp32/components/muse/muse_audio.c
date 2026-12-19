@@ -241,6 +241,9 @@ static void speech_chain_init(void)
         memset(s_chain, 0, sizeof(*s_chain));
     }
     bool on;
+    if (muse_board->speaker_dsp_hpf_hz > 0.0f) {
+        muse_spk_dsp_set_default_hpf(muse_board->speaker_dsp_hpf_hz);
+    }
     muse_spk_dsp_config(NULL, &on, NULL);
     ESP_LOGI(TAG, "speaker speech chain %s%s", on ? "on" : "off (>spk.dsp)",
              s_chain ? "" : " (no memory: the device's sounds unchained)");
