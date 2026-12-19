@@ -249,14 +249,13 @@ def test_a_subclass_runs_its_own_device_and_work_on_the_service_session(paired_d
                 }
                 message = asyncio.ensure_future(ask(path, b'{"message": "hi"}\n'))
                 request = await vm.next_frame()
-                assert (request.value.verb, request.value.path) == ("POST", "/chat/stream")
-                assert json.loads(request.value.body) == {
-                    "message": "hi", "output_modality": "text", "device_id": "gadget-000001",
-                }
+                assert (request.value.verb, request.value.path) == ("POST", "/api/gadget/chat/messages")
+                assert json.loads(request.value.body) == {"text": "hi", "output_modality": "text"}
                 await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
-                    status=200, body=b'{"message_id":"user-1"}', end_body=True,
+                    status=200, body=b'{"ok":true,"result":{"message_id":"user-1"}}', end_body=True,
                 )))
-                assert await message == {"ok": True, "status": 200, "response": {"message_id": "user-1"}}
+                assert await message == {"ok": True, "status": 200,
+                                         "response": {"ok": True, "result": {"message_id": "user-1"}}}
                 assert await ask(path, b'{"op": "muse_name"}\n') == {"ok": True, "muse_name": "Muse"}
                 lamp.stop()
 

@@ -62,7 +62,7 @@ def test_all_request_types_wait_for_lock_before_advancing_noise(monkeypatch):
                                    end=True)
                 else:
                     assert frame.stream_id == session._stream_id
-            assert paths == {"/chat/stream", "/synthetic-tts", "/synthetic-voice"}
+            assert paths == {"/api/gadget/chat/messages", "/synthetic-tts", "/synthetic-voice"}
             assert (await chat)["ok"]
             assert await tts == b"speech"
             await control
@@ -107,7 +107,7 @@ def test_cancelled_duplex_send_closes_cipher_and_fails_chat_consumer():
             with pytest.raises(ConnectionError):
                 await waiting
             with pytest.raises(ConnectionError):
-                await session.request("POST", "/voice/end-call", b"{}")
+                await session.request("POST", "/api/gadget/voice/calls/end?call_id=c", b"{}", service="gadget")
             with pytest.raises(ConnectionError):
                 await stream.send_body(b"stale")
 

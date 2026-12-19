@@ -25,9 +25,13 @@ little-endian u32:
 * VM → device: the register reply, ``link.invoke`` requests, and events such
   as ``link.unpaired``.
 
-Messages the device sends to the Muse (:meth:`LinkSession.send_chat`) go as
-separate ``POST /chat/stream`` requests on the same session, to the VM's
-daemon like every request other than the control stream.
+Everything else the device asks of the Muse goes as separate requests on the
+same session, to the Gadget API too: messages to the main chat
+(:meth:`LinkSession.send_chat`, ``POST /api/gadget/chat/messages``), its live
+events (``GET /api/gadget/chat/events``) and speech (``POST
+/api/gadget/voice/speak``). The Gadget API serves only the owner's main chat,
+so a side chat (a ``session_id``) still goes to the VM's daemon, at
+``/chat/stream`` and ``/chat/subscribe``.
 """
 
 from __future__ import annotations
@@ -56,11 +60,20 @@ from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, StreamingR
 log = logging.getLogger(__name__)
 
 NOISE_PATH = "/v1/noise"
+# The Gadget API's Noise service (SERVICE_GADGET), which serves every /api/gadget/ path.
+GADGET_SERVICE = "gadget"
 CONTROL_PATH = "/api/gadget/control"
-CONTROL_SERVICE = "gadget"
-CHAT_PATH = "/chat/stream"
+CONTROL_SERVICE = GADGET_SERVICE
 # The Gadget API's discovery call, which carries the Muse's name.
 GADGET_ME_PATH = "/api/gadget/me"
+CHAT_MESSAGES_PATH = "/api/gadget/chat/messages"
+CHAT_EVENTS_PATH = "/api/gadget/chat/events"
+SPEAK_PATH = "/api/gadget/voice/speak"
+# A side chat's turns and events, on the daemon (SERVICE_DAEMON): the Gadget API has no side chats.
+SIDE_CHAT_PATH = "/chat/stream"
+SIDE_CHAT_EVENTS_PATH = "/chat/subscribe"
+# What speak() can ask for, and the content type each comes as.
+SPEECH_FORMATS = {"mp3": "audio/mpeg", "pcm16": "audio/L16;rate=24000;channels=1"}
 APP_ID = "musegadget"
 REQUEST_TIMEOUT_S = 60
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -219,6 +232,64 @@ def noise_url(noise_host: str, vm_id: str, app_id: str | None = None) -> str:
 class SideChat:
     session_id: str
     exists: bool    # False: Muse has no chat with this ID yet; the first send_chat to it creates it
+
+
+# The event types of the Gadget API's main chat stream, besides its opening "subscribed".
+GADGET_CHAT_EVENTS = ("delta.message_start", "delta.text_append", "delta.message_done",
+                      "message.assistant", "agent.status", "task.status")
+
+
+def gadget_chat_event(record: dict) -> dict | None:
+    """One record of ``GET /api/gadget/chat/events`` as the chat event ``subscribe_chat`` yields, or None.
+
+    The Gadget API writes each event as one flat record, ``{"event": ..., "seq": ..., <its fields>}``. A side
+    chat's events (and ``MuseTurn``) carry the fields in a ``payload``, so they go there. ``message.assistant``'s
+    ``text`` is the message as the owner's apps show it: the ``display_text`` a side chat's row carries.
+    """
+    name = record.get("event")
+    if name not in GADGET_CHAT_EVENTS:
+        return None
+    payload = {key: value for key, value in record.items() if key not in ("event", "seq")}
+    if name == "message.assistant":
+        payload["display_text"] = payload.pop("text", None)
+    event = {"type": "event", "event": name, "payload": payload}
+    if "seq" in record:
+        event["seq"] = record["seq"]
+    return event
+
+
+class _ChatLines:
+    """Splits a chat event stream into its lines, each at most ``MAX_CHAT_EVENT_BYTES``."""
+
+    def __init__(self) -> None:
+        self._buffered = bytearray()
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        lines = []
+        for part in chunk.splitlines(keepends=True):
+            self._buffered += part
+            if len(self._buffered) > MAX_CHAT_EVENT_BYTES:
+                raise ValueError("Muse chat event exceeds 256 KiB")
+            if self._buffered.endswith(b"\n"):
+                lines.append(bytes(self._buffered))
+                self._buffered.clear()
+        return lines
+
+    def rest(self) -> list[bytes]:
+        """A last line the stream ended without its newline, if any."""
+        rest, self._buffered = bytes(self._buffered), bytearray()
+        return [rest] if rest else []
+
+
+def _json_object(raw: bytes) -> dict | None:
+    if not raw.strip():
+        return None
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):  # malformed, overdeep, or non-UTF-8 JSON
+        log.warning("dropping malformed chat event (%d bytes)", len(raw))
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def check_image(image_bytes: bytes, mime_type: str) -> None:
@@ -426,41 +497,29 @@ class LinkSession:
 
     async def send_chat(
         self, message: str, session_id: str | None = None, *, output_modality: str = "text",
-        device: str | None = None,
     ) -> dict:
-        """Post a user message to the Muse as coming from this device.
+        """Post a user message to the Muse from this device.
 
-        Sent on this session, so the VM attributes the turn to the device
-        registered on it (``device_id``) and routes any follow-up device
-        commands back here. ``session_id`` targets a side chat; an id the Muse
-        has not seen before starts a new one. Without it the message goes to
-        the main chat. Pass ``output_modality="voice"`` to get a reply that
-        ``stream_tts`` can speak. For dictation, ``device="mcu-wearable"`` asks
-        Muse for short plain sentences without changing the output modality
-        or this session's device identity.
+        Without ``session_id`` it goes to the owner's main chat through the
+        Gadget API, which takes the device's identity from the connection.
+        ``session_id`` targets a side chat instead; an id the Muse has not
+        seen before starts a new one. Pass ``output_modality="voice"`` to ask
+        for a reply written to be spoken.
         """
-        request_body = {
-            "message": message,
-            "output_modality": output_modality,
-            "device_id": self._device.node_id,
-        }
         if session_id:
-            request_body["session_id"] = session_id
-        if device is not None:
-            request_body["device"] = device
-        return await self._post_chat(request_body)
+            return await self._post_side_chat({
+                "message": message, "output_modality": output_modality, "session_id": session_id,
+            })
+        return await self._post_turn({"text": message, "output_modality": output_modality})
 
     async def send_voice(
         self, wav_bytes: bytes, session_id: str | None = None, *, message: str = "",
-        output_modality: str | None = None, device: str | None = None,
+        output_modality: str | None = None,
     ) -> dict:
         """Post a WAV voice note, optionally including instructions in ``message``.
 
-        Muse reads only the items of a request that has any, so the text goes
-        first as its own item. Muse chooses its usual reply format unless
-        ``output_modality`` is set. Its TTS endpoint requires a voice-modality
-        assistant reply. Pass ``device="mcu-wearable"`` to ask for short plain
-        sentences, independently of the output modality and device identity.
+        The text reaches Muse first, then the note. Muse chooses its usual
+        reply format unless ``output_modality`` is set.
         """
         if not wav_bytes or len(wav_bytes) > MAX_VOICE_BYTES:
             raise ValueError("voice note must contain at most 2 MiB of WAV audio")
@@ -468,19 +527,7 @@ class LinkSession:
             "type": "file", "mime_type": "audio/wav", "filename": "voice_note.wav",
             "data_base64": base64.b64encode(wav_bytes).decode("ascii"),
         }
-        text = [{"type": "text", "text": message}] if message.strip() else []
-        request_body = {
-            "message": message,
-            "device_id": self._device.node_id,
-            "items": text + [voice],
-        }
-        if session_id:
-            request_body["session_id"] = session_id
-        if output_modality is not None:
-            request_body["output_modality"] = output_modality
-        if device is not None:
-            request_body["device"] = device
-        return await self._post_chat(request_body)
+        return await self._post_with_items(message, voice, session_id, output_modality)
 
     async def send_image(
         self, image_bytes: bytes, mime_type: str, session_id: str | None = None, *,
@@ -489,8 +536,7 @@ class LinkSession:
         """Post a picture for Muse to look at, with ``message`` as its text.
 
         ``mime_type`` must be one of ``IMAGE_MIME_TYPES`` and the picture at
-        most 2 MiB. Muse reads only the items of a request that has any, so
-        the text goes first as its own item.
+        most 2 MiB. The text reaches Muse first, then the picture.
         """
         check_image(image_bytes, mime_type)
         image = {
@@ -499,16 +545,25 @@ class LinkSession:
         }
         if filename:
             image["filename"] = filename
-        text = [{"type": "text", "text": message}] if message.strip() else []
-        request_body = {
-            "message": message,
-            "output_modality": output_modality,
-            "device_id": self._device.node_id,
-            "items": text + [image],
-        }
+        return await self._post_with_items(message, image, session_id, output_modality)
+
+    async def _post_with_items(self, message: str, item: dict, session_id: str | None,
+                               output_modality: str | None) -> dict:
+        """Post ``message`` with one voice note or picture, to the main chat or the side chat ``session_id``."""
         if session_id:
-            request_body["session_id"] = session_id
-        return await self._post_chat(request_body)
+            # The daemon reads only the items of a request that has any, so the text goes first as its own item.
+            text = [{"type": "text", "text": message}] if message.strip() else []
+            request_body = {"message": message, "items": text + [item], "session_id": session_id}
+            if output_modality is not None:
+                request_body["output_modality"] = output_modality
+            return await self._post_side_chat(request_body)
+        # The Gadget API puts a turn's text before its items itself.
+        request_body = {"items": [item]}
+        if message.strip():
+            request_body["text"] = message
+        if output_modality is not None:
+            request_body["output_modality"] = output_modality
+        return await self._post_turn(request_body)
 
     @staticmethod
     def _http_headers(headers: Sequence[Header] = ()) -> list[Header]:
@@ -518,13 +573,21 @@ class LinkSession:
             Header("x-app-id", APP_ID),
         ]
 
-    async def _post_chat(self, request_body: dict) -> dict:
+    async def _post_turn(self, request_body: dict) -> dict:
+        """``POST /api/gadget/chat/messages``: one turn on the main chat. Its result names the turn's ``message_id``."""
+        return await self._post_json(CHAT_MESSAGES_PATH, request_body, GADGET_SERVICE)
+
+    async def _post_side_chat(self, request_body: dict) -> dict:
+        """``POST /chat/stream`` on the daemon, for a side chat; it names this device (``device_id``) itself."""
+        return await self._post_json(SIDE_CHAT_PATH, {**request_body, "device_id": self._device.node_id}, "daemon")
+
+    async def _post_json(self, path: str, request_body: dict, service: str) -> dict:
         if not self._running:
             raise ConnectionError("Muse session is not connected")
         return await self._request(
-            "POST", CHAT_PATH, json.dumps(request_body).encode(),
+            "POST", path, json.dumps(request_body).encode(),
             headers=self._http_headers([Header("Content-Type", "application/json")]),
-            timeout=REQUEST_TIMEOUT_S, finish_sends=True,
+            timeout=REQUEST_TIMEOUT_S, finish_sends=True, service=service,
         )
 
     async def request(self, method: str, path: str, body: bytes = b"", *,
@@ -532,8 +595,8 @@ class LinkSession:
                       service: str = "daemon") -> dict:
         """Buffered request for small JSON replies, including call cleanup.
 
-        ``service`` names the VM backend: ``"daemon"``, or ``"gadget"`` for the
-        Gadget API under ``/api/gadget/``.
+        ``service`` names the VM backend: ``"daemon"``, or ``"gadget"``
+        (``GADGET_SERVICE``) for the Gadget API under ``/api/gadget/``.
         """
         return await self._request(method, path, body, headers=headers, timeout=timeout,
                                    service=service)
@@ -546,7 +609,7 @@ class LinkSession:
         """
         try:
             reply = await self.request("GET", GADGET_ME_PATH, headers=self._http_headers(),
-                                       service="gadget")
+                                       service=GADGET_SERVICE)
         except Exception as exc:
             log.warning("could not read the Muse's name: %s", type(exc).__name__)
             return
@@ -616,24 +679,25 @@ class LinkSession:
     @asynccontextmanager
     async def stream_http(
         self, method: str, path: str, body: bytes = b"", *, headers: Sequence[Header] = (),
-        max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES,
+        max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES, service: str = "daemon",
     ) -> AsyncIterator[HttpStream]:
         """Open a bounded HTTP response stream; closing it cancels its request.
 
         The response status and headers are available on entry. Consumers
         iterate byte chunks without holding up the control stream. Pending
         chunks coalesce into 16 KiB buffers. A consumer that exceeds its byte
-        budget fails independently; the default budget is 1 MiB.
+        budget fails independently; the default budget is 1 MiB. ``service``
+        names the VM backend, as for ``request``.
         """
         if not self._running:
             raise ConnectionError("Muse session is not connected")
-        stream = HttpStream(max_buffer_bytes)
+        stream = HttpStream(max_buffer_bytes, service)
         stream_id = None
 
         def encrypt():
             nonlocal stream_id
             encrypted = self._transport.encrypt_http_request(
-                method, path, body, headers=self._http_headers(headers),
+                method, path, body, service=service, headers=self._http_headers(headers),
             )
             stream_id = encrypted.stream_id
             self._streams[stream_id] = stream
@@ -648,7 +712,7 @@ class LinkSession:
                 self._streams.pop(stream_id, None)
                 if not stream.ended and not stream.reset_requested:
                     stream.reset_requested = True
-                    await self._reset_stream(stream_id)
+                    await self._reset_stream(stream_id, service)
             stream.close()
 
     async def open_side_chat(self, session_id: str) -> SideChat:
@@ -657,7 +721,7 @@ class LinkSession:
         Raises :class:`HttpStreamError` when Muse answers with anything but
         success or 404.
         """
-        path = "/chat/subscribe"
+        path = SIDE_CHAT_EVENTS_PATH
         body = json.dumps({"session_id": session_id}).encode()
         async with self.stream_http("POST", path, body, headers=[
             Header("Content-Type", "application/json"), Header("Accept", "application/x-ndjson"),
@@ -673,90 +737,101 @@ class LinkSession:
     async def subscribe_chat(
         self, session_id: str | None = None, *, opened: asyncio.Event | None = None,
     ) -> AsyncIterator[dict]:
-        """Yield Muse chat events from its NDJSON subscription.
+        """Yield Muse chat events, each a dict with ``type: "event"``, ``event``, ``payload`` and ``seq``.
 
-        ``opened`` is set once Muse accepts this subscription, so events from
-        then on reach it.
+        The main chat's come from the Gadget API (``GET
+        /api/gadget/chat/events``), as :func:`gadget_chat_event` reads them;
+        a side chat's from the daemon's ``POST /chat/subscribe``, as they
+        are. ``opened`` is set once Muse accepts this subscription, so events
+        from then on reach it.
         """
-        body = json.dumps({"session_id": session_id} if session_id else {}).encode()
-        path = "/chat/subscribe"
-        async with self.stream_http("POST", path, body, headers=[
-            Header("Content-Type", "application/json"), Header("Accept", "application/x-ndjson"),
-        ]) as stream:
+        if session_id:
+            path, method, service = SIDE_CHAT_EVENTS_PATH, "POST", "daemon"
+            body = json.dumps({"session_id": session_id}).encode()
+            headers = [Header("Content-Type", "application/json"), Header("Accept", "application/x-ndjson")]
+        else:
+            path, method, service, body = CHAT_EVENTS_PATH, "GET", GADGET_SERVICE, b""
+            headers = [Header("Accept", "application/x-ndjson")]
+        async with self.stream_http(method, path, body, headers=headers, service=service) as stream:
             if not 200 <= stream.status < 300:
                 raise HttpStreamError(stream.status, path)
-            self.chat_subscribed.set()
-            if opened is not None:
-                opened.set()
+            if session_id:
+                self._chat_opened(opened)   # the daemon's stream is live once it answers
             try:
-                buffered = bytearray()
+                lines = _ChatLines()
                 async for chunk in stream:
-                    for part in chunk.splitlines(keepends=True):
-                        buffered += part
-                        if len(buffered) > MAX_CHAT_EVENT_BYTES:
-                            raise ValueError("Muse chat event exceeds 256 KiB")
-                        if not buffered.endswith(b"\n"):
-                            continue
-                        event = self._chat_event(bytes(buffered))
-                        buffered.clear()
+                    for line in lines.feed(chunk):
+                        event = self._chat_event(line, session_id, opened)
                         if event is not None:
                             yield event
-                if buffered:
-                    event = self._chat_event(bytes(buffered))
+                for line in lines.rest():
+                    event = self._chat_event(line, session_id, opened)
                     if event is not None:
                         yield event
             finally:
                 self.chat_subscribed.clear()
 
-    @staticmethod
-    def _chat_event(raw: bytes) -> dict | None:
-        if not raw.strip():
+    def _chat_event(self, line: bytes, session_id: str | None, opened: asyncio.Event | None) -> dict | None:
+        """The chat event one line of ``subscribe_chat``'s stream carries, if any."""
+        record = _json_object(line)
+        if record is None:
             return None
-        try:
-            event = json.loads(raw)
-        except (ValueError, RecursionError):  # malformed, overdeep, or non-UTF-8 JSON
-            log.warning("dropping malformed chat event (%d bytes)", len(raw))
+        if session_id:
+            return record if record.get("type") == "event" else None
+        if record.get("event") == "subscribed":
+            # The Gadget API writes this first, once the subscription is live.
+            self._chat_opened(opened)
             return None
-        return event if isinstance(event, dict) and event.get("type") == "event" else None
+        return gadget_chat_event(record)
 
-    async def stream_tts(self, message_id: str) -> AsyncIterator[bytes]:
-        """Yield MP3 for a voice-modality assistant reply, with the legacy fallback."""
-        encoded_id = quote(message_id, safe=_URI_COMPONENT_SAFE)
-        for prefix in ("/api/voice/tts-stream", "/voice/tts-stream"):
-            path = f"{prefix}?message_id={encoded_id}"
-            async with self.stream_http("GET", path, headers=[Header("Accept", "audio/mpeg")],
-                                        max_buffer_bytes=MAX_TTS_BUFFER_BYTES) as stream:
-                if stream.status == 404 and prefix == "/api/voice/tts-stream":
-                    continue
-                if not 200 <= stream.status < 300:
-                    raise HttpStreamError(stream.status, prefix)
-                async for chunk in stream:
-                    yield chunk
-                return
+    def _chat_opened(self, opened: asyncio.Event | None) -> None:
+        self.chat_subscribed.set()
+        if opened is not None:
+            opened.set()
 
-    async def _reset_stream(self, stream_id: int) -> None:
+    async def speak(self, text: str, *, audio_format: str = "mp3") -> AsyncIterator[bytes]:
+        """Yield ``text`` spoken in the Muse's voice, as Muse produces it.
+
+        ``audio_format`` is ``"mp3"`` or ``"pcm16"`` (16-bit mono PCM at
+        24 kHz, as voice calls play it). The text goes to no chat and never
+        reaches the agent: to speak a reply, pass its text.
+        """
+        if audio_format not in SPEECH_FORMATS:
+            raise ValueError("audio_format must be mp3 or pcm16")
+        body = json.dumps({"text": text, "format": audio_format, "stream": True}).encode()
+        async with self.stream_http("POST", SPEAK_PATH, body, headers=[
+            Header("Content-Type", "application/json"), Header("Accept", SPEECH_FORMATS[audio_format]),
+        ], max_buffer_bytes=MAX_TTS_BUFFER_BYTES, service=GADGET_SERVICE) as stream:
+            if not 200 <= stream.status < 300:
+                raise HttpStreamError(stream.status, SPEAK_PATH)
+            async for chunk in stream:
+                yield chunk
+
+    async def _reset_stream(self, stream_id: int, service: str) -> None:
         if not self._running:
             return
         try:
             await self._send_complete(
-                lambda: self._transport.encrypt_reset(stream_id, reason="consumer closed"),
+                lambda: self._transport.encrypt_reset(stream_id, service=service, reason="consumer closed"),
             )
         except Exception:
             log.debug("could not cancel closed Muse stream", exc_info=True)
 
     async def stream_request(self, method: str, path: str, *, headers=None,
                              max_buffer_bytes: int = MAX_BUFFER_BYTES,
-                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS) -> StreamingRequest:
+                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS,
+                             service: str = "daemon") -> StreamingRequest:
+        """Open a request whose body stays open; ``service`` names the VM backend, as for ``request``."""
         if max_buffer_bytes < 1 or max_buffer_chunks < 1:
             raise ValueError("stream limits must be positive")
         stream = None
 
         def encrypt():
             nonlocal stream
-            encrypted = self._transport.start_stream_request(method, path, headers=headers)
+            encrypted = self._transport.start_stream_request(method, path, service=service, headers=headers)
             stream = StreamingRequest(self, encrypted.stream_id,
                                       max_buffer_bytes=max_buffer_bytes,
-                                      max_buffer_chunks=max_buffer_chunks)
+                                      max_buffer_chunks=max_buffer_chunks, service=service)
             self._requests[encrypted.stream_id] = stream
             return encrypted
 
@@ -865,7 +940,7 @@ class LinkSession:
                 if stream is not None:
                     if not stream.on_frame(frame):
                         stream.reset_requested = True
-                        task = asyncio.ensure_future(self._reset_stream(frame.stream_id))
+                        task = asyncio.ensure_future(self._reset_stream(frame.stream_id, stream.service))
                         self._tasks.add(task)
                         task.add_done_callback(self._tasks.discard)
                 else:
@@ -1033,8 +1108,9 @@ def acknowledgement(result: dict) -> dict:
 class HttpStream:
     """Response headers and bounded byte chunks dispatched by the reader."""
 
-    def __init__(self, max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES) -> None:
+    def __init__(self, max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES, service: str = "daemon") -> None:
         self.ready = asyncio.get_running_loop().create_future()
+        self.service = service   # the Noise service its request addressed, which a reset must name too
         self.status = 0
         self.headers: list[Header] = []
         self.ended = False

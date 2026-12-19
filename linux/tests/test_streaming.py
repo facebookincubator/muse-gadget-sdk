@@ -20,6 +20,7 @@ import pytest
 
 from musegadget.link_client import LinkSession, noise_url, validate_app_id
 from musegadget.noise import ApplicationResponse, BodyChunk, Reset, ServiceFrame
+from musegadget.noise.envelope import ServiceType
 from musegadget.streaming import HTTPStatusError, read_ndjson
 from test_link_client import DEVICE, FakeVm, Pipe
 
@@ -90,6 +91,33 @@ def test_duplex_fragmented_ndjson_and_independent_upload_eof():
                 with pytest.raises(StopAsyncIteration):
                     await records.__anext__()
             assert not session._requests
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("service, expected", [
+    ("daemon", ServiceType.SERVICE_DAEMON), ("gadget", ServiceType.SERVICE_GADGET),
+])
+def test_every_frame_of_a_stream_names_the_service_its_request_did(service, expected):
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            stream = await session.stream_request("POST", "/synthetic", service=service)
+            await stream.send_body(b"hello\n")
+            await stream.half_close()
+            await stream.aclose()
+            frames = [await vm.next_request() for _ in range(4)]
+            assert [frame.kind for _, frame in frames] == ["request", "body_chunk", "body_chunk", "reset"]
+            assert {service for service, _ in frames} == {expected}
+
+            async def download():
+                async with session.stream_http("GET", "/synthetic-download", service=service):
+                    pass   # closed before the response ends: reset
+
+            downloading = asyncio.create_task(download())
+            got, request = await vm.next_request()
+            await response(vm, request.stream_id)
+            await downloading
+            reset = await vm.next_request()
+            assert (got, reset[0], reset[1].kind) == (expected, expected, "reset")
     asyncio.run(scenario())
 
 

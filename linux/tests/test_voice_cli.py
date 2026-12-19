@@ -52,17 +52,17 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
         async def serve():
             await vm.handshake()
             media = await vm.next_frame()
-            assert media.value.path.startswith("/voice/realtime?")
+            assert media.value.path.startswith("/api/gadget/voice/calls?")
             assert self._register_device is False
             start = json.loads((await vm.next_frame()).value.data)
             assert json.loads((await vm.next_frame()).value.data)["type"] == "hatch.voice.capability.offer"
-            assert start["device_id"] == ident.for_pairing(pairing).node_id
+            assert "device_id" not in start   # the Gadget API takes the device from the connection
             await response(vm, media.stream_id, line({"type": "hatch.voice.session",
                            "call_id": start["call_id"], "session_id": "synthetic-session"}))
             assert json.loads((await vm.next_frame()).value.data)["type"] == "input_audio_buffer.append"
             await chunk(vm, media.stream_id, line(cavd()), end=True)
             end = await vm.next_frame()
-            assert end.value.path == "/voice/end-call"
+            assert end.value.path == "/api/gadget/voice/calls/end?call_id=" + start["call_id"]
             await response(vm, end.stream_id, b'{"ok":true,"result":{"ok":true}}', end=True)
             assert (await vm.next_frame()).value.end_body
 
@@ -143,7 +143,17 @@ def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatc
     assert guards and guards[0] is not None and not guards[0]()
     # One frame may have been on its way when the unpair landed; nothing after it, and never the end-call.
     assert len(after) <= 1, [getattr(f.value, "path", None) for f in after]
-    assert not any(getattr(f.value, "path", "") == "/voice/end-call" for f in after)
+    assert not any(getattr(f.value, "path", "").startswith("/api/gadget/voice/calls/end") for f in after)
+
+
+def test_a_voice_call_takes_no_thread(tmp_path, monkeypatch, capsys):
+    # A Gadget API voice call always joins the main chat; only a video call can name a thread.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--thread-id", "t1", "--live"]) == 2
+    assert "--thread-id is only available for video calls" in capsys.readouterr().err
+    assert not fetched
 
 
 def test_cli_refuses_a_pairing_without_a_node_id(tmp_path, monkeypatch, capsys):

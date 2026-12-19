@@ -26,7 +26,7 @@ from test_voice_call import FIXTURE, Output, TONE, cavd, hangup, line, next_even
 
 async def initial_media(vm, event):
     request = await vm.next_frame()
-    assert request.value.path.startswith("/voice/realtime?")
+    assert request.value.path.startswith("/api/gadget/voice/calls?")
     start = json.loads((await vm.next_frame()).value.data)
     assert (await next_event(vm))["type"] == "hatch.voice.capability.offer"
     raw = line(event)
@@ -67,7 +67,7 @@ def test_fragmented_zero_keepalive_before_ready_does_not_activate_audio(monkeypa
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.2)
+            call = voice.VoiceCall(session, cleanup_timeout=0.2)
             activity = call._activity
             task = asyncio.create_task(call.run(microphone(), output))
             try:
@@ -104,7 +104,7 @@ def test_startup_keepalives_do_not_renew_deadlines(monkeypatch, deadline):
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="gadget-synthetic", ready_timeout=35,
+            call = voice.VoiceCall(session, ready_timeout=35,
                                   overall_timeout=30 if deadline == "overall" else 300)
             task = asyncio.create_task(call.run(microphone(), output))
             media, start = await initial_media(vm, cavd(b"\0" * voice.FRAME_BYTES))
@@ -115,7 +115,7 @@ def test_startup_keepalives_do_not_renew_deadlines(monkeypatch, deadline):
             await chunk(vm, media, line(cavd(b"\0" * voice.FRAME_BYTES)))
             await asyncio.wait_for(validated.wait(), 1)
             assert call._activity == 1000.0 and call._ready_deadline == original_deadline
-            await asyncio.wait_for(hangup(vm, media, start, expect_thread=False), 1)
+            await asyncio.wait_for(hangup(vm, media, start), 1)
             if deadline == "ready":
                 with pytest.raises(asyncio.TimeoutError):
                     await task
@@ -136,7 +136,7 @@ def test_startup_silence_exception_does_not_weaken_validation(failure):
 
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = voice.VoiceCall(session, device_id="gadget-synthetic")
+            call = voice.VoiceCall(session)
             task = asyncio.create_task(call.run(microphone(), output))
             event = cavd(TONE if failure == "nonzero" else b"\0" * voice.FRAME_BYTES)
             if failure == "bad-base64":
@@ -148,7 +148,7 @@ def test_startup_silence_exception_does_not_weaken_validation(failure):
             media, start = await initial_media(vm, event)
             if failure == "identity":
                 await chunk(vm, media, line(ready_event("not-the-admitted-call")))
-            await asyncio.wait_for(hangup(vm, media, start, expect_thread=False), 1)
+            await asyncio.wait_for(hangup(vm, media, start), 1)
             with pytest.raises(ValueError):
                 await task
             assert not call.ready.is_set() and not source_requested.is_set() and not output.pcm

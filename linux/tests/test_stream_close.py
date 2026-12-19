@@ -38,7 +38,7 @@ async def cancelled(task):
 async def healthy_chat(session, vm):
     task = asyncio.create_task(session.send_chat("still connected"))
     frame = await vm.next_frame()
-    assert frame.kind == "request" and frame.value.path == "/chat/stream"
+    assert frame.kind == "request" and frame.value.path == "/api/gadget/chat/messages"
     await response(vm, frame.stream_id, b"{}", end=True)
     assert (await task)["ok"]
     assert not session._closed

@@ -94,13 +94,17 @@ class FakeVm:
                 request = decode_service_request(assembled)
                 return request.service, decode_service_frame(request.payload)
 
-    async def next_frame(self) -> ServiceFrame:
+    async def next_served(self) -> tuple[ServiceType, ServiceFrame]:
+        """The next frame the device sent, with its service, once GET /api/gadget/me is answered."""
         while True:
-            _, frame = await self.next_request()
+            service, frame = await self.next_request()
             if frame.kind == "request" and frame.value.path == "/api/gadget/me":
                 await self.answer_me(frame)
                 continue
-            return frame
+            return service, frame
+
+    async def next_frame(self) -> ServiceFrame:
+        return (await self.next_served())[1]
 
     async def answer_me(self, request: ServiceFrame, status: int = 200) -> None:
         body = json.dumps({"ok": True, "result": {
@@ -341,17 +345,19 @@ def test_chat_events_the_parser_rejects_are_dropped_and_the_subscription_continu
         # Over Python's integer digit limit: ValueError, not JSONDecodeError.
         b'{"type":"ack","n":' + b'1' * 5000 + b'}\n',
     ]
-    events = [{"type": "event", "seq": seq, "event": "delta.text_append",
-               "payload": {"text": "ok"}} for seq in (1, 2)]
+    records = [{"event": "delta.text_append", "seq": seq, "message_id": "r1", "text": "ok"} for seq in (1, 2)]
+    events = [{"type": "event", "event": "delta.text_append", "seq": seq,
+               "payload": {"message_id": "r1", "text": "ok"}} for seq in (1, 2)]
 
     async def scenario():
         session, vm, stop, task = await registered_session()
         subscription = session.subscribe_chat()
         first = asyncio.ensure_future(subscription.__anext__())
         request = await vm.next_frame()
-        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(status=200)))
-        for raw, event in zip(rejected, events):
-            data = raw + json.dumps(event).encode() + b"\n"
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b'{"event":"subscribed"}\n')))
+        for raw, record in zip(rejected, records):
+            data = raw + json.dumps(record).encode() + b"\n"
             for offset in range(0, len(data), 32768):
                 await vm.send_frame(ServiceFrame.body_chunk(request.stream_id, BodyChunk(
                     data=data[offset:offset + 32768],
@@ -463,6 +469,28 @@ def test_send_chat_posts_a_device_attributed_message_on_the_same_session():
     asyncio.run(scenario())
 
 
+def test_send_chat_posts_a_turn_to_the_main_chat_on_the_gadget_api():
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        reply = asyncio.ensure_future(session.send_chat("porch light on"))
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_GADGET
+        assert (request.kind, request.value.verb, request.value.path, request.value.end_body) == (
+            "request", "POST", "/api/gadget/chat/messages", True)
+        # Only the turn's own fields: the Gadget API names the device from the connection.
+        assert json.loads(request.value.body) == {"text": "porch light on", "output_modality": "text"}
+        headers = {h.key.lower(): h.value for h in request.value.headers}
+        assert headers["content-type"] == "application/json"
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b'{"ok":true,"result":{"message_id":"u1"}}', end_body=True)))
+        result = await asyncio.wait_for(reply, 2)
+        assert acknowledgement(result) == {"ok": True, "result": {"message_id": "u1"}}
+        stop.set()
+        await task
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
 def test_a_send_waiting_for_the_lock_goes_nowhere_once_its_guard_says_no():
     # Service's pairing check (owner_guard): a message queued behind another send while the pairing changed is never
     # encrypted, so nothing reaches the old owner's Muse, and it uses no nonce: the next send decrypts.
@@ -486,7 +514,7 @@ def test_a_send_waiting_for_the_lock_goes_nowhere_once_its_guard_says_no():
         allowed[0] = True
         reply = asyncio.ensure_future(session.send_chat("next"))
         request = await asyncio.wait_for(vm.next_frame(), 2)
-        assert json.loads(request.value.body)["message"] == "next"
+        assert json.loads(request.value.body)["text"] == "next"
         await vm.send_frame(ServiceFrame.response(
             request.stream_id, ApplicationResponse(status=200, body=b"{}", end_body=True),
         ))
@@ -904,6 +932,26 @@ def test_largest_image_uploads_in_chunks_as_an_image_item_after_its_text():
     asyncio.run(asyncio.wait_for(scenario(), 30))
 
 
+def test_an_image_for_the_main_chat_goes_to_the_gadget_api_after_its_text():
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        reply = asyncio.ensure_future(session.send_image(
+            b"GIF89a", "image/gif", message="who is it?", filename="porch.gif"))
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_GADGET and request.value.path == "/api/gadget/chat/messages"
+        assert json.loads(request.value.body) == {
+            "text": "who is it?", "output_modality": "text",
+            "items": [{"type": "image", "mime_type": "image/gif", "filename": "porch.gif",
+                       "data_base64": base64.b64encode(b"GIF89a").decode()}]}
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b"{}", end_body=True)))
+        assert (await reply)["ok"]
+        stop.set()
+        await task
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
 def test_send_image_refuses_oversized_or_non_image_input_before_sending():
     async def scenario():
         session, vm, stop, task = await registered_session()
@@ -982,21 +1030,45 @@ def test_twenty_second_voice_note_uploads_in_bounded_chunks():
     asyncio.run(bounded_scenario(scenario()))
 
 
+VOICE_NOTE = {"type": "file", "mime_type": "audio/wav", "filename": "voice_note.wav", "data_base64": "V0FW"}
+
+
+@pytest.mark.parametrize("message, text", [
+    ("what did I just say?", {"text": "what did I just say?"}),
+    ("", {}),
+    ("  \n", {}),
+], ids=["with_message", "without_message", "blank_message"])
+def test_voice_note_on_the_main_chat_sends_its_message_as_the_turns_text(message, text):
+    # The Gadget API puts a turn's text before its items itself.
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        reply = asyncio.ensure_future(session.send_voice(b"WAV", message=message))
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_GADGET and request.value.path == "/api/gadget/chat/messages"
+        assert json.loads(request.value.body) == {**text, "items": [VOICE_NOTE]}
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b"{}", end_body=True)))
+        assert (await reply)["ok"]
+        stop.set()
+        await task
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
 @pytest.mark.parametrize("message, items", [
     ("what did I just say?", [{"type": "text", "text": "what did I just say?"}]),
     ("", []),
     ("  \n", []),
 ], ids=["with_message", "without_message", "blank_message"])
-def test_voice_note_sends_its_message_as_a_text_item_before_the_audio(message, items):
+def test_voice_note_on_a_side_chat_sends_its_message_as_a_text_item_before_the_audio(message, items):
     async def scenario():
         session, vm, stop, task = await registered_session()
-        reply = asyncio.ensure_future(session.send_voice(b"WAV", message=message))
-        request = await vm.next_frame()
+        reply = asyncio.ensure_future(session.send_voice(b"WAV", "side-1", message=message))
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_DAEMON and request.value.path == "/chat/stream"
         uploaded = json.loads(request.value.body)
         assert uploaded["message"] == message
-        assert uploaded["items"] == items + [
-            {"type": "file", "mime_type": "audio/wav", "filename": "voice_note.wav",
-             "data_base64": "V0FW"}]
+        assert uploaded["items"] == items + [VOICE_NOTE]
         await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
             status=200, body=b"{}", end_body=True)))
         assert (await reply)["ok"]
@@ -1008,7 +1080,7 @@ def test_voice_note_sends_its_message_as_a_text_item_before_the_audio(message, i
 
 @pytest.mark.parametrize("send, body", [
     (lambda session: session.send_chat("Hello", output_modality="voice"),
-     {"message": "Hello", "device_id": "gadget-abcdef", "output_modality": "voice"}),
+     {"text": "Hello", "output_modality": "voice"}),
     (lambda session: session.send_voice(
         b"WAV", "existing-chat", message="Use concise robot replies.", output_modality="voice"),
      {"message": "Use concise robot replies.", "device_id": "gadget-abcdef",
@@ -1068,23 +1140,73 @@ def test_subscription_ready_on_headers_and_parses_split_utf8_events():
     asyncio.run(bounded_scenario(scenario()))
 
 
-def test_tts_yields_before_the_response_finishes_and_escapes_message_id():
+def test_main_chat_events_come_from_the_gadget_api_in_the_side_chat_form():
     async def scenario():
         session, vm, stop, task = await registered_session()
-        speech = session.stream_tts("reply 1&x")
-        first = asyncio.ensure_future(speech.__anext__())
-        request = await vm.next_frame()
-        assert request.value.path == "/api/voice/tts-stream?message_id=reply%201%26x"
-        assert {h.key.lower(): h.value for h in request.value.headers}["accept"] == "audio/mpeg"
+        opened = asyncio.Event()
+        subscription = session.subscribe_chat(opened=opened)
+        first = asyncio.ensure_future(subscription.__anext__())
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_GADGET
+        assert (request.value.verb, request.value.path, request.value.body, request.value.end_body) == (
+            "GET", "/api/gadget/chat/events", b"", True)
         await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
-            status=200, body=b"first MP3 chunk", end_body=False,
+            status=200, headers=[Header("Content-Type", "application/x-ndjson")], end_body=False)))
+        await asyncio.sleep(0.05)
+        # Live only once its first record says so.
+        assert not opened.is_set() and not session.chat_subscribed.is_set()
+        records = [
+            {"event": "subscribed"},
+            {"event": "delta.message_start", "seq": 4, "message_id": "r1", "reply_to_message_id": "u1"},
+            {"event": "some.future_event", "seq": 5},
+            {"event": "message.assistant", "seq": 6, "message_id": "r1", "reply_to_message_id": "u1",
+             "text": "Four."},
+            {"event": "task.status", "status": "completed"},
+        ]
+        await vm.send_frame(ServiceFrame.body_chunk(request.stream_id, BodyChunk(
+            data=b"".join(json.dumps(record).encode() + b"\n" for record in records))))
+        assert await first == {"type": "event", "event": "delta.message_start", "seq": 4,
+                               "payload": {"message_id": "r1", "reply_to_message_id": "u1"}}
+        assert opened.is_set() and session.chat_subscribed.is_set()
+        assert await subscription.__anext__() == {
+            "type": "event", "event": "message.assistant", "seq": 6,
+            "payload": {"message_id": "r1", "reply_to_message_id": "u1", "display_text": "Four."}}
+        assert await subscription.__anext__() == {
+            "type": "event", "event": "task.status", "payload": {"status": "completed"}}
+        await subscription.aclose()
+        service, reset = await vm.next_served()
+        assert (service, reset.kind, reset.stream_id) == (ServiceType.SERVICE_GADGET, "reset", request.stream_id)
+        assert not session.chat_subscribed.is_set()
+        stop.set()
+        await task
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
+@pytest.mark.parametrize("audio_format, content_type", [
+    ("mp3", "audio/mpeg"), ("pcm16", "audio/L16;rate=24000;channels=1"),
+])
+def test_speech_streams_from_the_gadget_api_before_the_response_finishes(audio_format, content_type):
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        speech = session.speak("Dinner is ready & warm", audio_format=audio_format)
+        first = asyncio.ensure_future(speech.__anext__())
+        service, request = await vm.next_served()
+        assert service == ServiceType.SERVICE_GADGET
+        assert (request.value.verb, request.value.path) == ("POST", "/api/gadget/voice/speak")
+        assert json.loads(request.value.body) == {
+            "text": "Dinner is ready & warm", "format": audio_format, "stream": True}
+        headers = {h.key.lower(): h.value for h in request.value.headers}
+        assert (headers["accept"], headers["content-type"]) == (content_type, "application/json")
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b"first audio chunk", end_body=False,
         )))
-        assert await first == b"first MP3 chunk"
+        assert await first == b"first audio chunk"
         second = asyncio.ensure_future(speech.__anext__())
         await vm.send_frame(ServiceFrame.body_chunk(request.stream_id, BodyChunk(
-            data=b"last MP3 chunk", end_body=True,
+            data=b"last audio chunk", end_body=True,
         )))
-        assert await second == b"last MP3 chunk"
+        assert await second == b"last audio chunk"
         with pytest.raises(StopAsyncIteration):
             await speech.__anext__()
         stop.set()
@@ -1093,24 +1215,11 @@ def test_tts_yields_before_the_response_finishes_and_escapes_message_id():
     asyncio.run(bounded_scenario(scenario()))
 
 
-def test_tts_falls_back_after_404_and_cancels_the_unfinished_response():
+def test_speech_refuses_a_format_the_gadget_api_has_not():
     async def scenario():
         session, vm, stop, task = await registered_session()
-        speech = session.stream_tts("reply-1")
-        first = asyncio.ensure_future(speech.__anext__())
-        primary = await vm.next_frame()
-        await vm.send_frame(ServiceFrame.response(primary.stream_id, ApplicationResponse(
-            status=404, body=b"missing", end_body=False,
-        )))
-        reset = await vm.next_frame()
-        assert (reset.kind, reset.stream_id) == ("reset", primary.stream_id)
-        fallback = await vm.next_frame()
-        assert fallback.value.path == "/voice/tts-stream?message_id=reply-1"
-        await vm.send_frame(ServiceFrame.response(fallback.stream_id, ApplicationResponse(
-            status=200, body=b"MP3", end_body=True,
-        )))
-        assert await first == b"MP3"
-        await speech.aclose()
+        with pytest.raises(ValueError, match="mp3 or pcm16"):
+            await session.speak("hi", audio_format="ogg").__anext__()
         assert not session._streams
         stop.set()
         await task
@@ -1118,10 +1227,30 @@ def test_tts_falls_back_after_404_and_cancels_the_unfinished_response():
     asyncio.run(bounded_scenario(scenario()))
 
 
-def test_tts_http_error_has_status_without_exposing_response_body():
+def test_closing_speech_early_resets_it_on_the_gadget_api():
     async def scenario():
         session, vm, stop, task = await registered_session()
-        speech = session.stream_tts("reply-1")
+        speech = session.speak("a long story")
+        first = asyncio.ensure_future(speech.__anext__())
+        request = await vm.next_frame()
+        await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
+            status=200, body=b"audio", end_body=False,
+        )))
+        assert await first == b"audio"
+        await speech.aclose()
+        service, reset = await vm.next_served()
+        assert (service, reset.kind, reset.stream_id) == (ServiceType.SERVICE_GADGET, "reset", request.stream_id)
+        assert not session._streams
+        stop.set()
+        await task
+
+    asyncio.run(bounded_scenario(scenario()))
+
+
+def test_speech_http_error_has_status_without_exposing_response_body():
+    async def scenario():
+        session, vm, stop, task = await registered_session()
+        speech = session.speak("Dinner is ready")
         first = asyncio.ensure_future(speech.__anext__())
         request = await vm.next_frame()
         await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(
@@ -1129,7 +1258,7 @@ def test_tts_http_error_has_status_without_exposing_response_body():
         )))
         with pytest.raises(HttpStreamError) as error:
             await first
-        assert error.value.status == 403
+        assert (error.value.status, error.value.path) == (403, "/api/gadget/voice/speak")
         assert "private" not in str(error.value)
         assert not session._streams
         stop.set()
@@ -1178,10 +1307,10 @@ def test_a_side_chat_muse_refuses_raises_its_status():
     asyncio.run(bounded_scenario(scenario()))
 
 
-def test_disconnect_wakes_a_waiting_tts_consumer():
+def test_disconnect_wakes_a_waiting_speech_consumer():
     async def scenario():
         session, vm, stop, task = await registered_session()
-        speech = session.stream_tts("reply-1")
+        speech = session.speak("Dinner is ready")
         first = asyncio.ensure_future(speech.__anext__())
         request = await vm.next_frame()
         await vm.send_frame(ServiceFrame.response(request.stream_id, ApplicationResponse(status=200)))
@@ -1230,14 +1359,14 @@ def test_stream_buffer_limit_keeps_control_commands_responsive():
     asyncio.run(bounded_scenario(scenario()))
 
 
-def test_tts_buffers_a_burst_above_one_megabyte_in_order_for_a_paced_consumer():
+def test_speech_buffers_a_burst_above_one_megabyte_in_order_for_a_paced_consumer():
     async def scenario():
         session, vm, stop, task = await registered_session()
         expected = b"".join(bytes([index]) * 65536 for index in range(40))
 
         async def paced_reader():
             received = bytearray()
-            async for chunk in session.stream_tts("long-reply"):
+            async for chunk in session.speak("a long reply"):
                 assert len(chunk) <= 16384
                 received.extend(chunk)
                 await asyncio.sleep(0.001)
@@ -1271,8 +1400,8 @@ def test_oversized_chat_event_is_bounded_and_cancels_subscription():
             )))
         with pytest.raises(ValueError, match="event exceeds"):
             await first
-        reset = await vm.next_frame()
-        assert (reset.kind, reset.stream_id) == ("reset", request.stream_id)
+        service, reset = await vm.next_served()
+        assert (service, reset.kind, reset.stream_id) == (ServiceType.SERVICE_GADGET, "reset", request.stream_id)
         assert not session.chat_subscribed.is_set()
         stop.set()
         await task
@@ -1317,7 +1446,7 @@ def test_cancelled_multiframe_send_preserves_noise_nonces_for_next_request():
         assert (reset.kind, reset.stream_id) == ("reset", complete_request.stream_id)
         next_reply = asyncio.ensure_future(session.send_chat("next turn"))
         next_request = await vm.next_frame()
-        assert json.loads(next_request.value.body)["message"] == "next turn"
+        assert json.loads(next_request.value.body)["text"] == "next turn"
         await vm.send_frame(ServiceFrame.response(next_request.stream_id, ApplicationResponse(
             status=200, body=b"{}", end_body=True,
         )))

@@ -865,11 +865,11 @@ async def send_and_wait(session: LinkSession, send, session_id: str | None,
                         wait_s: float) -> dict:
     """Send a message with ``send()`` and wait up to ``wait_s`` seconds in all for Muse's answer.
 
-    The chat subscription opens before the message goes. As on the ESP32
-    firmware, the answer is what follows the message's own ``message.user``
-    event, or what names the message as its parent; a :class:`MuseTurn` picks
-    the replies out of that. A side chat Muse doesn't know yet is created by
-    the message, so the message goes first and the chat's replies are the answer.
+    The chat subscription opens before the message goes. The answer is what
+    follows the message (:class:`_ReplyReader` says how each chat shows that),
+    or what names the message as its parent; a :class:`MuseTurn` picks the
+    replies out of that. A side chat Muse doesn't know yet is created by the
+    message, so the message goes first and the chat's replies are the answer.
 
     Returns ``send()``'s result, plus ``"reply"`` once Muse acknowledged the
     message: the text of its answer (blank-line separated when it sent several
@@ -880,7 +880,7 @@ async def send_and_wait(session: LinkSession, send, session_id: str | None,
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_s
-    reader = _ReplyReader(MuseTurn(session_id))
+    reader = _ReplyReader(MuseTurn(session_id), user_rows=bool(session_id))
     opened = asyncio.Event()
 
     def follow() -> asyncio.Future:
@@ -950,15 +950,24 @@ class _ReplyReader:
     Events repeating an earlier ``seq`` are dropped. Message rows
     (``message.user``, ``message.assistant``) are numbered apart from the
     live status and delta events, so each kind keeps its own order. Until
-    Muse acknowledges the message, events wait here (bounded). Then a
-    ``message.user`` event for the acknowledged message opens the answer,
-    and one for any other message on the chat closes it again; events of a
-    reply already taken, and events naming the message or a taken reply as
-    their parent, always count.
+    Muse acknowledges the message, events wait here (bounded). Then the
+    answer opens and closes by what the chat's events show of who asked:
+
+    * ``user_rows``, a side chat's stream, carries every user message: a
+      ``message.user`` event for the acknowledged message opens the answer,
+      and one for any other message on the chat closes it again.
+    * The main chat's stream (the Gadget API's) carries no user messages, so
+      the answer is open from the acknowledgement on (its own events can
+      come before it). A new reply naming another message as the one it
+      answers closes it, and one naming this message opens it again.
+
+    Either way, events of a reply already taken, and events naming the
+    message or a taken reply as their parent, always count.
     """
 
-    def __init__(self, turn: MuseTurn) -> None:
+    def __init__(self, turn: MuseTurn, *, user_rows: bool) -> None:
         self.turn = turn
+        self.user_rows = user_rows
         self.changed = asyncio.Event()
         self.user_ids: set[str] | None = None
         self.after_note = False
@@ -995,7 +1004,7 @@ class _ReplyReader:
     def acknowledge(self, response: dict, *, fresh: bool) -> None:
         self.turn.acknowledge(response)
         self.user_ids = _acknowledged_message_ids(response)
-        self.after_note = fresh
+        self.after_note = fresh or not self.user_rows
         held, self.held = self.held, []
         for event in held:
             self._route(event)
@@ -1015,6 +1024,11 @@ class _ReplyReader:
             return
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         parent = parent if isinstance(parent, str) else None
+        if (not self.user_rows and parent and parent != message_id
+                and event.get("event") in ("delta.message_start", "message.assistant")
+                and self.turn._reply_key(message_id) is None):
+            # A new reply on the main chat: whether it answers this message says whether what follows is the answer.
+            self.after_note = parent in self.user_ids or self.turn._reply_key(parent) is not None
         # A reply taken is one message whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
         if (self.after_note or parent in self.user_ids or self.turn._reply_key(message_id) is not None
                 or self.turn._reply_key(parent) is not None):

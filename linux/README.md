@@ -173,16 +173,19 @@ falls back to it. If lookup rejects an expired device token, let the normal
 `musegadget run` service refresh it first. Do not copy tokens into command-line
 arguments. The voice connection uses a **voice-only Noise transport**: it never
 opens the control stream or sends `link.register`, so it cannot replace the normal
-run service's live transport for the same persistent device identity. That
-identity is used only for call attribution. Use `--thread-id` when targeting a
-particular conversation. Every invocation admits a fresh call; resume/session-ID
-targeting is not supported.
+run service's live transport for the same persistent device identity. A voice
+call goes through the Muse Gadget API (`POST /api/gadget/voice/calls` and
+`POST /api/gadget/voice/calls/end`), which takes the device from the connection
+and always joins your main chat: `--thread-id` targets a conversation for video
+calls only. Every invocation admits a fresh call; resume/session-ID targeting is
+not supported.
 
 `--app-id` defaults to the protocol's `hatch-web` identity; a configured positive
 signed 64-bit integer is also accepted. It is sent in the **Noise upgrade query**,
-not a per-request header, and stays fixed for that connection. Other SDK sessions
-keep their existing behavior. The server must admit paired devices to both
-`/voice/realtime` and `/voice/end-call`; a client cannot bypass server admission.
+not a per-request header, and stays fixed for that connection. The VM records a
+voice call as the gadget's own app whatever it names; video calls use it. Other
+SDK sessions keep their existing behavior. A client cannot bypass server
+admission.
 
 For a microphone and speaker, install the optional extra (and the system
 PortAudio library), then use `--live` instead of WAV flags:
@@ -239,13 +242,13 @@ audio, transcript or identifier. Silence and timeouts alone never trigger it.
 The client validates HTTP success and call readiness before uploading audio.
 It handles both continuous audio and legacy audio-delta records, ignores unknown
 events, and never treats a cancelled response or a settled turn as call EOF.
-End-call carries the client call ID, start/end timestamps and admitted thread ID,
-including on cancellation and remote close. Cleanup has a deadline, and cleanup
-failures never replace the original call error. A broken connection can prevent
-an end-call acknowledgment; the SDK does not claim otherwise. This one-shot
-voice client does not reconnect: the VM may retain the call through its grace
-windows or another client's takeover until the owner ends it or a new call
-replaces it.
+End-call carries the client call ID and start/end timestamps, on the call's own
+connection, including on cancellation and remote close. Cleanup has a deadline,
+and cleanup failures never replace the original call error. A broken connection
+can prevent an end-call acknowledgment; the SDK does not claim otherwise. This
+one-shot voice client does not reconnect, and without a device key only the
+connection that holds a call can end it: the VM keeps a call whose connection
+broke for its 45-second reconnect grace, then ends it.
 
 **Limits:** response queue 2 MiB / 256 chunks, NDJSON line 1 MiB, one decoded
 audio event 4 seconds, playback and unconfirmed-reply queues 5 seconds each,
@@ -282,7 +285,8 @@ musegadget voice-call --vm-id YOUR_VM_ID --live --video-out - | ffplay -f h264 -
 ```
 
 A video call is signaled over the Noise session (`/voice/calls/media-endpoint`,
-`/voice/calls/join`, `/voice/end-call`) and its media goes straight to Muse's
+`/voice/calls/join`, `/voice/end-call`; the Gadget API has no video call routes,
+so these are the VM daemon's own) and its media goes straight to Muse's
 media endpoint as SRTP: Opus audio both ways and Muse's H.264 video, about
 1 Mbit/s. It tries UDP and TCP on the same port at once and keeps whichever
 answers first, so it works where UDP is blocked. Video calls need the system
@@ -408,28 +412,37 @@ Use `musegadget.streaming.read_ndjson(stream)` for bounded fragmented records.
 Callers own their deadlines (for example `asyncio.wait_for`) and must close
 abandoned streams. A slow consumer fails only its stream, not the multiplexed
 control channel. `send_chat()` still returns its buffered acknowledgment.
+A path under `/api/gadget/` is the Muse Gadget API's: pass `service="gadget"`
+to `stream_request()`, `stream_http()` and `request()` for it.
 
 ### History and user-VM files
 
-On servers that enable these device-token operations, the existing
-`LinkSession.request()` API can use `GET /chat/history?limit=1`,
-`GET /fs/raw/<path>` and `POST /fs/upload`. File paths are relative to the
-server's file root (percent-encode them in `/fs/raw/`, except for slashes).
-No list, stat or deletion API is implied by this access, and `POST /fs/read` /
-`POST /fs/write` are owner-only: a device's credentials get 403 there.
+The Muse Gadget API has your main chat's history and your Muse's files. Use
+`LinkSession.request(..., service="gadget")` for them. File paths are relative
+to the home, as a `path` query parameter (percent-encoded) or body field, never
+in the URL path; a path through a symlink, `.ssh/` and a few private folders are
+refused.
 
-- **Read:** `GET /fs/raw/gadget-data/example.txt` returns the file's raw bytes.
-  Send `Range: bytes=0-65535` (and so on) to read it in parts: the reply is a
-  `206` with that range, or a `200` with the whole file.
-- **Write:** `POST /fs/upload` with a `multipart/form-data` body: text fields
-  `path` (required), `overwrite` (`true` or `1` replaces an existing file) and
-  `create_parent` (missing folders are made unless it is `false` or `0`), then
-  the bytes in a `file` part. Each upload writes the whole file; there's no
-  append.
+- **History:** `GET /api/gadget/chat/history?limit=1` returns the newest
+  messages (up to 50 a page) as the Muse app shows them, oldest first, with
+  `has_more` and `next_seq` to page back (`before_seq`) or forward
+  (`after_seq`). `GET /api/gadget/chat/messages/<id>` returns one.
+- **Read:** `GET /api/gadget/files?path=gadget-data/example.txt` returns the
+  file's raw bytes. Send `Range: bytes=0-65535` (and so on) to read it in
+  parts: the reply is a `206` with that range (`416` past the file's end).
+  `GET /api/gadget/files/list?path=` lists a folder, and
+  `POST /api/gadget/files/stat` describes up to 100 paths.
+- **Write:** `PUT /api/gadget/files?path=...&create_parent=true` with the
+  bytes as its body writes the whole file; add `overwrite=true` to replace an
+  existing one (the old one goes to the trash). `POST
+  /api/gadget/files/append?path=...&expected_size=N` appends,
+  `POST /api/gadget/files/mkdir` and `POST /api/gadget/files/rename` take a
+  JSON body, and `DELETE /api/gadget/files?path=` moves a file to the trash.
 
 Buffered SDK replies are limited to 1 MiB, so use modest ranges and history
-pages. Keep the acknowledgment from `send_chat()` when correlating history
-entries with your request.
+pages. Keep the acknowledgment from `send_chat()` (its `message_id`, which
+Muse's reply names as `reply_to_message_id`) when correlating history entries
+with your request.
 
 ## Hack and extend it
 
@@ -447,22 +460,23 @@ Muse to look at.
 
 `--wait SECONDS` (1 to 600) waits that long for Muse's answer and prints it.
 It exits with status 3 if no answer came in time, or if Muse was still
-answering (what arrived is printed). On the main chat, Muse's replies don't
-name the message they answer, so an answer to something sent there at the same
-moment, from the Muse app say, can be taken for this one. With `--session-id`
-the answer comes from that side chat only.
+answering (what arrived is printed). On the main chat, Muse's events don't show
+who sent what, so a reply that doesn't name the message it answers, to
+something sent there at the same moment, from the Muse app say, can be taken
+for this one's. With `--session-id` the answer comes from that side chat only.
 
 `--session-id` posts into a side chat: a new id starts one, and reusing it
 keeps later messages there. [`examples/pebble_ring_bridge.py`](examples/pebble_ring_bridge.py)
 is a complete example: a webhook listener that sends every note from a Pebble
 ring to its own Muse chat.
 
-Gadgets can pass `device="mcu-wearable"` to `LinkSession.send_chat()` for
-dictation or to `LinkSession.send_voice()` for voice notes. This uses the same
-device-class hint as ESP32 spoken turns, asking Muse for short plain sentences.
-The hint applies to that request only. It does not change `device_id`,
-registration, or `output_modality`. Omit it for typed messages and to keep the
-server's usual reply style.
+Messages to the main chat go through the Muse Gadget API, which takes the
+device from the connection. It serves only the main chat, so `--session-id`
+messages still use the VM's own chat routes.
+
+To speak a reply on your gadget, pass its text to `LinkSession.speak()`: it
+streams the text in your Muse's voice (MP3, or 24 kHz PCM16 with
+`audio_format="pcm16"`) without adding anything to a chat.
 
 For an interactive text conversation in your terminal:
 
@@ -473,9 +487,11 @@ musegadget chat --session-id YOUR_EXISTING_SIDE_CHAT_ID
 
 `chat` uses the running service's connection and needs the same socket access
 as `send-user-msg`, without sudo or credentials of its own. It defaults to your
-main Muse chat and displays live user messages and assistant replies, including
-messages sent from the phone or web app while connected. Echoes of messages
-typed in this terminal are suppressed by their acknowledged message IDs.
+main Muse chat and displays Muse's replies live, including replies to messages
+sent from the phone or web app while connected. The main chat's live events
+don't carry those messages themselves, so they don't show; on a side chat
+(`--session-id`) they do. Echoes of messages typed in this terminal are
+suppressed by their acknowledged message IDs.
 Type one message per line; you can send follow-ups while Muse is
 thinking or replying. Messages are sent in typing order, waiting only for each
 send acknowledgement. Muse decides whether to combine them into one response.

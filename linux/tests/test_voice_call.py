@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from musegadget.noise.envelope import ServiceType
 from musegadget.voice_audio import WavAudio
 from musegadget.voice_call import FRAME_BYTES, MAX_AUDIO_BYTES, VoiceCall, audio_from_event
 from test_streaming import chunk, connected, response
@@ -63,27 +64,23 @@ async def source(*frames):
         yield pcm
 
 
-async def admit(vm, *, extra=(), ready=True, wrong_id=False, device_id="gadget-synthetic",
-                thread_id=None, screen=False):
-    request = await vm.next_frame()
-    assert request.value.path.startswith("/voice/realtime?")
+async def admit(vm, *, extra=(), ready=True, wrong_id=False):
+    service, request = await vm.next_served()
+    assert service == ServiceType.SERVICE_GADGET
+    assert request.value.path.startswith("/api/gadget/voice/calls?")
     assert not request.value.end_body
-    frame = await vm.next_frame()
+    service, frame = await vm.next_served()
+    assert service == ServiceType.SERVICE_GADGET
     assert frame.stream_id == request.stream_id and not frame.value.end_body
     start = json.loads(frame.value.data)
-    # The whole record: no device class, so Muse keeps a call's opening (#344),
-    # and "screen": false unless the gadget has a screen.
-    expected = {"type": "hatch.voice.call.start", "call_id": start["call_id"],
-                "device_id": device_id, "call_media_type": "audio",
-                "proactive_greeting_enabled": False}
-    if thread_id:
-        expected["thread_id"] = thread_id
-    if not screen:
-        expected["screen"] = False
-    assert start == expected
+    # The whole record: the Gadget API takes no other field, and no device
+    # class, so Muse keeps a call's opening (#344).
+    assert start == {"type": "hatch.voice.call.start", "call_id": start["call_id"],
+                     "call_media_type": "audio", "proactive_greeting_enabled": False}
     assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
-    offer = await next_event(vm)
-    assert offer == {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
+    service, frame = await vm.next_served()
+    assert service == ServiceType.SERVICE_GADGET and frame.kind == "body_chunk" and not frame.value.end_body
+    assert json.loads(frame.value.data) == {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
     records = [FIXTURE["events"][0]]
     if ready:
         records.append({"type": "hatch.voice.session",
@@ -124,21 +121,30 @@ async def quiet_for(vm, seconds):
         assert_quiet_append(frame)
 
 
-async def hangup(vm, media_id, start, *, status=200, media_ended=False, expect_thread=True):
-    end = await vm.next_frame()
+def assert_end_call(request, start):
+    """The Gadget API's end-call for the call ``start`` admitted: its id in the query and the body, and only the
+    fields that route takes."""
+    assert request.kind == "request" and request.value.verb == "POST"
+    assert urlsplit(request.value.path).path == "/api/gadget/voice/calls/end"
+    assert parse_qs(urlsplit(request.value.path).query) == {"call_id": [start["call_id"]]}
+    body = json.loads(request.value.body)
+    assert set(body) == {"call_id", "call_started_at", "call_ended_at"}
+    assert body["call_id"] == start["call_id"]
+    assert datetime.fromisoformat(body["call_ended_at"]) > datetime.fromisoformat(body["call_started_at"])
+
+
+async def hangup(vm, media_id, start, *, status=200, media_ended=False):
+    service, end = await vm.next_served()
     while end.kind == "body_chunk":
         assert end.stream_id == media_id
         assert_quiet_append(end)  # EOF keeps a quiet microphone alive until hangup.
-        end = await vm.next_frame()
+        service, end = await vm.next_served()
     # The upload remains open until the explicit end-call acknowledgment.
-    assert end.kind == "request" and end.value.path == "/voice/end-call"
-    body = json.loads(end.value.body)
-    assert body["call_id"] == start["call_id"]
-    assert datetime.fromisoformat(body["call_ended_at"]) > datetime.fromisoformat(body["call_started_at"])
-    if expect_thread:
-        assert body["thread_id"] == FIXTURE["thread_id"]
+    assert service == ServiceType.SERVICE_GADGET
+    assert_end_call(end, start)
     await response(vm, end.stream_id, b'{"ok":true,"result":{"ok":true}}', status=status, end=True)
-    final = await vm.next_frame()
+    service, final = await vm.next_served()
+    assert service == ServiceType.SERVICE_GADGET   # the upload's end, or its reset, names the call's service too
     if status != 200:
         assert final.kind == "reset"
         return
@@ -156,7 +162,7 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             audio = WavAudio(input_path, output_path)
-            call = VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
+            call = VoiceCall(session, half_duplex=False)
             task = asyncio.create_task(call.run(audio.frames(), audio))
             try:
                 media, start = await admit(vm)
@@ -187,17 +193,6 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
         assert wav.readframes(wav.getnframes()) == TONE * 2
 
 
-def test_a_gadget_with_a_screen_leaves_it_out_of_admission():
-    async def scenario():
-        async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", screen=True, idle_timeout=0.1)
-            task = asyncio.create_task(call.run(source(), Output()))
-            media, start = await admit(vm, screen=True)
-            await asyncio.wait_for(hangup(vm, media, start), 1)
-            assert await task == "idle_timeout"
-    asyncio.run(scenario())
-
-
 def test_cancellation_during_cleanup_after_a_failure_is_recorded():
     # The original failure still propagates, but the caller can tell a
     # Ctrl-C arrived while the call was cleaning up.
@@ -210,7 +205,7 @@ def test_cancellation_during_cleanup_after_a_failure_is_recorded():
             yield TONE
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=1)
+            call = VoiceCall(session, cleanup_timeout=1)
             task = asyncio.create_task(call.run(failing_source(), Output()))
             media, start = await admit(vm)
             await asyncio.wait_for(failed.wait(), 1)
@@ -234,7 +229,7 @@ def test_hangup_on_errors_and_cancellation_preserves_original_failure(failure):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.5)
+            call = VoiceCall(session, cleanup_timeout=0.5)
             task = asyncio.create_task(call.run(broken_source(), output))
             media, start = await admit(vm, wrong_id=failure == "identity")
             if failure == "cancel":
@@ -248,7 +243,7 @@ def test_hangup_on_errors_and_cancellation_preserves_original_failure(failure):
             elif failure == "oversize":
                 await chunk(vm, media, b"x" * (1024 * 1024 + 1))
             # A teardown HTTP failure must not replace any of the above.
-            await hangup(vm, media, start, status=503, expect_thread=failure != "identity")
+            await hangup(vm, media, start, status=503)
             expected = {"source": RuntimeError, "cancel": asyncio.CancelledError,
                         "server": ConnectionError}.get(failure, ValueError)
             with pytest.raises(expected):
@@ -262,7 +257,7 @@ def test_hold_gates_input_and_speech_start_flushes_playback():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="gadget-synthetic")
+            call = VoiceCall(session)
             task = asyncio.create_task(call.run(source(TONE), output))
             media, start = await admit(vm, extra=[{"type": "hatch.voice.switch_input_hold", "held": True}])
             await asyncio.wait_for(call.ready.wait(), 1)
@@ -288,7 +283,7 @@ def test_silent_keepalives_neither_gate_mic_nor_extend_idle():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="gadget-synthetic", idle_timeout=0.12)
+            call = VoiceCall(session, idle_timeout=0.12)
             task = asyncio.create_task(call.run(source(TONE), output))
             silence = cavd(b"\0" * FRAME_BYTES)
             media, start = await admit(vm, extra=[silence] * 4)
@@ -313,7 +308,7 @@ def test_silent_keepalives_neither_gate_mic_nor_extend_idle():
 def test_speech_timeout_ends_a_call_nobody_speaks_in():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.1)
+            call = VoiceCall(session, speech_timeout=0.1)
             task = asyncio.create_task(call.run(source(b"\0" * FRAME_BYTES), Output()))
             media, start = await admit(vm)
             await asyncio.wait_for(hangup(vm, media, start), 1)
@@ -324,7 +319,7 @@ def test_speech_timeout_ends_a_call_nobody_speaks_in():
 def test_speech_after_the_preroll_satisfies_the_speech_timeout():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.15, idle_timeout=0.4,
+            call = VoiceCall(session, speech_timeout=0.15, idle_timeout=0.4,
                              speech_after_bytes=len(TONE))
             task = asyncio.create_task(call.run(source(TONE, TONE), Output()))
             media, start = await admit(vm)
@@ -340,7 +335,7 @@ def test_the_wake_words_preroll_and_server_vad_dont_count_as_speech():
     # may say so; neither may keep a false wake's call open.
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", speech_timeout=0.15, idle_timeout=5,
+            call = VoiceCall(session, speech_timeout=0.15, idle_timeout=5,
                              speech_after_bytes=3 * len(TONE))
             task = asyncio.create_task(call.run(source(TONE, TONE, TONE), Output()))
             media, start = await admit(vm, extra=[{"type": "input_audio_buffer.speech_started"}])
@@ -354,10 +349,10 @@ def test_the_wake_words_preroll_and_server_vad_dont_count_as_speech():
 def test_missing_readiness_times_out_without_audio_and_still_hangs_up():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", ready_timeout=0.05)
+            call = VoiceCall(session, ready_timeout=0.05)
             task = asyncio.create_task(call.run(source(TONE), Output()))
             media, start = await admit(vm, ready=False)
-            await hangup(vm, media, start, expect_thread=False)
+            await hangup(vm, media, start)
             with pytest.raises(asyncio.TimeoutError):
                 await task
     asyncio.run(scenario())
@@ -367,7 +362,7 @@ def test_stream_fenced_stop_drains_audio_and_handles_control_once():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="gadget-synthetic")
+            call = VoiceCall(session)
             task = asyncio.create_task(call.run(source(TONE), output))
             media, start = await admit(vm)
             assert (await next_event(vm))["type"] == "input_audio_buffer.append"
@@ -393,7 +388,7 @@ def test_overall_deadline_ends_an_active_call():
 
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", overall_timeout=0.15)
+            call = VoiceCall(session, overall_timeout=0.15)
             task = asyncio.create_task(call.run(forever(), Output()))
             media, start = await admit(vm)
             while True:
@@ -401,7 +396,7 @@ def test_overall_deadline_ends_an_active_call():
                 if frame.kind == "request":
                     break
                 assert json.loads(frame.value.data)["type"] == "input_audio_buffer.append"
-            assert frame.value.path == "/voice/end-call"
+            assert_end_call(frame, start)
             await response(vm, frame.stream_id, b'{"ok":true,"result":{"ok":true}}', end=True)
             assert (await vm.next_frame()).value.end_body
             await chunk(vm, media, end=True)
@@ -432,11 +427,11 @@ def test_voice_only_transport_preserves_running_service_for_same_identity():
                 assert voice_session.registered_at is None
                 with pytest.raises(ValueError):
                     await voice_session.wait_registered()
-                call = VoiceCall(voice_session, device_id=service._device.node_id)
+                call = VoiceCall(voice_session)
                 task = asyncio.create_task(call.run(source(TONE), Output()))
                 # The very first request is voice admission, never the control
                 # stream or link.register (which would steal the service's live slot).
-                media, start = await admit(voice_vm, device_id=service._device.node_id)
+                media, start = await admit(voice_vm)
                 await next_event(voice_vm)
                 await next_event(voice_vm)
                 await invoke(2)
@@ -463,7 +458,7 @@ def test_repeated_cancellation_during_source_finalizer_still_ends_call(stalled):
                 await release.wait()
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.1)
+            call = VoiceCall(session, cleanup_timeout=0.1)
             task = asyncio.create_task(call.run(delayed_source(), Output()))
             media, start = await admit(vm)
             await next_event(vm)

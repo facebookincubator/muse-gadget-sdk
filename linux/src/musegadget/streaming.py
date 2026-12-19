@@ -49,8 +49,10 @@ class StreamingRequest:
     """
 
     def __init__(self, session, stream_id: int, *, max_buffer_bytes: int,
-                 max_buffer_chunks: int) -> None:
+                 max_buffer_chunks: int, service: str = "daemon") -> None:
         self.session, self.stream_id = session, stream_id
+        # Every frame of a stream addresses the Noise service its request did.
+        self.service = service
         self.max_buffer_bytes = max_buffer_bytes
         self.max_buffer_chunks = max_buffer_chunks
         self.status = None
@@ -177,7 +179,7 @@ class StreamingRequest:
                 check()
 
         await self.session._send_encrypted(lambda: self.session._transport.encrypt_body_chunk(
-            self.stream_id, data, end_body=end_body,
+            self.stream_id, data, service=self.service, end_body=end_body,
         ), check=admissible)
         if end_body:
             self._input_eof_sent = True
@@ -203,7 +205,7 @@ class StreamingRequest:
                 return
             if not (self._ended and self._input_eof_sent):
                 await self.session._send_encrypted(lambda: self.session._transport.encrypt_reset(
-                    self.stream_id, reason="client closed stream",
+                    self.stream_id, service=self.service, reason="client closed stream",
                 ))
             self._close_complete = True
             self.session._requests.pop(self.stream_id, None)
