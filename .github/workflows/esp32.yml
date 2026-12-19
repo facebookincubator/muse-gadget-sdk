@@ -512,6 +512,12 @@ jobs:
           - board: satellite1
             target: esp32s3
             overlays: ";devices/sdkconfig.satellite1"
+          - board: muse-waveshare-p4-lcd43
+            target: esp32p4
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-p4-lcd43"
+          - board: muse-waveshare-s3-18-wifi-portal
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-18;devices/sdkconfig.muse-waveshare-s3-18-wifi-portal"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
@@ -677,7 +683,7 @@ jobs:
     # Only the public repository publishes the flasher: a fork or a private copy of it never deploys its firmware
     # to Pages (a private repository's site can still be public).
     if: >-
-      github.repository == 'facebookincubator/muse-gadget-sdk' && !github.event.repository.private &&
+      github.repository == 'meta/muse-gadget-sdk' && !github.event.repository.private &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

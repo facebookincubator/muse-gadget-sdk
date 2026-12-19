@@ -44,6 +44,7 @@ static void update_tileview_swipe(void) {}
 #endif
 static bool update_sleep(void) { return false; }
 static atomic_bool s_ask_shown;   /* the update card on show (muse_ui.c): cleared where a frame covers it */
+static void ask_hidden(void) { atomic_store(&s_ask_shown, false); }
 static void passcode_rules_tick(void) {}     /* test_muse_passcode */
 static void passcode_screens_tick(void) {}
 static void muse_home_bench_tick(void) {}   /* the "Bench" mark */

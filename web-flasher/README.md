@@ -21,7 +21,7 @@ over Web Serial, using [ESP Web Tools](https://esphome.github.io/esp-web-tools/)
 The ESP32 CI (`.github/workflows/esp32.yml`) packages the boards listed in
 `boards.json` from its own builds, assembles the site on every run, and deploys
 it when it runs on `main` (each push, or a run started by hand) of the public
-`facebookincubator/muse-gadget-sdk` repository (never from a fork or a private
+`meta/muse-gadget-sdk` repository (never from a fork or a private
 copy).
 
 ## Scripts from this site only

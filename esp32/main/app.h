@@ -52,8 +52,10 @@ typedef enum {
 
 // Not now: a tap anywhere but the prompt's confirm, or the back gesture, ends
 // the pairing prompt (first setup or re-setup) as a dismiss does; the phone can
-// start it again.
-void app_dismiss_pairing_prompt(void);
+// start it again. confirm_seq: Link's arming it was seen under
+// (link_pairing_confirm_seq): it ends only that prompt, or a takeover of it not
+// yet armed (link_pairing_dismiss_session). True if it ended it.
+bool app_dismiss_pairing_prompt(uint32_t confirm_seq);
 // Setup mode now (resetup_gap.h): a set-up gadget whose only key is its talk key takes a re-setup only in it.
 bool app_setup_mode(void);
 // A set-up gadget's pairing_client_hello may start a re-setup: not in SAFE, and on a board whose only key is its
@@ -86,6 +88,12 @@ int64_t app_wifi_none_nearby_at(void);
 // Drops the VM session and leaves Wi-Fi, so the radio can sleep;
 // app_wifi_join_saved() brings both back. Returns false when busy.
 bool app_wifi_nap(void);
+#include "muse_wifi_portal.h"
+#if CONFIG_MUSE_WIFI_PORTAL
+// Called by the keeper with the setup gate held through radio restoration.
+void app_portal_leave_wifi(void);
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms);
+#endif
 // The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
 // while one runs, so none lands during or after Reset pairing's erase. Take
 // waits up to wait_ms (never from the NimBLE host); true once held.
@@ -99,10 +107,13 @@ unsigned app_setup_generation(void);
 // phone-setup service once setup is complete.
 void app_ble_companion_set(bool advertise);
 // A press of a control that can confirm pairing (the talk key, a second key, the prompt's on-screen Confirm).
-// Returns true when a pairing waits for a press: the press is Link's then, and on a Muse Gadget one press confirms
-// it, whenever it began (Home Link: only one that began after pressed_after_us, the prompt). talk_key: the talk
-// key, which never confirms a re-setup outside setup mode: it only dismisses the prompt.
-bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key);
+// Returns true when a pairing waits for a press: the press is Link's then, and it confirms only if its control was
+// seen up after the prompt was armed (up_seq: link_pairing_confirm_seq() as read then). talk_key: the talk key,
+// which never confirms a re-setup outside setup mode: it only dismisses the prompt.
+bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key);
+// The pairing prompt is up, so Muse shows it (muse_glue.c), whatever status comes meanwhile: from its arming until it's
+// confirmed or its link ends, through a takeover's hello, never past its session's end. Any task, never waiting.
+bool app_pairing_prompt_up(void);
 // Full setup reset and reboot, from a worker task.
 void app_reset_setup_async(void);
 #endif

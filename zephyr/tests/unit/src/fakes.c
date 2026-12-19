@@ -15,6 +15,7 @@
  */
 
 #include "fakes.h"
+#include "mg_button.h"
 #include "mg_core.h"
 #include "mg_queue.h"
 
@@ -181,6 +182,27 @@ int mg_transport_notify_urgent(enum mg_att_chan ch, const uint8_t *buf, size_t l
 
 k_timeout_t fake_last_control_wait;
 
+/* Each queued notification goes out at once (mg_transport_notify_went()). */
+static uint32_t fake_ord[MG_ATT_CHAN_COUNT];
+
+uint32_t mg_transport_notify_next(enum mg_att_chan ch)
+{
+	return fake_ord[ch] + 1;
+}
+
+void mg_transport_notify_follow(enum mg_att_chan ch, uint32_t first, struct k_work *w)
+{
+	ARG_UNUSED(ch);
+	ARG_UNUSED(first);
+	ARG_UNUSED(w);
+}
+
+int mg_transport_notify_went(enum mg_att_chan ch, uint32_t first, uint32_t last)
+{
+	ARG_UNUSED(first);
+	return (int32_t)(fake_ord[ch] - last) >= 0 ? 1 : 0;
+}
+
 int mg_transport_notify(enum mg_att_chan ch, const uint8_t *buf, size_t len, k_timeout_t wait)
 {
 	if (ch == MG_ATT_CONTROL) {
@@ -193,12 +215,14 @@ int mg_transport_notify(enum mg_att_chan ch, const uint8_t *buf, size_t len, k_t
 		fake_data_notes++;
 		if (fake_notify_delay_us) {
 			k_sleep(K_USEC(fake_notify_delay_us));
+			fake_ord[ch]++;
 			return 0; /* not kept: a test stream would fill the list */
 		}
 	}
 	if (fake_nnotes == FAKE_MAX_NOTES || len > sizeof(fake_notes[0].data)) {
 		return -ENOMEM;
 	}
+	fake_ord[ch]++;
 	fake_notes[fake_nnotes].ch = ch;
 	fake_notes[fake_nnotes].len = len;
 	memcpy(fake_notes[fake_nnotes].data, buf, len);
@@ -244,9 +268,38 @@ bool mg_board_press_take(bool real, bool injected_counts)
 	return false;
 }
 
-void mg_button_flush_injected(void)
+/* mg_button.c's (not built here): the unit suite drives the core straight
+ * through these, synchronously, as a source with no input-stream evidence
+ * (the merge and its queue are host test_button's). */
+void mg_core_button(bool pressed)
 {
+	mg_core_button_ev(pressed, k_uptime_get(), true, true, 0);
+}
+
+void mg_core_button_from(bool pressed, int64_t at_ms, bool real)
+{
+	mg_core_button_ev(pressed, at_ms, real, true, 0);
+}
+
+/* With no merge here, every injected press the tests hold is taken for a
+ * scripted one (a Nordic UART "talk down"), so a link's end lets go of it. */
+bool mg_button_link_ended(void)
+{
+	return true;
+}
+
+void mg_button_flush_injected(enum mg_button_prompt p)
+{
+	ARG_UNUSED(p);
 	fake_button_flushes++;
+}
+
+/* No LED tick or input stream here: a real press counts while a prompt shows
+ * only if the test gave it up evidence (a nonzero showing). */
+bool mg_button_press_counts(enum mg_button_prompt p, uint32_t up_show)
+{
+	ARG_UNUSED(p);
+	return up_show != 0;
 }
 
 void mg_transport_disconnect(void)

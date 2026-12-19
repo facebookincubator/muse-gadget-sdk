@@ -47,6 +47,7 @@
 #include "ble_server.h"
 #include "config_store.h"
 #include "identity.h"
+#include "link_pairing.h"
 #include "noise_control.h"
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE
 #include "sdk_token_console.h"
@@ -443,6 +444,9 @@ static void scan_task(void *arg) {
 #endif
 
 static esp_err_t op_wifi_scan(void) {
+#if CONFIG_MUSE_WIFI_PORTAL
+    if (muse_portal_active()) return ESP_ERR_INVALID_STATE;
+#endif
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // BLE only: Link's session never starts, so BIT_LINK never comes and the
     // scan is refused, as below; this keeps the Wi-Fi scan out of the image.
@@ -520,8 +524,8 @@ static bool op_sdk_token_fp(unsigned *len, char hex[TOKEN_FP_HEX_LEN]) {
     return token_fp_parts(identity_sdk_token(), len, hex);
 }
 
-static bool op_talk_press(int64_t pressed_after_us, bool talk_key) {
-    return app_confirm_pairing_press(pressed_after_us, talk_key);
+static bool op_talk_press(uint32_t confirm_seq, bool talk_key) {
+    return app_confirm_pairing_press(confirm_seq, talk_key);
 }
 
 bool muse_glue_talk_key_only(void) {
@@ -557,6 +561,8 @@ static const muse_link_ops_t s_ops = {
     .sdk_token_fp = op_sdk_token_fp,
     .vm_credentials = op_vm_credentials,
     .talk_press = op_talk_press,
+    .confirm_seq = link_pairing_confirm_seq,
+    .session_confirmed = link_pairing_session_confirmed,
     .confirm_dismiss = app_dismiss_pairing_prompt,
     .reset_setup = op_reset_setup,
     .req_ready = noise_ctrl_is_connected,
@@ -702,6 +708,12 @@ static void save_proxy(int64_t *next_try) {
     printf("@wifi_proxy %s\n", ok ? "saved" : "error storage");
 }
 
+#if CONFIG_MUSE_WIFI_PORTAL
+#define KEEPER_STACK_BYTES 9216
+#else
+#define KEEPER_STACK_BYTES 6144
+#endif
+
 static void keeper_task(void *arg) {
     (void)arg;
     xEventGroupWaitBits(s_ready, BIT_LINK | BIT_MUSE, pdFALSE, pdTRUE, portMAX_DELAY);
@@ -761,6 +773,23 @@ static void keeper_task(void *arg) {
             }
         }
 
+#if CONFIG_MUSE_WIFI_PORTAL
+        if (muse_portal_pending()) {
+            uint32_t gen = s_creds_gen;
+            if (muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE,
+                                CONNECT_TIMEOUT_MS) == PORTAL_SAVED) {
+                // Joined and saved, as a join of the keeper's own (APP_WIFI_JOINED below): the network it's on is
+                // current, whatever an earlier change that never joined left behind, so it isn't dropped to rejoin.
+                set_fail("");
+                joined_gen = gen;
+            }
+            reload_creds(&joined_gen);
+            next_try = 0;
+            s_away = false;
+            backoff = RETRY_MIN_US;
+            away_backoff = AWAY_MIN_US;
+        }
+#endif
         bool have = s_ssid[0] != '\0' || WIFI_OVERRIDE;
         napped = napped && s_nap;
         bool stop_wifi = !muse_settings_wifi_on() || !have;
@@ -975,6 +1004,9 @@ void muse_glue_start(void) {
     muse_local_press_set_ui(muse_passcode_locked, muse_input_update_wake);
 #if !CONFIG_MUSE_UI_FREEINK   // the e-paper UI draws no update card: every prompted press counts
     muse_local_press_set_shown(muse_ui_update_prompt_shown);   // a press counts only while the card is on show
+#else
+    // Its keys read the Muse prompt's showings: an update prompt's showing is one of those, not the status light's.
+    muse_local_press_set_showing(muse_link_showing_add);
 #endif
     // First, before Link's Wi-Fi, BLE and tunnel and Muse's display take and
     // fragment internal RAM: the CPU's light-sleep retention memory.
@@ -1031,7 +1063,7 @@ void muse_glue_start(void) {
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
-        || muse_task_create(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper, tskNO_AFFINITY) != pdPASS) {
+        || muse_task_create(keeper_task, "muse_keep", KEEPER_STACK_BYTES, NULL, 4, &s_keeper, tskNO_AFFINITY) != pdPASS) {
         ESP_LOGE(TAG, "failed to start Muse tasks");
     }
 #endif
@@ -1210,6 +1242,9 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
     }
+    // A network status that comes in while the setup prompt is up (a reconnect, the tunnel), its press armed or a
+    // takeover's hello answered, leaves it on the screen: a press is the prompt's exactly while Muse shows it.
+    if (st != MUSE_LINK_CONFIRM && app_pairing_prompt_up()) st = MUSE_LINK_CONFIRM;
     muse_link_set_state(st);
 #if CONFIG_MUSE_AVATAR_SYNC
     if (state == LED_STATE_UNPAIRED) muse_avatar_clear();

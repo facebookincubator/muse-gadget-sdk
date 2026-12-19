@@ -56,7 +56,7 @@ curl -fsSL https://dev.meta.ai/install.sh | sh
 Then plug in your board, and start Muse Code from this directory:
 
 ```sh
-git clone https://github.com/facebookincubator/muse-gadget-sdk
+git clone https://github.com/meta/muse-gadget-sdk
 cd muse-gadget-sdk/esp32
 muse --disable-sandbox
 ```
@@ -220,6 +220,13 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
+## Wi-Fi setup from a phone
+
+On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+[add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
+Confirm the network name on the gadget before joining. The on-screen
+keyboard remains available.
+
 ## Per-network proxy
 
 For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
@@ -371,6 +378,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
 | LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | 4.3 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd43.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -789,6 +797,10 @@ their upstream licenses:
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
+- The ST7701 initialization table in
+  [`components/muse/boards/board_waveshare_p4_lcd43.c`](components/muse/boards/board_waveshare_p4_lcd43.c),
+  from Waveshare's BSP for the board (`waveshare/esp32_p4_wifi6_touch_lcd_4_3`
+  1.0.1), is Apache-2.0, as the comment above it says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see

@@ -956,6 +956,22 @@ void mg_play_ramp_in(int16_t *pcm, size_t n, size_t ramp)
     }
 }
 
+size_t mg_play_flush_fade(int16_t *fifo, size_t n)
+{
+    size_t fade = n < MG_PLAY_FLUSH_FADE ? n : MG_PLAY_FLUSH_FADE;
+    for (size_t i = 0; i < fade; i++) {
+        fifo[i] = (int16_t)((int32_t)fifo[i] * (int32_t)(fade - i) / (int32_t)(fade + 1));
+    }
+    return fade;
+}
+
+size_t mg_play_pad_chunk(int16_t *fifo, size_t n)
+{
+    size_t padded = (n + MG_PLAY_CHUNK - 1) / MG_PLAY_CHUNK * MG_PLAY_CHUNK;
+    memset(fifo + n, 0, (padded - n) * sizeof(int16_t));
+    return padded;
+}
+
 size_t mg_dec_conceal(mg_dec_t *d, int16_t *out, size_t cap, uint32_t us)
 {
     size_t want = (size_t)((uint64_t)us * MG_PLAY_OUT_RATE / 1000000u);
@@ -1301,6 +1317,13 @@ void mg_trim_owe(mg_trim_t *t, uint32_t gap_us)
 void mg_trim_forgive(mg_trim_t *t)
 {
     t->debt = 0;
+}
+
+void mg_trim_follow(mg_trim_t *t, uint32_t live_us, uint32_t live_allow_us, uint32_t out_us, uint32_t held_us)
+{
+    t->live_cap_us = live_us ? (int32_t)(live_us + live_allow_us - (out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : out_us)) : 0;
+    t->live_allow_us = live_us ? (int32_t)live_allow_us : 0;
+    t->repay_room = held_us >= MG_PLAY_REPAY_ROOM_US;
 }
 
 size_t mg_trim_run(mg_trim_t *t, int16_t *pcm, size_t n, size_t cap)

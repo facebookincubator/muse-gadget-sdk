@@ -267,6 +267,15 @@ typedef struct {
     uint8_t (*link_mode)(void *ctx);
     bool (*set_link_mode)(void *ctx, uint8_t mode);
     void (*link_params)(void *ctx, uint8_t out[6]);
+    /*
+     * ---- push-to-talk off (optional; NULL: nothing, as before) ----
+     * Push-to-talk went from on to off (set_settings, a new challenge), called where it changes: an off and an on in
+     * one write, or in one pump of queued commands, each come here. True: the open capture's output still queued
+     * goes unsent (a held turn's whole, the bench guard's held turn whole, else all of its audio not yet sent, an
+     * earlier capture's kept whole; its queued gestures still go, and its stop_mic comes with mg_proto_live_end).
+     * A held turn goes with everything queued inside it, a client's capture begun meanwhile included.
+     */
+    bool (*ptt_off)(void *ctx);
 } mg_proto_ops_t;
 
 

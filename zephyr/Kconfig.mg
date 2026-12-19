@@ -226,6 +226,13 @@ config MG_HAPTICS
 	  controls only for them. The XIAO has none (its "buzz" is an LED
 	  flash): off, those settings answer unsupported.
 
+config MG_LED0_PWM
+	def_bool $(dt_alias_enabled,led0) && $(dt_node_has_prop,led0,pwms)
+	select PWM
+	help
+	  led0 is a PWM channel (a pwm-leds node): src/mg_led.c drives it, at
+	  full duty for on, through the PWM driver.
+
 config MG_ASSISTANT_STATE
 	bool "Show the assistant state on the LED"
 	default y if $(dt_alias_enabled,led0)
@@ -777,7 +784,19 @@ config MG_UPDATE_KEY
 	  proof) takes one press of the talk button; a board with a dedicated
 	  update key can answer it with that key instead, one press. Off by
 	  default: the XIAO has one key, its talk key. A board with such a key
-	  turns this on and calls mg_core_update_key() from its input callback.
+	  turns this on and calls mg_core_update_key() from its input callback
+	  for the key's presses and releases (a gpio-keys key), and defines
+	  mg_board_update_key_pin() to name its pin: a press counts only
+	  while the LED shows the update cue and only if the key was seen up
+	  while it showed, by its debounced state and its pin (read, and its
+	  edges counted, as the talk button's). The hook has no default: a
+	  build without it fails to link, since the key's debounced state
+	  alone would let a press begun before the cue count. Input is synchronous
+	  (prj.conf): the callback runs in gpio-keys' work item on the system
+	  work queue. mg_core_update_key() never blocks there: it records the
+	  key's order and queues the press, and the app work queue takes the
+	  update lock; the board's callback must not sleep, wait on the system
+	  work queue or take the update lock itself.
 
 config MG_AUTOMATION
 	bool "Automation tools (bench and CI builds; off in release builds)"

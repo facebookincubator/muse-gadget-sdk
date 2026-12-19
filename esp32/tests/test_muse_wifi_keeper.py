@@ -71,7 +71,14 @@ enum { APP_WIFI_JOINED, APP_WIFI_NOT_NEARBY, APP_WIFI_FAILED, APP_WIFI_BUSY };
 typedef int app_wifi_join_t;
 static int s_ready, s_events;
 static uint32_t s_creds_gen;
-static bool s_keep_connected, s_inited = true;
+static bool s_inited = true;
+/* wifi_mgr's reconnect generations: a reconnect armed in this one goes ahead. */
+static atomic_uint s_link_gen = 1, s_kept_gen, s_armed_gen;
+static atomic_bool s_connect_pending;
+typedef void *SemaphoreHandle_t;
+static SemaphoreHandle_t s_reconnect_mutex;
+static int xSemaphoreTake(SemaphoreHandle_t m, int w) { (void)m; (void)w; return pdTRUE; }
+static int xSemaphoreGive(SemaphoreHandle_t m) { (void)m; return pdTRUE; }
 static atomic_bool s_sta_idle;
 static bool wifi_on, connected, timer_pending, gate_busy;
 static bool s_away, s_nap, s_chosen, s_joining, s_linked, s_editing;
@@ -101,10 +108,15 @@ static bool wifi_mgr_is_connected(void) { return connected; }
 static int xTimerStop(TimerHandle_t t, int w) {
     (void)t; (void)w; timer_pending = false; return 1;
 }
+/* No scan runs here: a reconnect that came due during one would wait (re-armed). */
+static atomic_bool s_scanning;
+static int xTimerChangePeriod(TimerHandle_t t, int p, int w) {
+    (void)t; (void)p; (void)w; timer_pending = true; return 1;
+}
 static void esp_wifi_disconnect(void) { disconnects++; connected = false; }
 static void xEventGroupClearBits(int a, int b) { (void)a; (void)b; }
 static void esp_wifi_connect(void) { connects++; }
-''' + function_source(wifi, "void wifi_mgr_disconnect(") + "\n" + function_source(
+''' + function_source(wifi, "static unsigned new_link_gen(") + "\n" + function_source(wifi, "void wifi_mgr_disconnect(") + "\n" + function_source(
             wifi, "static void reconnect_timer_cb("
         ) + r'''
 static bool app_wifi_nap(void) {
@@ -162,7 +174,7 @@ static void apply_tick(void) {
     wifi_on = t->on; s_ssid[0] = t->saved ? 's' : '\0';
     connected = t->connected; timer_pending = t->timer;
     s_nap = t->nap; gate_busy = t->busy;
-    s_keep_connected = t->timer || t->connected;
+    if (t->timer || t->connected) s_kept_gen = s_armed_gen = s_link_gen;   /* armed in the current generation */
 }
 static void xTaskNotifyWait(int a, unsigned b, uint32_t *pending, int wait) {
     (void)a; (void)b; (void)wait;

@@ -338,6 +338,9 @@ menu "Muse"
         config MUSE_BOARD_WAVESHARE_P4_LCD35
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (ESP32-P4 + C6)"
             depends on IDF_TARGET_ESP32P4
+        config MUSE_BOARD_WAVESHARE_P4_LCD43
+            bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (ESP32-P4 + C6, 480x800 MIPI-DSI)"
+            depends on IDF_TARGET_ESP32P4
 
         config MUSE_BOARD_DEOTALAND_ROROLEE
             bool "Deotaland RoRoLee (ESP32-S3, 240x120 AMOLED, three buttons, no touch)"
@@ -461,6 +464,7 @@ menu "Muse"
         default "ai_passport" if MUSE_BOARD_AI_PASSPORT
         default "wxm_wg1200" if MUSE_BOARD_WXM_WG1200
         default "waveshare_p4_lcd35" if MUSE_BOARD_WAVESHARE_P4_LCD35
+        default "waveshare_p4_lcd43" if MUSE_BOARD_WAVESHARE_P4_LCD43
         default "deotaland_rorolee" if MUSE_BOARD_DEOTALAND_ROROLEE
         default "viewe_smartring_plus" if MUSE_BOARD_VIEWE_SMARTRING_PLUS
         default "waveshare_s3_lcd19" if MUSE_BOARD_WAVESHARE_S3_LCD19
@@ -498,7 +502,7 @@ menu "Muse"
     # (the Watcher's USB-C goes to a CH342) or the chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || MUSE_BOARD_WAVESHARE_P4_LCD43 || !SOC_USB_SERIAL_JTAG_SUPPORTED
 
     # A board overlay can raise this for a quiet speaker (the CoreS3 sets
     # 100; the BLE gadget profiles 50). Used only until a volume is saved: a
@@ -1083,6 +1087,18 @@ endif
             gestures and the buttons by role. The power key, a voice call or
             the video view closes it. WebAssembly apps select it
             (components/muse_apps).
+
+    config MUSE_WIFI_PORTAL
+        bool "Set up Wi-Fi with a phone"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_STANDALONE
+        depends on ESP_WIFI_SOFTAP_SUPPORT && LWIP_DHCPS && SPIRAM
+        select LV_USE_QRCODE
+        default n
+        help
+            Add an on-demand WPA2 hotspot and local setup page to Wi-Fi
+            settings. Scan a QR code, then enter the network password on
+            the phone. Confirm the network on the gadget before joining.
+            The hotspot closes on submission, exit or after three minutes.
 
     config MUSE_VIDEO
         bool "Video streaming from a phone to the display"

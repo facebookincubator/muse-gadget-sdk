@@ -57,6 +57,12 @@ bool muse_ui_has_hold_region(void);
  * the controls that time their own holds (the home's Call button and hold
  * region) ask this. LVGL task. */
 bool muse_ui_touch_swiped(void);
+/* From any task: the touch now down is a swipe, as muse_ui_touch_swiped()
+ * last found it on the LVGL task (at its touch-down and at LVGL's read
+ * period while it's down). A board's own hold on the face starts no talk
+ * then: the swipe is the gesture's, the pairing prompt's back gesture at
+ * its lift included. */
+bool muse_ui_swiping(void);
 
 /* Bench and renderer: shows "face", "status", "settings" or
  * "settings/<page>" ("sound", "display", "talk", "about"...). LVGL task. */
@@ -136,6 +142,19 @@ void muse_ui_request_snapshot(void);
 bool muse_ui_update_prompt_shown(void);
 /* A card that asks for a press or a code is up: pairing, an update, or the passcode keypad. Any task. */
 bool muse_ui_card_shown(void);
+#if CONFIG_MUSE_WIFI_PORTAL
+/* For a prompt on a Settings page (the phone Wi-Fi setup's Join), as the setup prompt's Confirm takes a tap: from
+ * the touch-down's LVGL event, whether this touch may approve a prompt (a finger on the panel on a release build,
+ * never a bench press or the cable mirror's; any on a test or automation image), and *up_seq, where it was last seen
+ * up (muse_input_touch_press_seq). LVGL's task. */
+bool muse_ui_touch_confirms(uint32_t *up_seq);
+/* Something covers a Settings page's prompt: a dark screen, the video view, a subtitle band or a card. Any task. */
+bool muse_ui_settings_prompt_covered(void);
+/* Arms a Settings page's prompt as the setup prompt arms: once a frame that shows it is on the panel, shown() gets
+ * a new showing (muse_link_showing_add), unless it's covered by then. NULL drops an ask still waiting. One prompt at a
+ * time: a new ask replaces the last. LVGL's task. */
+void muse_ui_settings_prompt_ask(void (*shown)(uint32_t seq));
+#endif
 /* The Settings > Display > Rotation row the screen runs: the saved one once the board applied it at boot, else 0. */
 int muse_ui_rotation(void);
 #if CONFIG_LV_USE_SNAPSHOT

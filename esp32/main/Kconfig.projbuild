@@ -422,7 +422,7 @@ menu "ESP32 Device SDK"
             list their GATT services and characteristics, and read, write and
             subscribe to characteristics: ble.state, ble.power, ble.advertise,
             ble.scan, ble.connect, ble.disconnect, ble.discover, ble.read,
-            ble.write and ble.subscribe (main/ble_commands.c). Needs the
+            ble.write and ble.subscribe (xplat/ble_commands). Needs the
             central, observer and GATT client roles
             (tools/coexist/sdkconfig.nimble-tuned keeps them).
 
@@ -601,7 +601,8 @@ menu "ESP32 Device SDK"
             confirm, with the press taken as now, so it confirms only a
             prompt already showing. The board prints "@pair.pending" when a
             confirmation starts waiting and answers "@pair.confirm confirmed",
-            or "@pair.confirm none" when nothing was confirmed (the log says
+            "@pair.confirm consumed" when a setup waits but its prompt isn't on
+            show yet, or "@pair.confirm none" when nothing waits (the log says
             why), as boards with the Muse UI do (tools/mg_confirm.py,
             mg_ble_client.py setup --confirm-serial). ">crash" is a
             deliberate panic, as the Muse console's crash word, for the

@@ -52,6 +52,7 @@ class BleClientTest(unittest.TestCase):
                 [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
                  *_sanitizer_flags(cc),
                  "-I", str(TESTS / "ble_client_fakes"), "-I", str(ROOT / "main"),
+                 "-I", str(ROOT.parent / "xplat/ble_commands/include"),
                  str(TESTS / "ble_client_harness.c"), str(ROOT / "main/ble_client.c"),
                  "-o", str(binary)],
                 capture_output=True, text=True,

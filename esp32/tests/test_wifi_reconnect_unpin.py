@@ -25,6 +25,7 @@ why it failed (wifi_mgr_last_join_failure(), setup's wifi_failed reason).
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -115,14 +116,16 @@ static void note_associated(const wifi_event_sta_connected_t *ev) { (void)ev; }
 static void note_link_up(void) {}
 static void note_link_down(void) {}
 static atomic_bool s_sta_idle;
-static bool s_connecting, s_keep_connected;
+static bool s_connecting;
+/* wifi_mgr's reconnect generations (keep_connected(), from wifi_mgr.c). */
+static atomic_uint s_link_gen = 1, s_join_gen, s_kept_gen;
 static int s_retry;
 static atomic_int s_join_failure;
 static atomic_bool s_join_associated;
 #define MAX_INITIAL_RETRY 3
 #define RECONNECT_BACKOFF_MIN_MS 1000
 static int s_reconnect_backoff_ms = 1000;
-static void schedule_reconnect(void) { s_reconnects++; }
+static void schedule_reconnect(unsigned gen) { (void)gen; s_reconnects++; }
 static void cache_connected_ap(void) {}
 static void cache_disconnect_rssi(const wifi_event_sta_disconnected_t *ev) { (void)ev; }
 /* One task here: the config lock (test_wifi_join_auth's cfg_race tests it). */
@@ -145,7 +148,7 @@ int main(void) {
     s_cfg.sta.bssid_set = true;
     s_cfg.sta.channel = 6;
     s_cfg.sta.scan_method = WIFI_FAST_SCAN;
-    s_keep_connected = true;   // associated once: reconnects run forever
+    s_kept_gen = s_link_gen;   // associated once: reconnects run forever
 
     // The AP drops out: the first reconnect still targets it.
     disconnect(WIFI_REASON_BEACON_TIMEOUT);
@@ -170,7 +173,7 @@ int main(void) {
 
     // A first join (wifi_mgr_connect()'s window). Nothing heard: it ran out
     // of time, or gave up without a reason worth showing.
-    s_keep_connected = false;
+    s_kept_gen = 0;
     s_connecting = true;
     CHECK(strcmp(join_failure_name(true), "timeout") == 0);
     CHECK(strcmp(join_failure_name(false), "") == 0);
@@ -225,7 +228,7 @@ int main(void) {
 #endif
     // Once joined, a drop is the reconnect's business, not a join's reason.
     s_connecting = false;
-    s_keep_connected = true;
+    s_kept_gen = s_link_gen;
     atomic_store(&s_join_failure, 0);
     disconnect(WIFI_REASON_AUTH_FAIL);
     CHECK(strcmp(join_failure_name(false), "") == 0);
@@ -252,8 +255,11 @@ def _extract(source: str) -> str:
 
 class WifiReconnectUnpinTest(unittest.TestCase):
     def _run(self, muse: int) -> None:
-        code = (f"#define CONFIG_MUSE_ENABLED {muse}\n" + PRELUDE
-                + _extract(WIFI_MGR_C.read_text()) + HARNESS)
+        source = WIFI_MGR_C.read_text()
+        keep = re.search(r"static bool keep_connected\(void\) \{.*?\n\}\n", source, re.S)
+        self.assertIsNotNone(keep)
+        code = (f"#define CONFIG_MUSE_ENABLED {muse}\n" + PRELUDE + keep.group(0)
+                + _extract(source) + HARNESS)
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "wifi_reconnect.c"
             binary = Path(tmp) / "wifi_reconnect"
