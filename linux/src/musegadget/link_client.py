@@ -616,24 +616,25 @@ class LinkSession:
     @asynccontextmanager
     async def stream_http(
         self, method: str, path: str, body: bytes = b"", *, headers: Sequence[Header] = (),
-        max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES,
+        max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES, service: str = "daemon",
     ) -> AsyncIterator[HttpStream]:
         """Open a bounded HTTP response stream; closing it cancels its request.
 
         The response status and headers are available on entry. Consumers
         iterate byte chunks without holding up the control stream. Pending
         chunks coalesce into 16 KiB buffers. A consumer that exceeds its byte
-        budget fails independently; the default budget is 1 MiB.
+        budget fails independently; the default budget is 1 MiB. ``service``
+        names the VM backend, as for ``request``.
         """
         if not self._running:
             raise ConnectionError("Muse session is not connected")
-        stream = HttpStream(max_buffer_bytes)
+        stream = HttpStream(max_buffer_bytes, service)
         stream_id = None
 
         def encrypt():
             nonlocal stream_id
             encrypted = self._transport.encrypt_http_request(
-                method, path, body, headers=self._http_headers(headers),
+                method, path, body, service=service, headers=self._http_headers(headers),
             )
             stream_id = encrypted.stream_id
             self._streams[stream_id] = stream
@@ -648,7 +649,7 @@ class LinkSession:
                 self._streams.pop(stream_id, None)
                 if not stream.ended and not stream.reset_requested:
                     stream.reset_requested = True
-                    await self._reset_stream(stream_id)
+                    await self._reset_stream(stream_id, service)
             stream.close()
 
     async def open_side_chat(self, session_id: str) -> SideChat:
@@ -734,29 +735,31 @@ class LinkSession:
                     yield chunk
                 return
 
-    async def _reset_stream(self, stream_id: int) -> None:
+    async def _reset_stream(self, stream_id: int, service: str) -> None:
         if not self._running:
             return
         try:
             await self._send_complete(
-                lambda: self._transport.encrypt_reset(stream_id, reason="consumer closed"),
+                lambda: self._transport.encrypt_reset(stream_id, service=service, reason="consumer closed"),
             )
         except Exception:
             log.debug("could not cancel closed Muse stream", exc_info=True)
 
     async def stream_request(self, method: str, path: str, *, headers=None,
                              max_buffer_bytes: int = MAX_BUFFER_BYTES,
-                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS) -> StreamingRequest:
+                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS,
+                             service: str = "daemon") -> StreamingRequest:
+        """Open a request whose body stays open; ``service`` names the VM backend, as for ``request``."""
         if max_buffer_bytes < 1 or max_buffer_chunks < 1:
             raise ValueError("stream limits must be positive")
         stream = None
 
         def encrypt():
             nonlocal stream
-            encrypted = self._transport.start_stream_request(method, path, headers=headers)
+            encrypted = self._transport.start_stream_request(method, path, service=service, headers=headers)
             stream = StreamingRequest(self, encrypted.stream_id,
                                       max_buffer_bytes=max_buffer_bytes,
-                                      max_buffer_chunks=max_buffer_chunks)
+                                      max_buffer_chunks=max_buffer_chunks, service=service)
             self._requests[encrypted.stream_id] = stream
             return encrypted
 
@@ -865,7 +868,7 @@ class LinkSession:
                 if stream is not None:
                     if not stream.on_frame(frame):
                         stream.reset_requested = True
-                        task = asyncio.ensure_future(self._reset_stream(frame.stream_id))
+                        task = asyncio.ensure_future(self._reset_stream(frame.stream_id, stream.service))
                         self._tasks.add(task)
                         task.add_done_callback(self._tasks.discard)
                 else:
@@ -1033,8 +1036,9 @@ def acknowledgement(result: dict) -> dict:
 class HttpStream:
     """Response headers and bounded byte chunks dispatched by the reader."""
 
-    def __init__(self, max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES) -> None:
+    def __init__(self, max_buffer_bytes: int = MAX_STREAM_BUFFER_BYTES, service: str = "daemon") -> None:
         self.ready = asyncio.get_running_loop().create_future()
+        self.service = service   # the Noise service its request addressed, which a reset must name too
         self.status = 0
         self.headers: list[Header] = []
         self.ended = False
