@@ -106,6 +106,21 @@ size_t muse_text_strip_markdown(char *s, uint64_t wrapped);
  */
 void muse_text_sentence_case(char *s);
 
+/*
+ * Removes widget reference markers ("[[hatch_widget:<id>]]") from completed
+ * reply text in place in O(n) time. Matches muse_chat_session.cpp's
+ * remove_widget_marker() and muse_options_json.c's clean_question() on
+ * unclosed openings (truncating at the opening) and on markers reconstituted
+ * across a glued removal (resuming at the join). When clipped is true (the
+ * input was cut off at a buffer limit), a trailing partial prefix of
+ * "[[hatch_widget:" is treated as an unclosed opening and truncated too.
+ * Removing a marker keeps one separator when visible text sits on both sides
+ * ('\n' if a newline was adjacent, else ' ' if whitespace was adjacent) and
+ * trims leading/trailing whitespace adjacent to removed markers. Unrelated
+ * "[[...]]" text is left untouched. Returns true if anything was removed.
+ */
+bool muse_text_strip_widgets(char *s, bool clipped);
+
 #ifdef __cplusplus
 }
 #endif

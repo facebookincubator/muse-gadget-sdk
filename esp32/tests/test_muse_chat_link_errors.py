@@ -47,6 +47,7 @@ class ChatLinkErrors(unittest.TestCase):
 #include "cJSON.h"
 #include "muse_chat.h"
 #include "muse_chat_priv.h"
+#include "muse_text.h"
 #define ESP_LOGW(tag,...) ((void)(tag))
 #define ESP_LOGI(tag,...) ((void)(tag))
 #define portMAX_DELAY 0
@@ -953,6 +954,432 @@ static void emptied_row_at_a_full_reply(void) {
     final("b","note","Second"); pump(); assert(strlen(s_turn.text)==TEXT_MAX-1);
     final("b","note",""); pump(); assert(!strcmp(s_turn.text,full));
 }
+static void widget_references(void) {
+    char text[128];
+    /* 1. Mixed text and complete widget reference (synthetic id): keeps surrounding text, no "[[". */
+    begin(); release(); note_ack();
+    final("w1","note","Here is your summary. [[hatch_widget:widget-00000000-0000-4000-8000-000000000000]]");
+    assert_replied("Here is your summary.");
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_REPLY);
+    assert(!strcmp(text,"Here is your summary.") && !strstr(text,"[["));
+    now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    /* 2. Unclosed marker and follow-up row with "]]": truncates cleanly, never swallows the next row. */
+    begin(); release(); note_ack();
+    final("w2a","note","Keep this. [[hatch_widget:clipped-id");
+    assert_replied("Keep this.");
+    final("w2b","note","And this]] stays.");
+    assert_replied("Keep this. And this]] stays.");
+    now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    /* 3. Row clipped at TEXT_MAX=1024 (1,023 B decoded-text cap): post-opening, mid-opening,
+     * and delta-append mid-opening clips all truncate cleanly with no partial opener leaked. */
+    begin(); release(); note_ack();
+    char clipped[1200];
+    memset(clipped,'a',1000);
+    strcpy(clipped+1000," [[hatch_widget:widget-00000000-0000-4000-8000-000000000000]]");
+    final("w3a","note",clipped);
+    pump(); assert(s_turn.phase==T_REPLY && s_turn.replied && strlen(s_turn.text)==1000 && !strstr(s_turn.text,"["));
+    now+=100000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    begin(); release(); note_ack();
+    memset(clipped,'b',1018);
+    strcpy(clipped+1018," [[hatch_widget:widget-00000000-0000-4000-8000-000000000000]]");
+    final("w3b","note",clipped);
+    pump(); assert(s_turn.phase==T_REPLY && s_turn.replied && strlen(s_turn.text)==1018 && !strchr(s_turn.text,'['));
+    now+=100000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    begin(); release(); note_ack();
+    char head_chunk[1020];
+    memset(head_chunk,'c',1017); head_chunk[1017]=0;
+    delta("text_append","w3c","note",head_chunk);
+    delta("text_append","w3c","note"," [[hatch_widget:w]]");
+    delta("text_append","w3c","note","TAIL_MUST_NOT_APPEND");
+    delta("message_done","w3c","note","");
+    pump(); assert(s_turn.phase==T_REPLY && s_turn.replied && strlen(s_turn.text)==1017 && !strchr(s_turn.text,'[') && !strstr(s_turn.text,"TAIL"));
+    now+=100000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    /* 4. Separators, glued marker reconstitution, clipped partial openers, and unrelated brackets. */
+    struct { const char *in, *want; bool clipped, changed; } cases[] = {
+        { "one [[hatch_widget:w]]two", "one two", false, true },
+        { "one[[hatch_widget:w]] two", "one two", false, true },
+        { "Options:\n[[hatch_widget:x]] Pick one", "Options:\nPick one", false, true },
+        { "Line 1\n\n[[hatch_widget:x]]\nLine 2", "Line 1\nLine 2", false, true },
+        { "[[hatch_widget:w1]]   hello", "hello", false, true },
+        { "a [[hatch_widget:w1]] [[hatch_widget:w2]] b", "a b", false, true },
+        { "a[[hatch_widget:w]]b", "ab", false, true },
+        { "Just [[not a widget]] here", "Just [[not a widget]] here", false, false },
+        { "Literal trailing [", "Literal trailing [", false, false },
+        { "Clipped trailing [[hatch_wid", "Clipped trailing", true, true },
+        { "Clipped one bracket [", "Clipped one bracket", true, true },
+        { "[[hatch_[[hatch_widget:a]]widget:b]]", "", false, true },
+        { "hello [[hatch_[[hatch_widget:a]]widget:b]]", "hello", false, true },
+        { "hello [[hatch_[[hatch_widget:a]]widget:b", "hello", false, true },
+        { "[[hatch_[[hatch_[[hatch_widget:a]]widget:b]]widget:c]]", "", false, true },
+        { "ok [[hatch_[[hatch_widget:a]]wid", "ok", true, true },
+        { "ok [[hatch_widget:[[hatch_widget:[[hatch_widget:", "ok", false, true },
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
+        char buf[128];
+        strcpy(buf, cases[i].in);
+        assert(muse_text_strip_widgets(buf, cases[i].clipped) == cases[i].changed);
+        assert(!strcmp(buf, cases[i].want));
+    }
+
+    /* 5. Split marker across delta.text_append chunks strips cleanly at s_delta fallback. */
+    begin(); release(); note_ack();
+    delta("message_start","w5","note","");
+    delta("text_append","w5","","Hello [[hatch_");
+    delta("text_append","w5","","widget:split-id]] world");
+    delta("message_done","w5","","");
+    assert_replied("Hello world");
+    now+=20000000; pump(); assert(s_turn.phase==T_IDLE);
+
+    /* 6. Standalone widget-only reply settles quietly at ~SETTLE_US (3 s) with EV_DONE,
+     * no caption, and no NO REPLY FROM MUSE; truly empty "" still fails at 60 s. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("w6","note","[[hatch_widget:only-1]]");
+    pump();
+    assert(s_turn.phase==T_REPLY && s_turn.replied && s_turn.quiet && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_DONE);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_NONE);
+
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("e6","note","");
+    pump();
+    now = s_turn.t_end + REPLY_TIMEOUT_US + 1;
+    pump();
+    assert(s_turn.phase==T_IDLE && !strcmp(s_turn.error, "NO REPLY FROM MUSE"));
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_SENT);
+    assert(muse_chat_turn_event(text,sizeof(text))==MUSE_CHAT_EV_ERROR);
+
+    /* 7. Repro 1: a question followed by a widget-only delta.message_done keeps the question
+     * and settles normally (raw display_text is non-empty, not emptied on purpose). */
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_start","q1","note","");
+    delta("text_append","q1","","Which color?");
+    delta("message_done","q1","note","[[hatch_widget:q1-w]]");
+    assert_replied("Which color?");
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 8. Repro 2: a question already on screen whose persisted row arrives widget-only
+     * stays on screen (not retracted to blank) and settles cleanly. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_done","q2","note","Which size?");
+    assert_replied("Which size?");
+    now += 500000;
+    final("q2","note","[[hatch_widget:q2-w]]");
+    pump();
+    assert(s_turn.phase==T_REPLY && !strcmp(s_turn.text, "Which size?"));
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 9. Cross-client correlation: a pre-ACK foreign widget-only row queues so on_ack's
+     * related() records its parent in s_rejected, rejecting a later parentless "Wrong answer". */
+    now = 1000000;
+    begin(); release();
+    final("f1","other","[[hatch_widget:foreign-w]]");
+    note_ack();
+    final("f1","","Wrong answer");
+    pump();
+    assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+    muse_chat_turn_cancel();
+
+    /* 10. Pre-ACK foreign widget-only row followed by a pre-ACK parentless done for the same
+     * message: the persisted widget row outranks the live done so its foreign parent stays and
+     * "Wrong answer" is rejected at ACK. */
+    now = 1000000;
+    begin(); release();
+    final("p1","other","[[hatch_widget:foreign-p1]]");
+    delta("message_done","p1","","Wrong answer");
+    note_ack();
+    pump();
+    assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+    muse_chat_turn_cancel();
+
+    /* 11. Question arriving as a live done, then its persisted widget-only row before pump():
+     * coalescing preserves the waiting question text instead of overwriting it with empty. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_done","p2","note","Keep waiting question?");
+    final("p2","note","[[hatch_widget:p2-w]]");
+    assert_replied("Keep waiting question?");
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 12. Reply emptied with "", then a widget-only done for the same message: s_gone clears
+     * widgets too, so the turn stays waiting and fails with NO REPLY FROM MUSE at 60 s. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("p3","note","");
+    delta("message_done","p3","note","[[hatch_widget:p3-w]]");
+    pump();
+    assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.quiet && !s_turn.text[0]);
+    now = s_turn.t_end + REPLY_TIMEOUT_US + 1;
+    pump();
+    assert(s_turn.phase==T_IDLE && !strcmp(s_turn.error, "NO REPLY FROM MUSE"));
+
+    /* 13. Pre-ACK foreign live done followed by its parentless widget-only row: coalescing
+     * preserves the waiting foreign parent so "Wrong answer" is rejected at ACK. */
+    now = 1000000;
+    begin(); release();
+    delta("message_done","q3","other","Wrong answer");
+    final("q3","","[[hatch_widget:q3-w]]");
+    note_ack();
+    pump();
+    assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+    muse_chat_turn_cancel();
+
+    /* 14. Draft streamed, Final shown, then widget-only persisted row for the same message:
+     * keeps "Final" instead of reviving the older streamed "Draft" from s_delta. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    delta("message_start","q4","note","");
+    delta("text_append","q4","","Draft");
+    final("q4","note","Final");
+    assert_replied("Final");
+    now += 500000;
+    final("q4","note","[[hatch_widget:q4-w]]");
+    pump();
+    assert(s_turn.phase==T_REPLY && !strcmp(s_turn.text, "Final"));
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 15. Persisted widget-only row followed by its live done "Hello" before pump():
+     * coalescing promotes the live done's text so "Hello" shows instead of ending silently. */
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("q5","note","[[hatch_widget:q5-w]]");
+    delta("message_done","q5","note","Hello");
+    assert_replied("Hello");
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    /* 16. Transcript-backed reply without display_text strips widget references too (both mixed
+     * text and widget-only transcript settling quietly at ~3 s). */
+    now = 1000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"t1\",\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"t1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"From transcript [[hatch_widget:tr1]]\"}]}]}}}\n");
+    assert_replied("From transcript");
+    now += 20000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+
+    now = 1000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"t2\",\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"t2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"[[hatch_widget:tr2]]\"}]}]}}}\n");
+    pump();
+    assert(s_turn.phase==T_REPLY && s_turn.replied && s_turn.quiet && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
+}
+typedef struct {
+    int phase; bool replied; int64_t t_show, t_reply; char text[128];
+    int evs[8]; char ev_txt[8][64]; int nev;
+} parity_snap_t;
+static void parity_drain_evs(parity_snap_t *s) {
+    s->nev = 0;
+    while (s->nev < 8) {
+        int e = muse_chat_turn_event(s->ev_txt[s->nev], sizeof(s->ev_txt[0]));
+        if (e == MUSE_CHAT_EV_NONE) break;
+        s->evs[s->nev++] = e;
+    }
+}
+static void parity_assert_same(const parity_snap_t *a, const parity_snap_t *b) {
+    assert(a->phase == b->phase && a->replied == b->replied &&
+           a->t_show == b->t_show && a->t_reply == b->t_reply &&
+           !strcmp(a->text, b->text) && a->nev == b->nev);
+    for (int i = 0; i < a->nev; i++) {
+        assert(a->evs[i] == b->evs[i] && !strcmp(a->ev_txt[i], b->ev_txt[i]));
+    }
+}
+/* Parity & widget-only settlement: rows with visible text plus widget references match
+ * already-stripped rows, while widget-only rows count as non-empty replies (emptied decided
+ * on raw display_text) that settle quietly after SETTLE_US without retracting shown text. */
+/* After the ACK, a widget-only final naming no request, then (before the voice task looks) its row naming another
+ * request, or its emptied row: that final goes, and the turn waits for its answer. */
+static void a_widget_only_final_named_anothers_or_emptied_goes(void) {
+    for (int emptied = 0; emptied < 2; emptied++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","","[[hatch_widget:w]]");
+        if (emptied) final("a","",""); else final("a","other","[[hatch_widget:w]]");
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
+/* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
+static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:w]]"); pump();
+    delta("message_start","b","note",""); delta("text_append","b","note","Second");
+    delta("text_append","a","","late");
+    delta("message_done","b","note","");
+    assert_replied("Second");
+}
+/* After the ACK, a widget-only row, then before a poll a stale live done of it with an empty display_text: the reply
+ * still counts, and the turn ends quietly. */
+static void a_stale_emptied_done_after_a_widget_only_row_leaves_it(void) {
+    now = 1000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:w]]");
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"a\",\"parent_message_id\":\"note\",\"display_text\":\"\"}}\n");
+    pump(); assert(s_turn.phase==T_REPLY && s_turn.replied && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase==T_IDLE && !s_turn.error[0]);
+}
+/* A widget-only done, then its message's row naming itself as the parent, with text: the text shows. */
+static void a_self_parented_row_after_a_widget_only_done_shows(void) {
+    begin(); release(); note_ack();
+    delta("message_done","a","note","[[hatch_widget:w]]");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"parent_message_id\":\"a\",\"display_text\":\"Four.\"}}\n");
+    assert_replied("Four.");
+}
+static void widget_references_match_stripped_rows(void) {
+    parity_snap_t plain, wid;
+
+    /* 1. Mixed-widget rows [r1, r2] before pump() match pre-stripped [r1, r2]. */
+    for (int pass = 0; pass < 2; pass++) {
+        now = 2000000;
+        begin(); release(); note_ack();
+        final("r1","note", pass ? "Beta [[hatch_widget:b1]]" : "Beta");
+        final("r2","note", pass ? "Gamma [[hatch_widget:g1]]" : "Gamma");
+        pump();
+        parity_snap_t *s = pass ? &wid : &plain;
+        s->t_show = s_turn.t_show; s->t_reply = s_turn.t_reply;
+        strlcpy(s->text, s_turn.text, sizeof(s->text));
+        now += 20000000; pump();
+        s->phase = s_turn.phase; s->replied = s_turn.replied;
+        parity_drain_evs(s);
+    }
+    parity_assert_same(&plain, &wid);
+    assert(!strcmp(wid.text, "Beta Gamma") && wid.phase == T_IDLE);
+
+    /* 2. Two shown replies + widget-only w + widget-only a vs explicit "" take-back of a:
+     * w does not evict a from seen[2], widget-only a keeps "Alpha Beta", explicit "" retracts a. */
+    now = 3000000;
+    begin(); release(); note_ack();
+    final("a","note","Alpha [[hatch_widget:a1]]"); pump();
+    final("b","note","Beta [[hatch_widget:b1]]"); pump();
+    now += 500000;
+    final("w","note","[[hatch_widget:w2]]"); pump();
+    assert(s_turn.t_reply == 3500000 && !strcmp(s_turn.text, "Alpha Beta"));
+    now += 500000;
+    final("a","note","[[hatch_widget:a2]]"); pump();
+    assert(!strcmp(s_turn.text, "Alpha Beta"));
+    final("a","note",""); pump();
+    assert(!strcmp(s_turn.text, "Beta"));
+    now += 20000000; pump();
+    assert(s_turn.phase == T_IDLE);
+
+    /* 3. Widget-only content row for a, then live done text for a (t_show starts at first visible text). */
+    for (int pass = 0; pass < 2; pass++) {
+        now = 4000000;
+        begin(); release(); note_ack();
+        if (pass) {
+            sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"content\":\"[[hatch_widget:c1]]\"}}\n");
+        } else {
+            sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"content\":\"\"}}\n");
+        }
+        pump();
+        now += 400000;
+        delta("message_done","a","note", pass ? "Hello [[hatch_widget:c2]]" : "Hello");
+        pump();
+        parity_snap_t *s = pass ? &wid : &plain;
+        s->t_show = s_turn.t_show; s->t_reply = s_turn.t_reply;
+        strlcpy(s->text, s_turn.text, sizeof(s->text));
+        now += 20000000; pump();
+        s->phase = s_turn.phase; s->replied = s_turn.replied;
+        parity_drain_evs(s);
+    }
+    parity_assert_same(&plain, &wid);
+    assert(!strcmp(wid.text, "Hello") && wid.t_show == 4400000 && wid.nev == 3 && wid.evs[1] == MUSE_CHAT_EV_REPLY && !strcmp(wid.ev_txt[1], "Hello"));
+
+    /* 4a. Envelope display_text + payload widget-only content: payload content is rank 2 (never retracts). */
+    for (int pass = 0; pass < 2; pass++) {
+        now = 5000000;
+        begin(); release(); note_ack();
+        final("a","note","Kept reply"); pump();
+        now += 400000;
+        if (pass) {
+            sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"display_text\":\"Hello\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"content\":\"[[hatch_widget:e1]]\"}}\n");
+        } else {
+            sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"display_text\":\"Hello\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"content\":\"\"}}\n");
+        }
+        pump();
+        parity_snap_t *s = pass ? &wid : &plain;
+        s->t_show = s_turn.t_show; s->t_reply = s_turn.t_reply;
+        strlcpy(s->text, s_turn.text, sizeof(s->text));
+        now += 20000000; pump();
+        s->phase = s_turn.phase; s->replied = s_turn.replied;
+        parity_drain_evs(s);
+    }
+    parity_assert_same(&plain, &wid);
+    assert(!strcmp(wid.text, "Kept reply"));
+
+    /* 4b. Envelope widget-only display_text on delta.message_done (raw non-empty -> not emptied) vs
+     * explicit "" display_text (emptied wins and suppresses payload text). */
+    now = 6000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"display_text\":\"[[hatch_widget:e2]]\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"text\":\"Hello\"}}\n");
+    pump();
+    assert(s_turn.phase == T_REPLY && s_turn.replied && !strcmp(s_turn.text, "Hello"));
+    muse_chat_turn_cancel();
+
+    now = 6000000;
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"display_text\":\"\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\",\"text\":\"Hello\"}}\n");
+    pump();
+    assert(!s_turn.text[0] && !s_turn.replied);
+    muse_chat_turn_cancel();
+
+    /* 5. Widget-only reply settles quietly at ~3 s (SETTLE_US); follow-up text arriving before
+     * SETTLE_US starts the reading clock (t_show) at the first visible text. */
+    now = 7000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:first]]"); pump();
+    assert(s_turn.phase == T_REPLY && s_turn.replied && s_turn.quiet && !s_turn.text[0]);
+    now += 4000000; pump();
+    assert(s_turn.phase == T_IDLE && !s_turn.error[0] && !s_turn.text[0]);
+    parity_drain_evs(&wid);
+    assert(wid.nev == 2 && wid.evs[0] == MUSE_CHAT_EV_SENT && wid.evs[1] == MUSE_CHAT_EV_DONE);
+
+    now = 7000000;
+    begin(); release(); note_ack();
+    final("a","note","[[hatch_widget:first]]"); pump();
+    now += 1500000;
+    final("b","note","Late [[hatch_widget:second]] answer"); pump();
+    assert(s_turn.t_show == 8500000 && !s_turn.quiet && !strcmp(s_turn.text, "Late answer"));
+    now += 20000000; pump();
+    assert(s_turn.phase == T_IDLE && !s_turn.error[0]);
+}
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+static void widget_retraction_matches_stripped_review(void) {
+    /* Widget-only update on an already-shown message does NOT retract it or drop it from review;
+     * an explicit empty display_text "" still retracts a and leaves only b in review. */
+    now = 8000000;
+    begin(); release(); note_ack();
+    final("a","note","First [[hatch_widget:r1]]"); pump();
+    final("b","note","Second [[hatch_widget:r2]]"); pump();
+    final("w","note","[[hatch_widget:r3]]"); pump();
+    final("a","note","[[hatch_widget:r4]]"); pump();
+    assert(!strcmp(s_turn.text, "First Second") && nkept == 2 && !strcmp(kept[0], "a") && !strcmp(kept[1], "b"));
+    final("a","note",""); pump();
+    assert(!strcmp(s_turn.text, "Second") && nkept == 1 && !strcmp(kept[0], "b"));
+    muse_chat_turn_cancel();
+}
+#endif
 int main(int argc,char **argv) {
     assert(argc==2); muse_chat_start();
     switch(atoi(argv[1])) {
@@ -1001,6 +1428,7 @@ int main(int argc,char **argv) {
     case 51: unshown_reply_emptied_leaves_the_review(); break;
     case 57: unshown_reply_and_its_row_are_reviewed_once(); break;
     case 15: emptied_row_leaves_the_other_reviewed(); break;
+    case 64: widget_retraction_matches_stripped_review(); break;
 #endif
     case 25: rows_and_live_events_numbered_apart(); break;
     case 26: another_clients_reply(); break;
@@ -1020,6 +1448,12 @@ int main(int argc,char **argv) {
     case 61: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
     case 62: a_third_shown_reply_emptied_after_another_clients_row(); break;
     case 63: three_foreign_rows_then_the_first_ones_done_before_the_ack(); break;
+    case 68: widget_references(); break;
+    case 69: widget_references_match_stripped_rows(); break;
+    case 65: a_widget_only_final_named_anothers_or_emptied_goes(); break;
+    case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
+    case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
+    case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1035,7 +1469,8 @@ int main(int argc,char **argv) {
             compiled = subprocess.run([
                 os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', *defines,
                 '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
-                str(c), *cjson_source(cjson), '-o', str(binary)
+                '-include', str(ROOT / 'tests/host_compat.h'),
+                str(c), str(ROOT / 'components/muse/muse_text.c'), *cjson_source(cjson), '-o', str(binary)
             ], capture_output=True, text=True)
             if compiled.returncode:
                 raise RuntimeError(compiled.stderr)
@@ -1243,3 +1678,22 @@ int main(int argc,char **argv) {
 
     def test_three_foreign_rows_then_the_first_ones_done_before_the_ack_isnt_shown(self):
         self.run_case(63)
+
+    def test_widget_references_are_stripped_from_reply_captions(self):
+        self.run_case(68)
+
+    def test_widget_references_match_the_same_rows_without_them(self):
+        self.run_case(69)
+        self.run_case(64, watcher=True)
+
+    def test_a_widget_only_final_named_anothers_or_emptied_before_a_poll_goes(self):
+        self.run_case(65)
+
+    def test_a_late_piece_of_a_widget_only_final_leaves_the_next_reply(self):
+        self.run_case(66)
+
+    def test_a_stale_emptied_done_after_a_widget_only_row_leaves_it(self):
+        self.run_case(67)
+
+    def test_a_self_parented_row_after_a_widget_only_done_shows(self):
+        self.run_case(70)
