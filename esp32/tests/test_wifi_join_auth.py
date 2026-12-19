@@ -59,6 +59,8 @@ class WifiJoinAuthTest(unittest.TestCase):
              "-pthread", *sanitizer_flags(),
              # ESP-IDF's default: stations join OWE networks.
              "-DCONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=1",
+             # A BLE controller that sleeps between events (the S3 boards'): wifi_mgr holds it awake (ble_awake.h).
+             "-DCONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=1",
              # The fakes first: they stand in for ESP-IDF's headers of the same names.
              "-I", str(ROOT / "tests" / "wifi_mgr_fakes"),
              "-I", str(ROOT / "main"),
@@ -188,6 +190,9 @@ class WifiJoinAuthTest(unittest.TestCase):
 
     def test_a_reconnect_waits_for_a_scan(self) -> None:
         self.run_case("reconnect_waits_for_scan")
+
+    def test_the_ble_controller_stays_awake_while_wifi_scans_or_joins(self) -> None:
+        self.run_case("ble_awake")
 
 
 if __name__ == "__main__":

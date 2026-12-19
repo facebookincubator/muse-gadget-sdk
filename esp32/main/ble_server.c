@@ -16,6 +16,7 @@
 
 #include "muse_restart.h"
 #include "ble_server.h"
+#include "ble_awake.h"
 #include "adv_pace.h"
 #include "muse_local_press.h"
 #include "muse_wdt.h"
@@ -1779,6 +1780,7 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
         ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
         return;
     }
+    ble_awake_controller_up();   // a Wi-Fi scan or join already under way keeps it awake (ble_awake.h)
     // ble_server's NPL events: their pool blocks, once, right after the host's own (s_dc_lock's comment).
     ble_npl_event_init(&s_dc_event, delayed_disconnect_event, NULL);
     ble_npl_event_init(&s_pd_event, disconnect_pairing_session_event, NULL);
