@@ -122,6 +122,11 @@ tools/build.sh --bench    # bench:   build/bk7258/aitoy_bench
 `BUILD_JOBS=N` limits the cores (on a shared machine, also `nice -n 19`).
 The build prints `IMAGE <all-app.bin> <sha256> <size>` (the whole flash
 image) and `SMP <file> <sha256> <size>` (the update file, `docs/ota.md`).
+One tree builds the same `all-app.bin`, byte for byte, in any checkout:
+`build.sh` dates the image by its commit (`SOURCE_DATE_EPOCH`, unless you set
+one), so compare images by SHA-256. The update file differs every build (its
+ECDSA signature is randomized, and the SDK's packer stamps the time it
+packed): compare update files by build id and size.
 Armino reads one full config per core and writes it back as it fills in
 defaults, so `build.sh` generates `release.config` / `bench.config` from
 the tracked `defconfig` files (the bench one with `overlay-bench.config`
@@ -227,7 +232,8 @@ python3 tests/host/run.py --strict   # a skipped check fails its suite
 
 Host C tests per component (`components/*/host/run.sh`,
 `components/aitoy_audio/test/run_host.sh`), with the host compiler and no
-board, on Linux. They need zlib and Beken's SDK fetched (`BEKEN_SDK_ROOT`: its
+board, on Linux (and `tests/host/build_time.sh`: the build time `build.sh`
+gives the SDK). They need zlib and Beken's SDK fetched (`BEKEN_SDK_ROOT`: its
 cJSON, its Mbed TLS 3.5.2 for the Wi-Fi session and the update engine's
 signature check, built once into `~/.cache`, unless pkg-config has an
 `mbedcrypto` 3.5 or later, and its venv's pycryptodome and `cryptography`,

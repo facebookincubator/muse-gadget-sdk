@@ -91,7 +91,12 @@ the install leaves the package in place and the next boot installs again.
 
 The build id is a hash of the sources, the variant and the signing key
 (`tools/build.sh`), so two different trees, a tree's release and bench
-builds, or one tree built with two keys never share one.
+builds, or one tree built with two keys never share one. Two builds of one
+tree still make two different update files (the signature is randomized
+ECDSA, and the SDK's packer stamps the package header with the time it
+packed), so compare update files by build id and size; the flash image,
+`all-app.bin`, dated by its commit, is the same byte for byte, so compare it
+by SHA-256.
 
 ## Signing
 
