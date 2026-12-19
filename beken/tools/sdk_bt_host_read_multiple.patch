@@ -1,0 +1,178 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Build-time fixes to the SDK's prebuilt Bluetooth host archive, until Beken ships a corrected
+# build (reported upstream). The archive's GATT server (the ethermind reference server it compiles
+# in) mishandles incoming ATT requests from any connected central, before any pairing:
+#   - ATT Read Multiple (opcode 0x0E): the handler's copy loop runs before its 11-entry size check
+#     (appl_gatt_server.c:2325-2331 vs :1083), overwriting the stack past the table.
+#   - ATT Prepare Write (opcode 0x16): a truncated PDU underflows the value length (datalen-4 as
+#     u16), and the response echoes memory far past the request (appl_att_cb +0x55e..+0x576).
+#   - ATT Find By Type Value (opcode 0x06): the search loop retries a length or content mismatch
+#     without checking whether the fetch advanced (gatt_db_api.c:1392-1423), and the fetch leaves its
+#     marker unchanged when no next handle lies in the range (:451-458), so a search whose last
+#     type-matching attribute's value mismatches refetches that attribute forever: the Bluetooth
+#     host stops responding. Any readable attribute works (type found by Read By Type first).
+#   - The same search's value compare (gatt_get_type_val, gatt_db_internal.c:358) and type lookup
+#     (gatt_get_type_id, :245) take the request's own lengths: the value memcmp reads the request's
+#     length from the stored value (a byte-granular prefix oracle reaching far past short stored
+#     values), matches on prefix instead of exact length, and the type lookup compares a UUID of any
+#     requested length against the packed pool.
+#   - The authorization walk (appl_check_attr_dev_authorization, appl_service.c:995-1009) runs
+#     BEFORE the opcode dispatch and indexes the attribute table by attacker-supplied handles
+#     bounded only by 254 against the 120 attributes this firmware registers: out-of-bounds reads
+#     and an ATT-error-code oracle, plus an 8-bit counter against a 16-bit length that never
+#     terminates on a 512-byte handle list.
+#   - No request's length is checked before its parameters are read: of a PDU shorter than its
+#     opcode's fixed header (ATT Read as the two bytes 0a ff) the handles, offset, type or flags come
+#     from past the PDU's end (appl_gatt_server.c:2101-2527; the ATT layer's own Exchange MTU
+#     handler reads its MTU the same way, att_fsm_handlers.c:173), and the answer can carry them:
+#     ATT Error Response 01 0a ff XX 01 echoes a Read's handle, XX the byte after the PDU.
+#   - Nor is a response's: in every connected state, asked for or not, the ATT layer takes an Error
+#     Response's request opcode and error code (att_fsm_handlers.c:110, :130) and an Exchange MTU
+#     Response's MTU (:280) from a PDU of any length, and hands the Error Response to the GATT layer,
+#     which reads the same two bytes again (gatt.c:2221, :2233).
+# Ten changes; all touch function-local bytes only but 4 and 5, which also grow their
+# functions' sections by an appended island (relocation offsets are section-relative, so the members'
+# relocations are unchanged; the ELF section table is rewritten for the shifted data):
+#   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: dispatch-table halfword for opcode 0x0E,
+#      0x01e2 -> 0x002c, the existing unsupported-opcode answer (ATT Error, Request Not Supported).
+#      The protocol never uses Read Multiple.
+#   2. appl_gatt_server.c.obj, .text.appl_att_cb +0xcc: the same for opcode 0x16 (0x025d -> 0x002c).
+#      Long writes are refused by this firmware's GATT handler anyway (one write is one PDU), and
+#      its table's CCC descriptors never need a prepared write.
+#   3. gatt_db_api.c.obj, .text.BT_gatt_db_get_range_by_type_val: the two mismatch branches
+#      (+0xc6, +0xd2: bne 0x9a) now go through a 12-byte decision at +0x1a - loop only when the
+#      fetch reported more handles in range (its 0x6b14 code, held in fp), else return 0x6b15,
+#      "no such attribute", the code the search's other exhausted paths already use. The decision
+#      lives in the bytes of the function's own NULL-argument diagnostic log (relocation-free);
+#      that path keeps its 0x6b11 return and skips only the log line (+0x18: b.n +0x24).
+#   4. gatt_db_internal.c.obj, .text.gatt_get_type_val: the value compare branches to a 16-byte
+#      island that requires the requested length to equal the stored value's length (the entry's
+#      length halfword at +2) before the memcmp (a zero requested length still matches, as before); mismatched lengths
+#      walk on to the next attribute. Find By Type Value's value match is exact, and the compare
+#      never reads past the stored value.
+#   5. gatt_db_internal.c.obj, .text.gatt_get_type_id: a 12-byte island requires the requested type
+#      UUID's length to be 2 or 16 (the PDU formats) before any pool compare, else the lookup answers
+#      "no such type". A 16-byte compare against a 2-byte entry near the pool's end can still read a
+#      few bytes past the pool: a corrected archive remains the real fix.
+#   6. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
+#      movs r0,#0; bx lr (f8b5 bdf8... -> 0020 7047): ATT-layer authorization reports nothing to
+#      enforce, which is this firmware's actual state - its table registers plain read/write
+#      permissions only (BK_GATT_PERM_READ/WRITE; the SDK's authorization bit is "not used now"),
+#      so no walk or table lookup ever runs on attacker-supplied handles.
+#   7. appl_gatt_server.c.obj, .text.appl_att_cb: a length check in front of the opcode dispatch.
+#      +0x9c (cmp r3,#28; bhi: never taken, the opcode is 2..30 there) becomes b.w +0x468, where
+#      12 bytes of code and a 29-byte table (for each opcode 0x02..0x1e, the bytes its fixed header
+#      has after the opcode) take the place of the refused Read Multiple handler's first bytes
+#      (unreachable since change 1): a PDU at least that long goes on to the dispatch (+0xa0), a
+#      shorter one to the function's existing Invalid PDU answer (+0x59c: ATT Error Response, code
+#      0x04) with none of it read. Write Command (0x52) is dispatched apart: its branch (+0xf8) now
+#      passes through 8 bytes at +0x55e, in the refused Prepare Write handler (unreachable since
+#      change 2), which ignore one shorter than its handle (a command has no response).
+#   8. att_fsm_handlers.c.obj, .text.se_exchange_mtu_req_handler: rewritten in place between its
+#      entry and its call (+0x04..+0x2b, the same size, its three relocations where they were) to
+#      read the client's MTU only from a PDU that holds it; a shorter one gets the function's own
+#      invalid-MTU result (0x2f16), which appl_att_cb already answers Invalid PDU for.
+#   9. att_fsm_handlers.c.obj, .text.se_error_rsp_handler: rewritten in place, the same size, its
+#      relocation sites where they were (the att_connections literal at +0x44 now carries an addend
+#      of 24, the field the function reads). An Error Response that came in with fewer than its 4
+#      bytes after the opcode is dropped with none of it read: no state change and no notification
+#      (the GATT layer would read the same bytes), so a request waiting on it ends by its timer. One
+#      with them is handled as before.
+#  10. att_fsm_handlers.c.obj, .text.se_exchange_mtu_rsp_handler: +0x02..+0x19 and +0x56..+0x67
+#      rewritten in place, the same size (no relocation site lies in either). An Exchange MTU
+#      Response that came in without its 2-byte MTU gets the function's own invalid-MTU result
+#      (0x2f16, as an MTU of 22 or less always did) with none of it read; the layers above take the
+#      MTU from the ATT layer (BT_att_access_mtu), never from the PDU.
+# The patch also rewrites bk7258_ap/hash/libs_hash.txt (tools/build_tools/compute_files_hash.py over
+# the libs directory), which the SDK's bk_libs build verifies. The pinned hashes in sdk_pins.sh
+# cover the archive and the hash file; sdk_bt_host_read_multiple.before-after.txt shows the exact
+# bytes. A git binary delta, applied by fetch_sdk.sh like the source patches; the modified archive
+# itself is never committed or redistributed.
+diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
+index e871d497..ae8258b6 100755
+--- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
++++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
+@@ -1 +1 @@
+-26d15ace2a4ddc9e175e0a8fd6c557cd
++dd6ebec5326f22c7423c58b8242b3dbf
+diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..b689d325331eec8e113c0ade2a45f99785d04100 100644
+GIT binary patch
+delta 5422
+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
+
+delta 5177
+zcmc)NdrVVT90%~<Ev<sWsDQlDmWRBG77B>U6an!8Q`|*G1_}yV5d;*WD0%@+z=c0B
+z&K>9c1Jq1#Gn1()n>s*9wq=@0!XhS1=3{PbBpYOAVnp5dGDKj2t%}^{bAIRie&?QZ
+zA5D{%A1s%4R+LLC>{*PT)V@}I%0>8z_~zFq?r=64MZgKG^5Xulrj=H`0m7TuWZ)jF
+ztE*`MVc@{1{+eY(FZ6petr<qV{}K9+@T@aT{IP-Jhp{%-on9Nk$i)&qOQwE3$0)%_
+ziF23GK*GSmz<!cL3=OjHIwgsk&h}g9pr9A}A(7S%vHp{I>LWbsj2M%XVyWMW`;=^?
+z6z}^qGGVl0Uu}IGrHp|MCyvnuL2Qh)vAmN;biRx>8bKI3IW;|w26?}dQb*HOPN^?X
+zptMgTNA|0N(hRWa&{=w+yG69=Ve1gW&_pY34vsU5R?<qNnwde`kq9FdUN+w#C#?|#
+zLno)7Y$HQ$T^>pX5}r@IxSzK6$*@q<SjarrN`vA34^9joZ|l&}tI7&3r(XK2lr=#1
+zcfU}!AT|cdX-cG=yRom8Fw%nCb*3cRk*6C=f<cStt_&kX<mJ{;uiCSeH=H{}d42MO
+zzoq<OL2RDW6_k@vZnu)|RR{*2yt}TD`n4C)ZYY$ry}S={sSpIQF~nZKv-B#2sPi-o
+zVYuX|xgr-EGFsU!DjJqBQsK?yi-jtp;&CL5=jJ6|?gF71N5Xh+j=fip&E4;-P?c7w
+zIFNt|NI?b@U?P};8BBu7V6LxFS@h&G^JX8V{!Ep{-!f_Uh0EQgCr?@EPo8?KXpi`p
+zSs@Dw3JDBk{s)S@^f?}u4=kk4zJ6^iLu2V|b%#^YWAK-#Nc<#8*int8inG^$qp{31
+z@g_I>(~^z|ZbC<dBvxnJZLQ!mAAb@42f2RL5n-w9wpabxcBWgU4r58PEw7oL?vk3E
+z=?+zw2839G9HxL3Sc45r1zWHKdvE|pZ~|v=foU)u6rcoGa07SnfEnNkUf>Nr;0r47
+zgPAZ3#Ov^f0MI}n1VJ#&h7gzob77u7ASBdLEreXyw@Vtu`P#KOdzfe!7C7q6qh*gc
+zjniIk-qCQAmaI-G_w>P&r*2wB)J@&O`(Ziah!i20FSmz;p<hq+ghPIzWS2=4=VQ|%
+z(M~C|_1;(S>>gHNwk-S~+uZ&2(nsV<?)Fh-^(%{&QQ``UC^=S;>%Z5AI&rooxQ4|A
+zCR*2v&dPJ$GR3rL?$JaI>)8@I-^#Jf)@SlfXXWJH+_VF2zm>+Mhr-)19~M9uEQD}~
+zfJj&bQLq@6z*1NS(GUagz;ajtv9J=})yJgsS_zA(obD<K3ShArF5Y@BlP{G>$>*=@
+ztUQZXu(~WhPm)l})Y-gRpN%GfOJ-Ha`4wEXzUw&uxf55!s=ns)xi;od&-<d7Gec_4
+zvJY9vIa9W!p7-RgvZ|Zjc1->xNX~h&FU3?YyNzJBWG;~c4^+iccKS}|Dw%%+idwc-
+z3|CpP7|K|U80=Y#7>=-qVz|VVjl8E!AtNedw}ZWH*hf|iEV%}jBc`h-5P2}=Wvva{
+z^Yg5UW)ktG;kd>c#d15!N~XkRet3nKb7pMH6)dS{bHqR_1wpoGDp4hC^u?`Iij&${
+ztysOs7M98ESf`lMGOkIS=|WW3yBZ5?Lb{Hv6w{B9_GPu6GHX_Ww4^<T9dF`i$h^FW
+zCb22^(yZAnae4sj5~mlciI%Vw74}m%^KzCPXewoq&AdC;%({9^JuQ0tiLOhD{BR!{
+z)>v8WEDa_)&kjaJxN!~o+s*vN>%Bh-`b&r7lC8}((UIFU%Q%H*Y2{+(RTFpIqP@jm
+zYjULb8|`(c^hQk_tb*0B2I65YB*1%+2uZLG)<ZI+zy{a|sgMSnU^8f83#7wV$bd}P
+o23e2|Ij|jeKrZZrJje$f6u>Un4TZ1=_JROKP^`aEQ*vS5zdt`uP5=M^
+

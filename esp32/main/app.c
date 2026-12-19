@@ -70,7 +70,7 @@
 #include "customer_product_info.h"
 #include "ble_coex.h"
 #if CONFIG_HOMEHUB_BLE_COMMANDS
-#include "ble_commands.h"
+#include "ble_commands_task.h"
 #endif
 #include "ble_server.h"
 #include "resetup_gap.h"
@@ -4878,7 +4878,7 @@ static cJSON *refuse_vm_change_if_bound(void) {
 }
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS
-// ---- BLE commands' hooks (main/ble_commands.c) ----
+// ---- BLE commands' hooks (xplat/ble_commands) ----
 
 #endif  // CONFIG_HOMEHUB_BLE_COMMANDS
 
@@ -5651,7 +5651,7 @@ static void start_ble_setup_server_if_needed(void) {
 
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS
-// Muse drives the Link's BLE through ble.* commands (main/ble_commands.c).
+// Muse drives the Link's BLE through ble.* commands (xplat/ble_commands).
 static bool ble_cmd_power(bool on) {
     if (!on) {
         if (!s_ble_started) return true;
@@ -5688,6 +5688,10 @@ static bool ble_cmd_wifi_first(void) {
     return ble_coex_active() && ble_coex_withheld() != 0;
 }
 
+static void *ble_cmd_alloc(size_t n) {
+    return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
 static const ble_commands_ops_t s_ble_cmd_ops = {
     .power = ble_cmd_power,
     .is_on = ble_cmd_is_on,
@@ -5699,6 +5703,7 @@ static const ble_commands_ops_t s_ble_cmd_ops = {
     .peripheral_connected = ble_server_has_connection,
     .set_wifi_first = ble_cmd_set_wifi_first,
     .wifi_first = ble_cmd_wifi_first,
+    .alloc = ble_cmd_alloc,
 };
 #endif
 

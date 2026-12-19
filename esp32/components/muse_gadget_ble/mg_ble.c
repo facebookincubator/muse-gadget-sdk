@@ -113,9 +113,6 @@ static const char *PLAY_TAG = "mg.play";   /* on the Nordic UART mirror (tag pre
 #else
 #define PLAYER_STACK 4096
 #endif
-#define PLAY_CHUNK (MG_PLAY_OUT_RATE * (MG_PLAY_CHUNK_US / 1000) / 1000)   /* 10 ms at 16 kHz: what the player writes at a time */
-#define PLAY_TAIL_CHUNKS 5                /* silence after a stream, so the DMA holds no stale audio */
-#define PLAY_FLUSH_FADE (MG_PLAY_OUT_RATE / 200)   /* a flush fades the FIFO's first 5 ms out, then silence */
 #define NUS_RING 2048
 #define NUS_LINE 160
 
@@ -5444,8 +5441,8 @@ bool mg_ble_av_clock(uint32_t *frame, int32_t *pos_us)
 static void player(void *arg)
 {
     (void)arg;
-    static const int16_t silence[PLAY_CHUNK];
-    static int16_t fifo[MG_PLAY_MAX_OUT + PLAY_CHUNK];
+    static const int16_t silence[MG_PLAY_CHUNK];
+    static int16_t fifo[MG_PLAY_MAX_OUT + MG_PLAY_CHUNK];
     static uint8_t frames[MG_PLAY_MAX_POP];
     mg_dec_t *dec = NULL;
     uint32_t stream = 0;
@@ -5469,7 +5466,7 @@ static void player(void *arg)
     static mg_chain_t chain;
     mg_chain_init(&chain, s_platform.speaker_chain_reset ? s_platform.speaker_chain : NULL, s_platform.speaker_chain_reset);
     int16_t *const chain_scratch = fifo + MG_PLAY_MAX_OUT;
-    _Static_assert(MG_PLAY_MAX_OUT >= PLAY_CHUNK, "the chain's scratch is the FIFO's last chunk");
+    _Static_assert(MG_PLAY_MAX_OUT >= MG_PLAY_CHUNK, "the chain's scratch is the FIFO's last chunk");
     static mg_trim_t trim;   /* the drift trim, per stream */
     mg_trim_reset(&trim);
     for (;;) {
@@ -5537,8 +5534,8 @@ static void player(void *arg)
                 mg_chain_discard(&chain);   /* the touch-down silenced the speaker: none of the chain's tail plays */
             }
             nrewind = 0;   /* a dropped reply's (a hold's stop_streaming drop, a client's): never played */
-            for (int i = 0; i < PLAY_TAIL_CHUNKS; i++) {
-                speaker(mg_chain_silence(&chain, silence, chain_scratch, PLAY_CHUNK), PLAY_CHUNK);   /* its tail out */
+            for (int i = 0; i < MG_PLAY_TAIL_CHUNKS; i++) {
+                speaker(mg_chain_silence(&chain, silence, chain_scratch, MG_PLAY_CHUNK), MG_PLAY_CHUNK);   /* its tail out */
             }
         }
         if (state == MG_PLAY_IDLE) {
@@ -5633,15 +5630,14 @@ static void player(void *arg)
             nrewind = 0;
             if (nfifo) {
                 boost(fifo, nfifo);
-                size_t padded = (nfifo + PLAY_CHUNK - 1) / PLAY_CHUNK * PLAY_CHUNK;
-                memset(fifo + nfifo, 0, (padded - nfifo) * sizeof(int16_t));
+                size_t padded = mg_play_pad_chunk(fifo, nfifo);
                 mg_chain_audio(&chain, fifo, padded);
                 mg_level_add(&spk, fifo, nfifo, speaker_muted());
                 speaker(fifo, padded);
                 nfifo = 0;
             }
-            for (int i = 0; i < PLAY_TAIL_CHUNKS; i++) {
-                speaker(mg_chain_silence(&chain, silence, chain_scratch, PLAY_CHUNK), PLAY_CHUNK);   /* its last 2 ms play */
+            for (int i = 0; i < MG_PLAY_TAIL_CHUNKS; i++) {
+                speaker(mg_chain_silence(&chain, silence, chain_scratch, MG_PLAY_CHUNK), MG_PLAY_CHUNK);   /* its last 2 ms play */
             }
             mg_lock();
             bool keep = s_play.done_keep;
@@ -5671,11 +5667,7 @@ static void player(void *arg)
                 nfifo = 0;
                 mg_chain_discard(&chain);
             }
-            size_t fade = nfifo < PLAY_FLUSH_FADE ? nfifo : PLAY_FLUSH_FADE;
-            for (size_t i = 0; i < fade; i++) {
-                fifo[i] = (int16_t)((int32_t)fifo[i] * (int32_t)(fade - i) / (int32_t)(fade + 1));
-            }
-            nfifo = fade;
+            nfifo = mg_play_flush_fade(fifo, nfifo);
             if (!mg_dec_flush(dec)) {
                 ESP_LOGW(PLAY_TAG, "flush: the decoder didn't restart");
             }
@@ -5708,9 +5700,7 @@ static void player(void *arg)
             live_shrunk_seen = live_shrunk;
         }
         /* With a live depth the trim's target follows the allowance and stays within the depth plus it (mg_play.h). */
-        trim.live_cap_us = live_us ? (int32_t)(live_us + live_allow_us - (out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : out_us)) : 0;
-        trim.live_allow_us = live_us ? (int32_t)live_allow_us : 0;
-        trim.repay_room = held_us >= MG_PLAY_REPAY_ROOM_US;
+        mg_trim_follow(&trim, live_us, live_allow_us, out_us, held_us);
         mg_trim_event_t tev = mg_trim_update(&trim, esp_timer_get_time(), held_us, trim_playing);
         if (tev != MG_TRIM_NONE) {
             char tl[48];
@@ -5718,18 +5708,18 @@ static void player(void *arg)
             ESP_LOGI(PLAY_TAG, "%s", tl);
         }
         if (n) {
-            size_t got = mg_dec_run(dec, frames, n, fifo + nfifo, MG_PLAY_MAX_OUT + PLAY_CHUNK - nfifo);
-            nfifo += mg_trim_run(&trim, fifo + nfifo, got, MG_PLAY_MAX_OUT + PLAY_CHUNK - nfifo);
+            size_t got = mg_dec_run(dec, frames, n, fifo + nfifo, MG_PLAY_MAX_OUT + MG_PLAY_CHUNK - nfifo);
+            nfifo += mg_trim_run(&trim, fifo + nfifo, got, MG_PLAY_MAX_OUT + MG_PLAY_CHUNK - nfifo);
             if (trim.repaid_now) {
                 trim.repaid_now = false;
                 ESP_LOGI(PLAY_TAG, "repaid");
             }
         } else if (conceal) {
             /* A gap: LC3's concealment or a faded repeat, after what the FIFO holds (mg_play counts it). */
-            nfifo += mg_dec_conceal(dec, fifo + nfifo, MG_PLAY_MAX_OUT + PLAY_CHUNK - nfifo, MG_PLAY_CHUNK_US);
+            nfifo += mg_dec_conceal(dec, fifo + nfifo, MG_PLAY_MAX_OUT + MG_PLAY_CHUNK - nfifo, MG_PLAY_CHUNK_US);
         }
-        if (nfifo >= PLAY_CHUNK) {
-            size_t whole = nfifo / PLAY_CHUNK * PLAY_CHUNK;
+        if (nfifo >= MG_PLAY_CHUNK) {
+            size_t whole = nfifo / MG_PLAY_CHUNK * MG_PLAY_CHUNK;
             boost(fifo, whole);
             mg_chain_audio(&chain, fifo, whole);
             mg_level_add(&spk, fifo, whole, speaker_muted());
@@ -5754,7 +5744,7 @@ static void player(void *arg)
         } else if (!n) {
             /* prebuffering at the start (mg_play counts it), or a stream with nothing to play */
             av_publish(false, 0, 0);   /* no reply audio: no clock for the picture */
-            speaker(mg_chain_silence(&chain, silence, chain_scratch, PLAY_CHUNK), PLAY_CHUNK);
+            speaker(mg_chain_silence(&chain, silence, chain_scratch, MG_PLAY_CHUNK), MG_PLAY_CHUNK);
         }
     }
 }

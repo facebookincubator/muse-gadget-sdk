@@ -118,8 +118,8 @@ class DeviceDescriptionTest(unittest.TestCase):
         sources = [HOST_CJSON]
         if ble:
             (tmp / "ble_client_stubs.c").write_text(BLE_CLIENT_STUBS)
-            sources += [ROOT / "main/ble_commands.c", tmp / "ble_client_stubs.c"]
-            flags += ["-I", str(ROOT / "tests/ble_commands_fakes"), "-I", str(ROOT / "main")]
+            sources += [ROOT.parent / "xplat/ble_commands/src/ble_commands.c", tmp / "ble_client_stubs.c"]
+            flags += ["-I", str(ROOT.parent / "xplat/ble_commands/include")]
         if apps:   # the apps' own commands, as muse_apps.c advertises them
             source = (ROOT / "components/muse_apps/muse_apps.c").read_text()
             (tmp / "apps_advertise.c").write_text(
