@@ -65,6 +65,11 @@ your account, it asks, and tells you if that account can use sudo. Then it
 opens Bluetooth pairing, turning Bluetooth on first if it's soft-blocked
 (`rfkill`).
 
+Use `--no-bluez-config` on each install or update to leave BlueZ's GATT
+ExchangeMTU and battery plugin settings alone. This can affect pairing with
+Android or iOS. The installer still enables Bluetooth. Add `--no-pair` to
+skip pairing as well. Neither flag undoes changes from a previous install.
+
 ### Behind a proxy
 
 If the machine reaches the internet only through an HTTP proxy, give it to
