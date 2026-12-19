@@ -43,6 +43,13 @@ static const char *TAG = "link.wifi";
 #define BIT_FAIL        BIT1
 #define BIT_GOT_IP      BIT2
 #define BIT_CANCEL      BIT3    // wifi_mgr_cancel_join()
+#define BIT_SCAN_DONE   BIT4    // the scan wifi_mgr_scan_keeping() waits on ended (s_scan_status)
+
+// How long a scan may take before it's stopped: every channel at 120 ms, under
+// BLE coexistence too (a C5 with BLE advertising took 17 s for both bands),
+// with room to spare; and how long the stop then has to say so.
+#define SCAN_DONE_WAIT_MS  30000
+#define SCAN_STOP_WAIT_MS  2000
 
 #define MAX_CACHED_SCANS 25
 // Access points broadcasting a name a scan remembers (s_named_bssids), and
@@ -69,8 +76,12 @@ static portMUX_TYPE s_join_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_join_ssid[33];
 static bool s_keep_connected = false;    // true once we've ever had a successful association
 static atomic_bool s_connect_pending = ATOMIC_VAR_INIT(false);
-// wifi_mgr_scan() is inside the driver's blocking scan (wifi_mgr_cancel_join()).
+// wifi_mgr_scan() has a scan running in the driver (wifi_mgr_cancel_join(),
+// scan_done_handler(), and nothing of wifi_mgr's own may cut it short).
 static atomic_bool s_scanning = ATOMIC_VAR_INIT(false);
+// The status its WIFI_EVENT_SCAN_DONE gave: 0, it ran to its end; anything
+// else, it was cut short (stopped, or ended by a disconnect or a connect).
+static atomic_uint s_scan_status = ATOMIC_VAR_INIT(0);
 // Not joined or joining: nothing for wifi_mgr_connect() to tear down first.
 static atomic_bool s_sta_idle = ATOMIC_VAR_INIT(true);
 static int s_retry = 0;
@@ -325,6 +336,12 @@ static bool channel_hint_valid(uint8_t channel) {
 }
 
 static void reconnect_timer_cb(TimerHandle_t t) {
+    // A connect ends a scan in progress (the driver cancels it): this one
+    // waits for the scan instead, which takes seconds at most.
+    if (atomic_load(&s_scanning)) {
+        xTimerChangePeriod(t, pdMS_TO_TICKS(500), 0);
+        return;
+    }
     ESP_LOGI(TAG, "reconnect attempt (post-association)");
     atomic_store(&s_sta_idle, false);
     esp_wifi_connect();
@@ -617,6 +634,18 @@ static void event_handler(void *arg, esp_event_base_t base,
     }
 }
 
+// The driver's word that a scan ended. ESP-IDF posts it only for a scan that
+// doesn't block, which is why wifi_mgr's scans don't: a blocked scan returns
+// ESP_OK whether it ran to its end or was cut short. Only the scan
+// wifi_mgr_scan_keeping() is waiting on counts.
+static void scan_done_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    (void)arg; (void)base; (void)id;
+    if (!atomic_load(&s_scanning)) return;
+    const wifi_event_sta_scan_done_t *ev = (const wifi_event_sta_scan_done_t *)data;
+    atomic_store(&s_scan_status, ev ? (unsigned)ev->status : 1u);
+    xEventGroupSetBits(s_events, BIT_SCAN_DONE);
+}
+
 void wifi_mgr_init(void) {
     if (s_inited) return;
     s_events = xEventGroupCreate();
@@ -633,6 +662,8 @@ void wifi_mgr_init(void) {
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &scan_done_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL, NULL));
 
@@ -910,7 +941,12 @@ void wifi_mgr_disconnect(void) {
     if (!s_inited) return;
     s_keep_connected = false;      // suppress auto-reconnect
     if (s_reconnect_timer) xTimerStop(s_reconnect_timer, 0);
-    esp_wifi_disconnect();
+    // The driver's disconnect also cancels a scan in progress: only when
+    // there's an association or an attempt to end. With neither (a retry
+    // only scheduled, now stopped), it would just cut a scan short, which
+    // then heard nothing (join_saved_networks() stops the retries this way
+    // while the boot scan runs).
+    if (!atomic_load(&s_sta_idle)) esp_wifi_disconnect();
     xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_GOT_IP);
 }
 
@@ -1197,9 +1233,28 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         ESP_LOGI(TAG, "starting wifi scan (country=%s ch=%d-%d%s)...",
                  cc.cc, cc.schan, cc.schan + cc.nchan - 1, which);
     }
+    // The scan doesn't block: its end, and whether it ran to it, come with its
+    // SCAN_DONE (scan_done_handler()). ESP-IDF's blocked scan returns ESP_OK
+    // whether it ran to its end or was cancelled (by a stop, or a disconnect
+    // or connect from any task), so it couldn't tell which.
+    xEventGroupClearBits(s_events, BIT_SCAN_DONE);
+    atomic_store(&s_scan_status, 0u);
+    int64_t started_us = esp_timer_get_time();
     atomic_store(&s_scanning, true);
-    esp_err_t err = esp_wifi_scan_start(&sc, true);
+    esp_err_t err = esp_wifi_scan_start(&sc, false);
+    bool ended = false;
+    if (err == ESP_OK) {
+        ended = (xEventGroupWaitBits(s_events, BIT_SCAN_DONE, pdTRUE, pdFALSE,
+                                     pdMS_TO_TICKS(SCAN_DONE_WAIT_MS)) & BIT_SCAN_DONE) != 0;
+        if (!ended) {
+            ESP_LOGW(TAG, "scan still running after %d s: stopping it", SCAN_DONE_WAIT_MS / 1000);
+            esp_wifi_scan_stop();
+            xEventGroupWaitBits(s_events, BIT_SCAN_DONE, pdTRUE, pdFALSE, pdMS_TO_TICKS(SCAN_STOP_WAIT_MS));
+        }
+    }
     atomic_store(&s_scanning, false);
+    unsigned status = ended ? atomic_load(&s_scan_status) : 1u;
+    int took_ms = (int)((esp_timer_get_time() - started_us) / 1000);
     if (atomic_load_explicit(&s_connect_pending, memory_order_acquire)) {
         ESP_LOGI(TAG, "scan cancelled for pending wifi connect");
         esp_wifi_clear_ap_list();
@@ -1211,6 +1266,15 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         xSemaphoreGive(s_scan_mutex);
         return -1;
     }
+    if (status != 0) {
+        // Stopped (wifi_mgr_cancel_join(), or the wait above), or ended by a
+        // disconnect or connect from elsewhere: the networks it didn't get to
+        // aren't gone, so nothing from it is used, as with a read that fails.
+        ESP_LOGW(TAG, "scan cut short after %d ms (status %u): no scan to go by", took_ms, status);
+        esp_wifi_clear_ap_list();
+        xSemaphoreGive(s_scan_mutex);
+        return -1;
+    }
 
     uint16_t total = 0;
     if (esp_wifi_scan_get_ap_num(&total) != ESP_OK) {
@@ -1218,7 +1282,7 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         xSemaphoreGive(s_scan_mutex);
         return -1;
     }
-    ESP_LOGI(TAG, "scan complete, %d APs found", total);
+    ESP_LOGI(TAG, "scan complete, %d APs found in %d ms", total, took_ms);
     if (total == 0) {
         // The access points broadcasting a name are this scan's alone, none
         // if it heard none: a scan naming no network is the only one that

@@ -101,6 +101,11 @@ static bool wifi_mgr_is_connected(void) { return connected; }
 static int xTimerStop(TimerHandle_t t, int w) {
     (void)t; (void)w; timer_pending = false; return 1;
 }
+/* No scan runs here: a reconnect that came due during one would wait (re-armed). */
+static atomic_bool s_scanning;
+static int xTimerChangePeriod(TimerHandle_t t, int p, int w) {
+    (void)t; (void)p; (void)w; timer_pending = true; return 1;
+}
 static void esp_wifi_disconnect(void) { disconnects++; connected = false; }
 static void xEventGroupClearBits(int a, int b) { (void)a; (void)b; }
 static void esp_wifi_connect(void) { connects++; }

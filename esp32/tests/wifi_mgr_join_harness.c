@@ -85,11 +85,14 @@ EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) {
     return was;
 }
 EventBits_t xEventGroupGetBits(EventGroupHandle_t g) { return g->bits; }
-// The radio answers inside esp_wifi_connect(): whatever it set is there now.
+// The radio answers inside esp_wifi_connect() and esp_wifi_scan_start():
+// whatever it set is there now.
 EventBits_t xEventGroupWaitBits(EventGroupHandle_t g, EventBits_t b, BaseType_t clear,
                                 BaseType_t all, TickType_t wait) {
-    (void)b; (void)clear; (void)all; (void)wait;
-    return g->bits;
+    (void)all; (void)wait;
+    EventBits_t got = g->bits;
+    if (clear) g->bits &= ~(got & b);
+    return got;
 }
 
 // One task, but a case may run two threads (cfg_race): a mutex another
@@ -117,23 +120,42 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t m) {
     return pdTRUE;
 }
 
-struct fake_timer { int unused; };
+// A timer fires only when a case calls its callback (fire_timer()), as the
+// timer task would.
+struct fake_timer { TimerCallbackFunction_t cb; int changes; };
+static TimerHandle_t s_timer;   // the last one made (wifi_mgr's reconnect timer)
 TimerHandle_t xTimerCreate(const char *name, TickType_t period, BaseType_t reload, void *id,
                            TimerCallbackFunction_t cb) {
-    (void)name; (void)period; (void)reload; (void)id; (void)cb;
-    return calloc(1, sizeof(struct fake_timer));
+    (void)name; (void)period; (void)reload; (void)id;
+    struct fake_timer *t = calloc(1, sizeof(*t));
+    t->cb = cb;
+    return s_timer = t;
 }
-BaseType_t xTimerChangePeriod(TimerHandle_t t, TickType_t p, TickType_t w) { (void)t; (void)p; (void)w; return pdTRUE; }
+BaseType_t xTimerChangePeriod(TimerHandle_t t, TickType_t p, TickType_t w) { (void)p; (void)w; t->changes++; return pdTRUE; }
 BaseType_t xTimerStart(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
 BaseType_t xTimerStop(TimerHandle_t t, TickType_t w) { (void)t; (void)w; return pdTRUE; }
 
 // ---- esp_event / esp_netif -------------------------------------------------
-static esp_event_handler_t s_handler;
+// The event loop: an event goes to each handler registered for its base and
+// its id (or any id), there and then.
+static struct { esp_event_base_t base; int32_t id; esp_event_handler_t h; } s_handlers[8];
+static int s_nhandlers;
+static void post_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    for (int i = 0; i < s_nhandlers; i++) {
+        if (s_handlers[i].base == base && (s_handlers[i].id == ESP_EVENT_ANY_ID || s_handlers[i].id == id)) {
+            s_handlers[i].h(arg, base, id, data);
+        }
+    }
+}
+static const esp_event_handler_t s_handler = post_event;
 esp_err_t esp_event_loop_create_default(void) { return ESP_OK; }
 esp_err_t esp_event_handler_instance_register(esp_event_base_t base, int32_t id, esp_event_handler_t h,
                                               void *arg, esp_event_handler_instance_t *inst) {
-    (void)base; (void)id; (void)arg; (void)inst;
-    s_handler = h;   // wifi_mgr registers one handler for both bases
+    (void)arg; (void)inst;
+    if (s_nhandlers == (int)(sizeof(s_handlers) / sizeof(s_handlers[0]))) return ESP_FAIL;
+    s_handlers[s_nhandlers].base = base;
+    s_handlers[s_nhandlers].id = id;
+    s_handlers[s_nhandlers++].h = h;
     return ESP_OK;
 }
 struct fake_netif { int unused; };
@@ -220,8 +242,17 @@ static void deliver_disconnect(int reason, const uint8_t *bssid) {
     s_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &ev);
 }
 
+// A scan the radio is running (inside esp_wifi_scan_start()), and whether
+// something cut it short: ESP-IDF's disconnect and connect cancel a scan in
+// progress (ieee80211_sta_disconnect() and cnx_sta_connect_cmd() call
+// scan_cancel()), and so does esp_wifi_scan_stop().
+static bool s_scan_running, s_scan_cut;
+// Another task, while the radio listens: run once, inside the next scan.
+static void (*s_during_scan)(void);
+
 esp_err_t esp_wifi_connect(void) {
     s_connect_calls++;
+    if (s_scan_running) s_scan_cut = true;
     if (s_attempts++ == 0) s_first_cfg = s_cfg;
     const char *pw = (const char *)s_cfg.sta.password;
     wifi_auth_mode_t floor = s_cfg.sta.threshold.authmode;
@@ -258,7 +289,10 @@ esp_err_t esp_wifi_connect(void) {
     return ESP_OK;
 }
 
+static int s_disconnect_calls;
 esp_err_t esp_wifi_disconnect(void) {
+    s_disconnect_calls++;
+    if (s_scan_running) s_scan_cut = true;
     if (s_joined >= 0) {
         uint8_t bssid[6];
         memcpy(bssid, s_aps[s_joined].bssid, 6);
@@ -305,10 +339,14 @@ static int by_rssi(const void *a, const void *b) {
 
 static int s_scans;
 esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
-    (void)block;
     s_scans++;
+    s_scan_running = true;
+    s_scan_cut = false;
+    void (*during)(void) = s_during_scan;
+    s_during_scan = NULL;
+    if (during) during();
     s_nscan = 0;
-    for (int i = 0; i < s_nap; i++) {
+    for (int i = 0; i < s_nap && !s_scan_cut; i++) {   // cut short at once: nothing heard
         fake_ap_t *a = &s_aps[i];
         if (!a->present) continue;
         if (sc->ssid && strcmp(a->ssid, (const char *)sc->ssid) != 0) continue;
@@ -322,9 +360,19 @@ esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *sc, bool block) {
     }
     if (s_order != 2) qsort(s_scan, (size_t)s_nscan, sizeof(s_scan[0]), by_rssi);
     s_popped = 0;
+    s_scan_running = false;
+    // A blocked scan returns ESP_OK whether it ran to its end or not, and
+    // posts nothing; one that doesn't block posts its end, and says how.
+    if (!block) {
+        wifi_event_sta_scan_done_t done = { .status = s_scan_cut ? 1 : 0, .number = (uint8_t)s_nscan };
+        s_handler(NULL, WIFI_EVENT, WIFI_EVENT_SCAN_DONE, &done);
+    }
     return ESP_OK;
 }
-esp_err_t esp_wifi_scan_stop(void) { return ESP_OK; }
+esp_err_t esp_wifi_scan_stop(void) {
+    if (s_scan_running) s_scan_cut = true;
+    return ESP_OK;
+}
 static bool s_ap_num_fails;
 static int s_claimed = -1;   // a count of its own (a coprocessor's word), else what the scan heard
 esp_err_t esp_wifi_scan_get_ap_num(uint16_t *n) {
@@ -404,6 +452,12 @@ static void *race_hold(void *arg) {
     s_held = wifi_mgr_require_wpa3();
     return NULL;
 }
+
+// What other tasks do during a scan (s_during_scan).
+static void stop_retries(void) { wifi_mgr_disconnect(); }   // join_saved_networks(), before its own scans
+static void stop_scan(void) { esp_wifi_scan_stop(); }        // something else ends it
+static void cancel_join(void) { wifi_mgr_cancel_join(); }    // setup taking over
+static void fire_timer(void) { s_timer->cb(s_timer); }      // the timer task
 
 int main(int argc, char **argv) {
     wifi_mgr_init();
@@ -1296,6 +1350,61 @@ int main(int argc, char **argv) {
         CHECK(!wifi_mgr_joins(WIFI_KNOWN_AUTH_UNKNOWN) && !wifi_mgr_joins(WIFI_KNOWN_AUTH_UNSUPPORTED));
         CHECK(wifi_mgr_joins(WIFI_KNOWN_AUTH_OWE) && wifi_mgr_joins(WIFI_KNOWN_AUTH_SAE));   // this build has OWE
         printf("PASS kind_mismatch\n");
+    } else if (!strcmp(which, "scan_through_disconnect")) {
+        // Another task stops wifi_mgr's retries while a scan runs (a join of
+        // the saved networks, as the boot scan runs): with nothing joined or
+        // joining, the driver isn't told to disconnect, which would end the
+        // scan having heard nothing.
+        int home = add_ap("home", 1, -80, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("cafe", 2, -60, WIFI_AUTH_OPEN, NULL);
+        wifi_scan_entry_t seen[8];
+        s_during_scan = stop_retries;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 2);
+        CHECK(s_disconnect_calls == 0);
+        // With a connection, the disconnect still ends it.
+        CHECK(join("home", "longpassword") && on(home));
+        wifi_mgr_disconnect();
+        CHECK(s_disconnect_calls == 1 && s_joined < 0 && !wifi_mgr_is_connected());
+        printf("PASS scan_through_disconnect\n");
+    } else if (!strcmp(which, "scan_cut_short")) {
+        // A scan cut short (stopped, or ended by someone else's disconnect or
+        // connect) is no scan to go by: not "nothing here", and what the last
+        // whole scan heard stands.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(join("home", "longpassword") && on(home));
+        CHECK(wifi_mgr_scan_and_cache() == 1 && wifi_mgr_joined_ap_broadcasts());
+        wifi_scan_entry_t seen[8];
+        s_during_scan = stop_scan;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == -1);
+        CHECK(wifi_mgr_joined_ap_broadcasts());
+        s_during_scan = stop_scan;
+        CHECK(wifi_mgr_scan_and_merge_cache() == 0);
+        CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
+        // Setup cancelling a background join ends its scan the same way.
+        s_during_scan = cancel_join;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == -1);
+        CHECK(wifi_mgr_joined_ap_broadcasts());
+        // And a whole scan after them counts as ever.
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && on(home));
+        printf("PASS scan_cut_short\n");
+    } else if (!strcmp(which, "reconnect_waits_for_scan")) {
+        // The reconnect after a drop comes due while a scan runs: it waits
+        // for the scan, which a connect would end.
+        int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        add_ap("cafe", 2, -60, WIFI_AUTH_OPEN, NULL);
+        CHECK(join("home", "longpassword") && on(home));
+        s_aps[home].present = false;
+        s_joined = -1;
+        deliver_disconnect(WIFI_REASON_BEACON_TIMEOUT, s_aps[home].bssid);   // dropped: a reconnect scheduled
+        CHECK(s_timer && !wifi_mgr_is_connected());
+        int connects = s_connect_calls, changes = s_timer->changes;
+        wifi_scan_entry_t seen[8];
+        s_during_scan = fire_timer;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1 && !strcmp(seen[0].ssid, "cafe"));
+        CHECK(s_connect_calls == connects && s_timer->changes == changes + 1);   // put off, not dropped
+        fire_timer();   // no scan now: it reconnects
+        CHECK(s_connect_calls == connects + 1);
+        printf("PASS reconnect_waits_for_scan\n");
     } else if (!strcmp(which, "connected")) {
         // The network the connection in use is on, and since when.
         int home = add_ap("home", 1, -50, WIFI_AUTH_WPA2_PSK, "longpassword");

@@ -180,6 +180,15 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_config_changes_from_two_tasks_both_stand(self) -> None:
         self.run_case("cfg_race")
 
+    def test_stopping_retries_never_cuts_a_scan_short(self) -> None:
+        self.run_case("scan_through_disconnect")
+
+    def test_a_scan_cut_short_is_no_scan(self) -> None:
+        self.run_case("scan_cut_short")
+
+    def test_a_reconnect_waits_for_a_scan(self) -> None:
+        self.run_case("reconnect_waits_for_scan")
+
 
 if __name__ == "__main__":
     unittest.main()
