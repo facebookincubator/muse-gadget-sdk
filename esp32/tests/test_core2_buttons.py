@@ -115,6 +115,7 @@ lv_indev_t *lv_indev_active(void) { return active_indev; }
 void lv_indev_wait_release(lv_indev_t *indev) { (void)indev; wait_releases++; }
 void lv_indev_set_read_cb(lv_indev_t *indev, lv_indev_read_cb_t cb) { (void)indev; indev_read_cb = cb; }
 void muse_input_touch_read_failed(bool failed) { if (failed) read_failures++; }
+void muse_input_touch_mark_lost(void) {}
 void muse_input_touch_unread(void) { unreads++; }
 
 static esp_err_t lvgl_port_init(const lvgl_port_cfg_t *c) { (void)c; return ESP_OK; }
@@ -452,7 +453,7 @@ int main(int argc, char **argv) {
         inc.mkdir()
         (inc / "esp_err.h").write_text(
             "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
-            "#define ESP_FAIL -1\n#define ESP_ERR_NOT_FINISHED 0x109\n")
+            "#define ESP_FAIL -1\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_NOT_FINISHED 0x109\n")
         (inc / "esp_lcd_panel_io.h").write_text(
             "#pragma once\n#include <stddef.h>\n#include \"esp_err.h\"\n"
             "typedef struct esp_lcd_panel_io_t esp_lcd_panel_io_t;\n"
@@ -484,6 +485,7 @@ int main(int argc, char **argv) {
         (inc / "muse_input.h").write_text(
             "#pragma once\n#include <stdbool.h>\n"
             "void muse_input_touch_read_failed(bool failed);\n"
+            "void muse_input_touch_mark_lost(void);\n"
             "void muse_input_touch_unread(void);\n")
         t = Path(cls.tmp.name) / "core2_touch.c"
         t.write_text(TOUCH_HARNESS % {

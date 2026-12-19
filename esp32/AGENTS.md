@@ -1710,8 +1710,10 @@ its constants.
   esp_lvgl_adapter reads and every board whose BSP adds its touch through
   esp_lvgl_port (Core2, CoreS3, Stack-chan, C6 2.06, ESP32-S3-BOX-3), no
   release either: three
-  failed reads in a row end a held press as lost, or the first where the
-  adapter or the port reads only after the panel's interrupt, and the state
+  failed reads in a row end a held press as lost (on esp_lvgl_adapter interrupt
+  panels too, where cmake/esp_lvgl_adapter_fix.cmake keeps reading while pressed
+  or gone until a working 0-point lift or the error bound), or the first where
+  esp_lvgl_port reads only after the panel's interrupt, and any cached state
   the adapter repeats until the panel's next interrupt is no lift either; a
   read with no new report (the GT911's and TT21100's empty reads, the
   ESP-Mosaico's CST9220 ACK-only frame), the arming's own read included, is
@@ -3753,27 +3755,77 @@ For app authoring and the guide to send Muse, see
   tasks take. `tests/test_muse_stack.py` holds the floor for both video
   builds (draw threads ≤ 3 KB, app stacks in PSRAM), so it can't regress
   silently.
-- espressif/esp_lvgl_adapter 0.6.4's `esp_lv_adapter_pause()` marked
-  the adapter paused and only then cleared any pending acknowledgement, so
-  an acknowledgement the LVGL worker posted in between was cleared away and
-  the pause waited for good (with -1; with a timeout it returned, but left
-  the worker asleep in its paused wait, LVGL frozen). On a gadget that hung
-  whatever paused LVGL (video's show task when a stream's picture starts, the
-  screen-off path) until the task watchdog reset it. The build fixes it
-  without touching the managed component: `cmake/esp_lvgl_adapter_fix.cmake`
-  (included after `project()`) compiles a copy of its `esp_lv_adapter.c` from
-  the build directory with the stale acknowledgement cleared before the mark,
-  and a timed-out pause waking the worker. Each edit must match upstream's
-  text exactly once and the adapter must be 0.6.4, or the build stops: **on
-  an adapter version bump, re-check the pause handshake** and update or drop
-  the fix (`tests/test_lvgl_adapter_fix.py` runs the edit on upstream's pause,
-  `tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`). On
-  top of it nothing waits unbounded: every pause goes through
-  `muse_lvgl_hold()` (video and every board's screen-off path; never call
-  `esp_lv_adapter_pause()` directly), which waits `MUSE_LVGL_PAUSE_MS`
-  (500 ms), retries once, then gives the pause up with LVGL left running and
-  an error on `muse_ui` (the holder's own redraw repaints; the next hold tries
-  again).
+- espressif/esp_lvgl_adapter 0.6.4 has two bugs fixed at build time without
+  touching the managed component, in `cmake/esp_lvgl_adapter_fix.cmake`
+  (included after `project()`):
+  - `esp_lv_adapter_pause()` marked the adapter paused and only then cleared
+    any pending acknowledgement, so an acknowledgement the LVGL worker posted
+    in between was cleared away and the pause waited for good (with -1; with a
+    timeout it returned, but left the worker asleep in its paused wait, LVGL
+    frozen). On a gadget that hung whatever paused LVGL (video's show task when
+    a stream's picture starts, the screen-off path) until the task watchdog
+    reset it. The build compiles a copy of `esp_lv_adapter.c` from the build
+    directory with the stale acknowledgement cleared before the mark, and a
+    timed-out pause waking the worker (`tests/test_lvgl_adapter_fix.py`,
+    `tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`). On top of it nothing waits
+    unbounded: every pause goes through `muse_lvgl_hold()` (video and every
+    board's screen-off path; never call `esp_lv_adapter_pause()` directly),
+    which waits `MUSE_LVGL_PAUSE_MS` (500 ms), retries once, then gives the
+    pause up with LVGL left running and an error on `muse_ui` (the holder's own
+    redraw repaints; the next hold tries again).
+  - `lvgl_touch_read()` in `src/input/esp_lv_adapter_input_touch.c` (both its
+    LVGL v9 and v8 copies) reads the controller in interrupt mode only when its
+    ISR has signalled `touch_sem`, and otherwise returns the last state again:
+    a finger lift reported with no interrupt (or a missed one) left LVGL
+    pressed until the next touch's interrupt. The build compiles a copy from
+    the build directory that polls the panel on each LVGL read (~15 ms I2C read
+    while held) whenever `last_state == LV_INDEV_STATE_PRESSED` or a lost press
+    is waiting for a 0-point lift (`forced_read_gone`, signalled by
+    `muse_lcd_touch_read()` returning `ESP_ERR_INVALID_STATE` with
+    `count == 0`, error-bounded by `MUSE_LCD_TOUCH_LOST_READS`) and forced
+    reads remain enabled, and still waits for the interrupt at rest. With
+    forced reads active, `muse_lcd_touch_read()` uses the 3-in-a-row
+    `MUSE_LCD_TOUCH_LOST_READS` rule on interrupt-mode adapter panels too
+    (returning the last points with `ESP_OK` in between), while
+    `muse_lcd_indev_read()` (`esp_lvgl_port`) keeps its immediate release on
+    the first failed interrupt read. `cmake/esp_lvgl_adapter_fix.cmake` is
+    included from `components/muse/CMakeLists.txt` (beside
+    `lvgl_transform_fix.cmake` and `lvgl_draw_buf_fix.cmake`) so product
+    projects that include `cmake/project.cmake` get the patched adapter too,
+    and `muse_call.c`'s paused-LVGL direct poll (`poll_video_touch()`) takes
+    `muse_input_touch_take_lost()` so a press ended by failed reads cancels
+    instead of tapping End call. On a
+    reported read error during a forced read (`esp_lcd_touch_read_data()` or
+    `custom_touch_read` returning non-`ESP_OK`), the handler keeps the previous
+    state for that tick and skips `esp_lcd_touch_get_data()`; on
+    `ESP_ERR_NOT_FINISHED` (CST9220 no-usable-sample return: ACK-only,
+    malformed header, or invalid point count) it keeps polling across isolated
+    ticks and pauses after 3 consecutive ones, and on every other error
+    (including `ESP_ERR_INVALID_RESPONSE`) it pauses immediately until the next
+    interrupt-signalled read (`touch_sem` taken in `lvgl_touch_read()`) clears
+    the flag (while paused, a lift with no interrupt waits for the next
+    interrupt, matching upstream; on reported read errors this avoids false
+    releases from drivers whose cached points read 0 after a failed read, and
+    prevents repeated retry/reset stalls on CST9217 after its single ~170–200
+    ms failing read, which blocks the reading task — LVGL under its lock, or
+    the input task during video). Drivers returning `ESP_OK` with 0 points on a
+    glitch still report a release. Two pre-existing input-task pollers
+    (`muse_touch_poll()` and `poll_video_touch()`) also call the adapter's read
+    outside the LVGL lock; they can overlap the LVGL worker at the video/face
+    handoff, during a given-up video pause (`muse_lvgl_hold()`), or on any LVGL
+    frame/read over 100 ms while the video view is open, with both overlapping
+    callers taking forced reads while pressed (a stale overlapping read can
+    overwrite a newer retry-state reset, worst case pausing forced reads until
+    the next interrupt, as upstream). Multi-control mode
+    (`lvgl_multi_touch_read()`) is unpatched and unused by any board
+    (`tests/test_lvgl_adapter_touch_fix.py`,
+    `tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c`).
+
+  Each edit must match upstream's text the expected number of times and the
+  adapter must be 0.6.4, or the build stops: **on an adapter version bump
+  (note: `esp_lcd_touch_cst9220`'s README cites `esp_lvgl_adapter` >= 0.7.7 for
+  skipped-sample recovery), re-check both the pause handshake and the
+  interrupt-mode touch read** and update or drop the fix.
 - LVGL 9.6.0's software image transform (`src/draw/sw/lv_draw_sw_transform.c`)
   overflows int32 in its row walks for a large image at a small scale and reads
   outside the image. The build compiles a copy of that file instead,

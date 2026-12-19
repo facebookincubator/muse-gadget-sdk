@@ -865,6 +865,10 @@ their upstream licenses:
   `esp_lv_adapter_pause()` from espressif/esp_lvgl_adapter 0.6.4 (a test
   input for its pause fix, `cmake/esp_lvgl_adapter_fix.cmake`), is Apache-2.0
   under Espressif's copyright, as its header says.
+- [`tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c`](tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c),
+  `lvgl_touch_read()` from espressif/esp_lvgl_adapter 0.6.4 (a test input for
+  its interrupt-mode touch fix, `cmake/esp_lvgl_adapter_fix.cmake`), is
+  Apache-2.0 under Espressif's copyright, as its header says.
 - [`tests/vectors/h264/regress/`](tests/vectors/h264/regress), the tinyh264
   regression corpus, holds frames of an x264 encode of Big Buck Bunny
   (c) 2008 Blender Foundation, CC BY 3.0; see its

@@ -231,6 +231,18 @@ void muse_input_touch_read_failed(bool failed)
     s_touch_failed = failed;
 }
 
+static atomic_bool s_touch_lost;   /* failed reads ended a held press outside LVGL's own read */
+
+void muse_input_touch_mark_lost(void)
+{
+    atomic_store(&s_touch_lost, true);
+}
+
+bool muse_input_touch_take_lost(void)
+{
+    return atomic_exchange(&s_touch_lost, false);
+}
+
 /* The read now under way returns a cached sample (muse_input_touch_cached): its last lift's showing, and the showing
  * read before the last read of the panel that worked. */
 static bool s_touch_cached;

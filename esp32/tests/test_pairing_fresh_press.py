@@ -1751,6 +1751,8 @@ static void tp_reset(lv_indev_read_cb_t board_read) {
     xa8_sleepy = xa8_write_fail = xa9_second = false;
     adp_kind = ADP_FT5X06;
     adp_points = 0;
+    adp_down = adp_gone = false;
+    adp_reads = 0;
     lv_reset();
     tp_lvgl();
 }
@@ -1843,10 +1845,11 @@ static void corrupt_frames_are_failed_reads(lv_indev_read_cb_t board_read) {
     }
     muse_input_set_arm_touch_read(NULL);
 }
-/* A panel read through esp_lvgl_adapter (muse_lcd_touch_read.h): as above when polled. Read only after the panel's
- * interrupt, a failed read ends a held press as lost at once (no click; no read may follow), and no lift either, nor
- * are the adapter's returns of that read's state until the panel's next interrupt: the finger still held confirms
- * nothing when it's read again. */
+/* A panel read through esp_lvgl_adapter (muse_lcd_touch_read.h + cmake/esp_lvgl_adapter_fix.cmake): polled and
+ * interrupt panels both use MUSE_LCD_TOUCH_LOST_READS (3 failed reads in a row), returning the last points with ESP_OK
+ * meanwhile so the press stays and a no-interrupt lift is caught at the next working read. Once 3 failed reads end a
+ * press as lost, forced reads stay active (error-bounded) while gone until a working 0-point lift clears it, then
+ * return to interrupt-gated rest so a new tap is never swallowed. */
 static void adapter_touch(void) {
     failed_reads_are_no_release(adapter_touch_read);
     adp_panel.config.int_gpio_num = 5;
@@ -1855,19 +1858,38 @@ static void adapter_touch(void) {
     tp_finger = true; adp_irq = true;
     assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
     prompt(1000);
-    tp_fail = true; adp_irq = true;
-    int lost = presses_lost;
-    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && presses_lost == lost + 1);
+    tp_fail = true;
+    int lost = presses_lost, clicks = lv_clicks;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED && tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    assert(presses_lost == lost && lv_clicks == clicks);
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && presses_lost == lost + 1 && lv_clicks == clicks && adp_gone);
     tp_fail = false;
-    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && tp_lvgl() == LV_INDEV_STATE_RELEASED);   /* no interrupt yet */
     int presses = lv_presses;
-    adp_irq = true;
-    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED);   /* the finger's next interrupt: still held, the lost press */
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_gone);   /* forced read while gone: finger still held */
     assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && lv_presses == presses && !confirms && pending);
-    tp_finger = false; adp_irq = true; tp_lvgl();
+    tp_finger = false;                                          /* lift with NO interrupt */
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && !adp_gone && lv_clicks == clicks && !confirms);
+    int r_rest = adp_reads;
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_reads == r_rest);   /* back at rest: no idle polling */
     tp_finger = true; adp_irq = true;
     assert(tp_lvgl() == LV_INDEV_STATE_PRESSED && lv_presses == presses + 1);
     assert(screen_confirm() && confirms == 1);
+    muse_input_set_arm_touch_read(NULL);
+
+    /* Error-bounded forced reads while gone: if the bus stays dead after losing a press, forced reads stop after
+     * MUSE_LCD_TOUCH_LOST_READS more failures instead of polling indefinitely. */
+    adp_irq = true;
+    tp_reset(adapter_touch_read);
+    tp_finger = true; adp_irq = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    tp_fail = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED && tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_gone);
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_gone);
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_gone);
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && !adp_gone);
+    int r_paused = adp_reads;
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_reads == r_paused);
     muse_input_set_arm_touch_read(NULL);
 
     /* A read with no new report (ESP_ERR_NOT_FINISHED, the CST9220's ACK-only frame after an interrupt) is no failed
@@ -1894,6 +1916,130 @@ static void adapter_touch(void) {
         assert(screen_confirm() && confirms == 1);
         muse_input_set_arm_touch_read(NULL);
     }
+    adp_panel.config.int_gpio_num = GPIO_NUM_NC;
+}
+/* Interplay of forced interrupt-mode adapter reads with muse_lcd_touch_read(): press -> one failed read -> lift with
+ * no interrupt -> new tap yields two presses and two clicks, none lost. */
+static void adapter_touch_fail_then_no_irq_lift(void) {
+    adp_panel.config.int_gpio_num = 5;
+    adp_irq = true;
+    tp_reset(adapter_touch_read);
+    int p0 = lv_presses, c0 = lv_clicks, l0 = presses_lost;
+    tp_finger = true; adp_irq = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    tp_fail = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);               /* 1 failed read: press stays */
+    tp_fail = false; tp_finger = false;                        /* lift with NO interrupt */
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED);
+    assert(lv_presses == p0 + 1 && lv_clicks == c0 + 1 && presses_lost == l0 && !adp_gone);
+    int r_rest = adp_reads;
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && adp_reads == r_rest);
+    tp_finger = true; adp_irq = true;                          /* new tap */
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    tp_finger = false;                                         /* lift with NO interrupt */
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED);
+    assert(lv_presses == p0 + 2 && lv_clicks == c0 + 2 && presses_lost == l0);
+    muse_input_set_arm_touch_read(NULL);
+    adp_panel.config.int_gpio_num = GPIO_NUM_NC;
+}
+/* Paused-LVGL direct poll (muse_call.c's poll_video_touch, lv_indev_active() == NULL): a finger held on End call
+ * whose press ends from failed reads must cancel via muse_call_touch_lost(), never call press_up()/tap(), and after a
+ * no-interrupt lift a genuine tap still hangs up (and a later LVGL tap is not swallowed by stale t->lost). */
+static void call_video_poll_lost_press_cancels(void) {
+    adp_panel.config.int_gpio_num = 5;
+    adp_irq = true;
+    tp_reset(adapter_touch_read);
+    call_touch_in = (lv_indev_t *)&adp_panel;
+    call_touch_cb = adapter_touch_read;
+    call_video_on = true;
+    call_active = true;
+    call_press_downs = call_press_ups = call_cancels = call_end_taps = 0;
+    call_press.down = false;
+    call_touch_t.down = 0;
+    /* Touch-down on End call while LVGL is paused (active_indev stays NULL). */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 1 && call_press.down && call_end_taps == 0);
+    /* Two failed reads keep the press held (no tap, no cancel). */
+    tp_fail = true;
+    call_poll_video_touch();
+    call_poll_video_touch();
+    assert(call_press.down && call_press_ups == 0 && call_cancels == 0 && call_end_taps == 0);
+    /* Third failed read ends the press as lost: poll_video_touch cancels instead of tapping End call. */
+    call_poll_video_touch();
+    assert(!call_press.down && !call_touch_t.down && call_cancels == 1 && call_press_ups == 0 && call_end_taps == 0);
+    assert(adp_gone);
+    /* Bus recovers while finger is still resting on End call: swallowed by gone, no new press or tap. */
+    tp_fail = false;
+    call_poll_video_touch();
+    assert(call_press_downs == 1 && call_press_ups == 0 && call_end_taps == 0 && adp_gone);
+    /* Finger lifts with no interrupt: forced read clears gone and t->lost, still no tap. */
+    tp_finger = false;
+    call_poll_video_touch();
+    assert(!adp_gone && call_press_ups == 0 && call_end_taps == 0);
+    /* A genuine tap on End call now taps cleanly. */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 2 && call_press.down);
+    tp_finger = false;
+    call_poll_video_touch();
+    assert(call_press_ups == 1 && call_end_taps == 1 && call_cancels == 1);
+    /* Video ends and LVGL resumes: no lingering t->lost swallows the next LVGL click. */
+    call_video_on = false;
+    call_poll_video_touch();
+    int c0 = lv_clicks;
+    tp_finger = true; adp_irq = true;
+    assert(tp_lvgl() == LV_INDEV_STATE_PRESSED);
+    tp_finger = false;
+    assert(tp_lvgl() == LV_INDEV_STATE_RELEASED && lv_clicks == c0 + 1);
+    muse_input_set_arm_touch_read(NULL);
+    adp_panel.config.int_gpio_num = GPIO_NUM_NC;
+}
+/* Interleaving of poll_video_touch() and muse_touch_poll() during an active paused-LVGL call press:
+ * press down -> fast failed call read (<100 ms) -> slow failed call read (>100 ms) -> muse_touch_poll()
+ * takes the third failed read directly (setting the lost-press mark while poll_video_touch's press is still
+ * active) -> valid zero-point read in poll_video_touch() must still cancel and never tap End call. */
+static void call_video_poll_interleaved_touch_poll_cancels(void) {
+    adp_panel.config.int_gpio_num = 5;
+    adp_irq = true;
+    tp_reset(adapter_touch_read);
+    call_touch_in = (lv_indev_t *)&adp_panel;
+    call_touch_cb = adapter_touch_read;
+    call_video_on = true;
+    call_active = true;
+    call_press_downs = call_press_ups = call_cancels = call_end_taps = 0;
+    call_press.down = false;
+    call_touch_t.down = 0;
+    /* Touch-down on End call via poll_video_touch (lv_indev_active() == NULL). */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 1 && call_press.down && call_end_taps == 0);
+    /* Fast failed call read #1 (<100 ms), then slow failed call read #2 (>100 ms) keeps press down. */
+    tp_fail = true;
+    call_poll_video_touch();
+    call_poll_video_touch();
+    assert(call_press.down && call_press_ups == 0 && call_cancels == 0 && call_end_taps == 0);
+    /* >100 ms since last read_cb: muse_touch_poll() calls s_board_read() directly and takes failed read #3,
+     * ending the press as lost and recording muse_input_touch_mark_lost() while poll_video_touch still has was_down. */
+    lv_indev_data_t sink_d = { 0 };
+    adapter_touch_read((lv_indev_t *)&adp_panel, &sink_d);
+    assert(sink_d.state == LV_INDEV_STATE_RELEASED && adp_gone);
+    /* Next poll_video_touch() gets a valid zero-point read (lift): must preserve the pending loss and cancel,
+     * never tap End call. */
+    tp_fail = false; tp_finger = false;
+    call_poll_video_touch();
+    assert(!call_press.down && !call_touch_t.down && call_cancels == 1 && call_press_ups == 0 && call_end_taps == 0);
+    assert(!adp_gone);
+    /* A genuine new tap on End call afterward still taps cleanly (no stale loss carried over). */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 2 && call_press.down);
+    tp_finger = false;
+    call_poll_video_touch();
+    assert(call_press_ups == 1 && call_end_taps == 1 && call_cancels == 1);
+    call_video_on = false;
+    call_poll_video_touch();
+    muse_input_set_arm_touch_read(NULL);
     adp_panel.config.int_gpio_num = GPIO_NUM_NC;
 }
 /* A panel a BSP's input device reads through esp_lvgl_port, read by muse_lcd_indev_read (the M5Stack Core2, CoreS3,
@@ -3140,6 +3286,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "xiao_amoled_second_record")) xiao_amoled_second_record();
     else if (!strcmp(argv[1], "xiao_amoled_keep_awake")) xiao_amoled_keep_awake();
     else if (!strcmp(argv[1], "adapter_touch")) adapter_touch();
+    else if (!strcmp(argv[1], "adapter_touch_fail_no_irq_lift")) adapter_touch_fail_then_no_irq_lift();
+    else if (!strcmp(argv[1], "call_video_poll_lost")) call_video_poll_lost_press_cancels();
+    else if (!strcmp(argv[1], "call_video_poll_interleaved")) call_video_poll_interleaved_touch_poll_cancels();
     else if (!strcmp(argv[1], "port_touch")) port_touch();
     else if (!strcmp(argv[1], "core2_touch")) core2_touch();
     else if (!strcmp(argv[1], "touch_reports")) touch_reports();
@@ -3247,6 +3396,7 @@ static int sw_reg_write(i2c_master_dev_handle_t dev, uint8_t reg, const uint8_t 
 #define GPIO_NUM_NC (-1)
 #define CONFIG_ESP_LCD_TOUCH_MAX_POINTS 5
 #define ESP_ERR_NOT_FINISHED 0x10C
+#define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_RESPONSE 0x108
 typedef struct { uint16_t x, y; } adp_point_t;
 typedef struct adp_io adp_io_t;
@@ -3435,22 +3585,31 @@ static int i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *w, si
 '''
 
 ADAPTER_READ = r'''
-/* The adapter's read (esp_lv_adapter_input_touch.c, single pointer): the board's points, released on any error. With
- * the panel's interrupt it reads only once the interrupt has fired (adp_irq), and returns its last state otherwise. */
-static bool adp_irq;
+/* The adapter's fixed read (esp_lv_adapter_input_touch.c + cmake/esp_lvgl_adapter_fix.cmake, single pointer):
+ * in IRQ mode reads when adp_irq fired, while pressed, or while a lost press is waiting for a 0-point lift
+ * (ESP_ERR_INVALID_STATE with count == 0), and stays interrupt-gated at rest. */
+static bool adp_irq, adp_down, adp_gone;
+static int adp_reads;
 static void adapter_touch_read(lv_indev_t *indev, lv_indev_data_t *data) {
     (void)indev;
     static lv_point_t point;
-    static bool down;
-    if (adp_panel.config.int_gpio_num == GPIO_NUM_NC || adp_irq) {
+    if (adp_panel.config.int_gpio_num == GPIO_NUM_NC || adp_irq || adp_down || adp_gone) {
         adp_irq = false;
+        adp_reads++;
         adp_point_t p[5];
         uint8_t count = 0;
-        down = muse_lcd_touch_read(&adp_panel, p, &count, 5, NULL) == ESP_OK && count > 0;
-        if (down) point = (lv_point_t){ p[0].x, p[0].y };
+        int ret = muse_lcd_touch_read(&adp_panel, p, &count, 5, NULL);
+        if (ret == ESP_ERR_INVALID_STATE && count == 0) {
+            adp_gone = true;
+            adp_down = false;
+        } else {
+            adp_gone = false;
+            adp_down = ret == ESP_OK && count > 0;
+            if (adp_down) point = (lv_point_t){ p[0].x, p[0].y };
+        }
     }
     data->point = point;
-    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->state = adp_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 /* esp_lvgl_port's input device context: the panel's handle first (lvgl_port_touch_ctx_t). */
 static struct { adp_handle_t handle; lv_indev_t *indev; } port_ctx = { &adp_panel, NULL };
@@ -4483,8 +4642,48 @@ class PairingFreshPress(unittest.TestCase):
                        lambda m: {"esp_lcd_touch_read_data": "adp_read_data", "esp_lcd_touch_get_data": "adp_get_data",
                                   "esp_lcd_touch_point_data_t": "adp_point_t", "esp_lcd_touch_handle_t": "adp_handle_t",
                                   "esp_err_t": "int"}[m[1]],
-                       block(adapter, "#define MUSE_LCD_TOUCH_LOST_READS", "\n}\n") + "\n}\n")
+                       block(adapter, "#define MUSE_LCD_TOUCH_LOST_READS", "\n/* LVGL's read of a panel read through esp_lcd_touch on a board"))
         code += ADAPTER_READ
+        call_src = (MUSE / "muse_call.c").read_text()
+        poll_src = block(call_src, "static void poll_video_touch(void)\n{", "\n#endif\n}\n") + "\n#endif\n}\n"
+        poll_src = re.sub(
+            r"\b(poll_video_touch|s_touch|s_press|s_touch_t|call_phase|muse_video_drawing|lv_indev_get_read_cb|"
+            r"press_down|press_move|press_up|muse_call_touch_lost|muse_state_poke|MUSE_CALL_NONE)\b",
+            lambda m: {
+                "poll_video_touch": "call_poll_video_touch",
+                "s_touch": "call_touch_in",
+                "s_press": "call_press",
+                "s_touch_t": "call_touch_t",
+                "call_phase": "call_video_phase",
+                "muse_video_drawing": "call_video_drawing",
+                "lv_indev_get_read_cb": "call_indev_get_read_cb",
+                "press_down": "call_press_down",
+                "press_move": "call_press_move",
+                "press_up": "call_press_up",
+                "muse_call_touch_lost": "call_touch_lost",
+                "muse_state_poke": "call_state_poke",
+                "MUSE_CALL_NONE": "0",
+            }[m[1]],
+            poll_src,
+        )
+        code += (
+            "\n#ifndef CONFIG_MUSE_VIDEO\n#define CONFIG_MUSE_VIDEO 1\n#endif\n"
+            "static lv_indev_t *call_touch_in;\n"
+            "static lv_indev_read_cb_t call_touch_cb;\n"
+            "static bool call_video_on, call_active;\n"
+            "static struct { bool down; } call_press;\n"
+            "static struct { int down; } call_touch_t;\n"
+            "static int call_press_downs, call_press_ups, call_cancels, call_end_taps;\n"
+            "static int call_video_phase(void) { return call_active ? 1 : 0; }\n"
+            "static bool call_video_drawing(void) { return call_video_on; }\n"
+            "static lv_indev_read_cb_t call_indev_get_read_cb(lv_indev_t *i) { (void)i; return call_touch_cb; }\n"
+            "static void call_press_down(int x, int y, bool talk, bool lvgl) { (void)x; (void)y; (void)talk; (void)lvgl; call_press.down = true; call_touch_t.down = 1; call_press_downs++; }\n"
+            "static void call_press_move(int x, int y) { (void)x; (void)y; }\n"
+            "static void call_press_up(int x, int y) { (void)x; (void)y; if (call_press.down) { call_press.down = false; call_touch_t.down = 0; call_press_ups++; call_end_taps++; } }\n"
+            "static void call_touch_lost(void) { call_press.down = false; call_touch_t.down = 0; call_cancels++; }\n"
+            "static void call_state_poke(void) {}\n"
+            + poll_src
+        )
         code += "\n" + re.sub(r"\b(esp_lcd_touch_handle_t|esp_lcd_touch_point_data_t)\b",
                               lambda m: {"esp_lcd_touch_handle_t": "adp_handle_t",
                                          "esp_lcd_touch_point_data_t": "adp_point_t"}[m[1]],
@@ -4862,6 +5061,15 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_adapter_touch_not_read_is_no_lift_and_no_release(self):
         self.run_case("adapter_touch")
+
+    def test_adapter_touch_failed_read_then_no_irq_lift_keeps_both_clicks(self):
+        self.run_case("adapter_touch_fail_no_irq_lift")
+
+    def test_paused_lvgl_call_poll_cancels_lost_press_without_tapping(self):
+        self.run_case("call_video_poll_lost")
+
+    def test_paused_lvgl_call_poll_preserves_loss_from_interleaved_touch_poll(self):
+        self.run_case("call_video_poll_interleaved")
 
     def test_esp_lvgl_port_touch_not_read_is_no_lift_and_no_release(self):
         self.run_case("port_touch")

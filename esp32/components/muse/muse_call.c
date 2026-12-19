@@ -27,6 +27,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "muse_press_order.h"
 #include "muse_touch.h"
 #include "muse_touch_log.h"
 
@@ -1543,6 +1544,7 @@ static struct {
 void muse_call_touch_lost(void)
 {
     s_press.down = false;
+    s_touch_t.down = 0;
 }
 
 void muse_call_card(bool up)
@@ -1748,11 +1750,13 @@ static void poll_video_touch(void)
 {
 #if CONFIG_MUSE_VIDEO
     static bool was_down;
+    static bool press_lost;
     static lv_point_t last;
     if (!s_touch || call_phase() == MUSE_CALL_NONE || !muse_video_drawing()) {
         if (was_down) {
             was_down = false;
-            s_press.down = false;
+            press_lost = false;
+            muse_call_touch_lost();
         }
         return;
     }
@@ -1760,15 +1764,31 @@ static void poll_video_touch(void)
     if (!read) {
         return;
     }
+    /* Clear only stale marks from before an active press began; while a press
+     * is down, keep any loss recorded by another poller (e.g. muse_touch_poll)
+     * until this press releases. */
+    if (!was_down) {
+        muse_input_touch_take_lost();
+        press_lost = false;
+    }
     lv_indev_data_t d = { 0 };
     read(s_touch, &d);
+    if (muse_input_touch_take_lost()) {
+        press_lost = true;
+    }
     bool down = d.state == LV_INDEV_STATE_PRESSED;
     if (down && !was_down) {
+        press_lost = false;
         press_down(d.point.x, d.point.y, false, false);   /* the call's video: never a talk surface */
     } else if (down) {
         press_move(d.point.x, d.point.y);
     } else if (was_down) {
-        press_up(last.x, last.y);
+        if (press_lost) {
+            muse_call_touch_lost();   /* ended by failed reads: cancel, never tap End call */
+        } else {
+            press_up(last.x, last.y);
+        }
+        press_lost = false;
     }
     if (down) {
         last = d.point;
