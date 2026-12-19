@@ -1995,6 +1995,53 @@ static void call_video_poll_lost_press_cancels(void) {
     muse_input_set_arm_touch_read(NULL);
     adp_panel.config.int_gpio_num = GPIO_NUM_NC;
 }
+/* Interleaving of poll_video_touch() and muse_touch_poll() during an active paused-LVGL call press:
+ * press down -> fast failed call read (<100 ms) -> slow failed call read (>100 ms) -> muse_touch_poll()
+ * takes the third failed read directly (setting the lost-press mark while poll_video_touch's press is still
+ * active) -> valid zero-point read in poll_video_touch() must still cancel and never tap End call. */
+static void call_video_poll_interleaved_touch_poll_cancels(void) {
+    adp_panel.config.int_gpio_num = 5;
+    adp_irq = true;
+    tp_reset(adapter_touch_read);
+    call_touch_in = (lv_indev_t *)&adp_panel;
+    call_touch_cb = adapter_touch_read;
+    call_video_on = true;
+    call_active = true;
+    call_press_downs = call_press_ups = call_cancels = call_end_taps = 0;
+    call_press.down = false;
+    call_touch_t.down = 0;
+    /* Touch-down on End call via poll_video_touch (lv_indev_active() == NULL). */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 1 && call_press.down && call_end_taps == 0);
+    /* Fast failed call read #1 (<100 ms), then slow failed call read #2 (>100 ms) keeps press down. */
+    tp_fail = true;
+    call_poll_video_touch();
+    call_poll_video_touch();
+    assert(call_press.down && call_press_ups == 0 && call_cancels == 0 && call_end_taps == 0);
+    /* >100 ms since last read_cb: muse_touch_poll() calls s_board_read() directly and takes failed read #3,
+     * ending the press as lost and recording muse_input_touch_mark_lost() while poll_video_touch still has was_down. */
+    lv_indev_data_t sink_d = { 0 };
+    adapter_touch_read((lv_indev_t *)&adp_panel, &sink_d);
+    assert(sink_d.state == LV_INDEV_STATE_RELEASED && adp_gone);
+    /* Next poll_video_touch() gets a valid zero-point read (lift): must preserve the pending loss and cancel,
+     * never tap End call. */
+    tp_fail = false; tp_finger = false;
+    call_poll_video_touch();
+    assert(!call_press.down && !call_touch_t.down && call_cancels == 1 && call_press_ups == 0 && call_end_taps == 0);
+    assert(!adp_gone);
+    /* A genuine new tap on End call afterward still taps cleanly (no stale loss carried over). */
+    tp_finger = true; adp_irq = true;
+    call_poll_video_touch();
+    assert(call_press_downs == 2 && call_press.down);
+    tp_finger = false;
+    call_poll_video_touch();
+    assert(call_press_ups == 1 && call_end_taps == 1 && call_cancels == 1);
+    call_video_on = false;
+    call_poll_video_touch();
+    muse_input_set_arm_touch_read(NULL);
+    adp_panel.config.int_gpio_num = GPIO_NUM_NC;
+}
 /* A panel a BSP's input device reads through esp_lvgl_port, read by muse_lcd_indev_read (the M5Stack Core2, CoreS3,
  * Stack-chan and Waveshare C6 2.06; here the C6 2.06's read, which takes the panel's handle from the port's input
  * device): as the adapter's above. With the panel's interrupt the port reads only after it, and the first failed read
@@ -3241,6 +3288,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "adapter_touch")) adapter_touch();
     else if (!strcmp(argv[1], "adapter_touch_fail_no_irq_lift")) adapter_touch_fail_then_no_irq_lift();
     else if (!strcmp(argv[1], "call_video_poll_lost")) call_video_poll_lost_press_cancels();
+    else if (!strcmp(argv[1], "call_video_poll_interleaved")) call_video_poll_interleaved_touch_poll_cancels();
     else if (!strcmp(argv[1], "port_touch")) port_touch();
     else if (!strcmp(argv[1], "core2_touch")) core2_touch();
     else if (!strcmp(argv[1], "touch_reports")) touch_reports();
@@ -5019,6 +5067,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_paused_lvgl_call_poll_cancels_lost_press_without_tapping(self):
         self.run_case("call_video_poll_lost")
+
+    def test_paused_lvgl_call_poll_preserves_loss_from_interleaved_touch_poll(self):
+        self.run_case("call_video_poll_interleaved")
 
     def test_esp_lvgl_port_touch_not_read_is_no_lift_and_no_release(self):
         self.run_case("port_touch")
